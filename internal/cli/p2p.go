@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/threatexpert/gonc/v3/internal/apps"
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
 
@@ -36,7 +36,7 @@ type p2pOptions struct {
 	ipv4, ipv6    bool
 }
 
-// newP2PFlagSet 注册 p2p 旗标；flagset 同时供翻译函数与 cobra 命令使用。
+// newP2PFlagSet 注册 p2p 旗标（命令绑定与帮助共用）。
 func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("p2p", pflag.ContinueOnError)
 
@@ -95,72 +95,35 @@ func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	return fs
 }
 
-// P2PLegacyArgs 把 p2p 子命令参数（不含子命令名）翻译为配置构造管线
-// （apps.AppNetcatConfigByArgs）的参数。
-func P2PLegacyArgs(args []string) ([]string, error) {
-	var o p2pOptions
-	fs := newP2PFlagSet(&o)
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+// configOptions 把已绑定的旗标值与位置参数（会话密钥）映射为构造器输入。
+func (o *p2pOptions) configOptions(sessionKey string) apps.P2POptions {
+	return apps.P2POptions{
+		SessionKey:        sessionKey,
+		Wait:              o.wait,
+		Hello:             o.hello,
+		LAN:               o.lan,
+		LANPassive:        o.lanPassive,
+		WithLANConcurrency: o.p2pWithLan,
+		Relay:             o.relay,
+		RelayFallback:     o.relayFallback,
+		STUNServers:       o.stun,
+		MQTTBrokers:       o.broker,
+		LocalBind:         o.local,
+		Plain:             o.plain,
+		TLS:               o.tls,
+		ShadowStream:      o.ss,
+		KCP:               o.kcp,
+		UDP:               o.udp,
+		IPv4:              o.ipv4,
+		IPv6:              o.ipv6,
+		ACLFile:           o.acl,
+		Link:              o.link,
+		LinkAgent:         o.linkagent,
+		ReportURL:         o.reportURL,
+		ShowQRCode:        o.qr,
+		Progress:          o.progress,
+		Quiet:             o.quiet,
 	}
-	rest := fs.Args()
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("p2p requires exactly one <session-key> argument (got %d)", len(rest))
-	}
-	return o.legacyArgs(fs, rest[0]), nil
-}
-
-// legacyArgs 产出旧 flag 参数切片；fs 用于判断带非空默认值的旗标是否被用户显式设置。
-func (o *p2pOptions) legacyArgs(fs *pflag.FlagSet, sessionKey string) []string {
-	out := []string{"-p2p", sessionKey}
-	addB := func(cond bool, flag string) {
-		if cond {
-			out = append(out, flag)
-		}
-	}
-	addS := func(val, flag string) {
-		if val != "" {
-			out = append(out, flag, val)
-		}
-	}
-	// 带非空默认值的列表旗标：只在用户显式设置时传递（含显式置空），
-	// 与"未给即用默认列表"的语义一致。
-	addChanged := func(name, flag string) {
-		if fs.Changed(name) {
-			out = append(out, flag, fs.Lookup(name).Value.String())
-		}
-	}
-
-	addB(o.wait, "-mqtt-wait")
-	addB(o.hello, "-mqtt-hello")
-	addB(o.lan, "-lan")
-	addB(o.p2pWithLan, "-p2p-with-lan")
-	addB(o.lanPassive, "-lan-passive")
-	addS(o.relay, "-x")
-	addS(o.relayFallback, "-x2")
-	addChanged("stun", "-stunsrv")
-	addChanged("broker", "-mqttsrv")
-	addS(o.local, "-local")
-
-	addB(o.plain, "-plain")
-	addB(o.tls, "-tls")
-	addB(o.ss, "-ss")
-	addB(o.kcp, "-kcp")
-	addB(o.udp, "-u")
-	addB(o.ipv4, "-4")
-	addB(o.ipv6, "-6")
-	addS(o.acl, "-acl")
-
-	addS(o.link, "-link")
-	addB(o.linkagent, "-linkagent")
-
-	addS(o.reportURL, "-p2p-report-url")
-	addB(o.qr, "-qr")
-	addB(o.progress, "-P")
-	if o.quiet {
-		out = append(out, "-v=false")
-	}
-	return out
 }
 
 // newP2PCommand 构造 `gonc p2p <session-key>` 子命令。
@@ -181,7 +144,7 @@ session-key 支持：
   .          生成随机强密钥并打印
 
 示例：
-  gonc p2p my-secret-key                 # 双方同跑即互连
+  gonc p2p my_secret-key                 # 双方同跑即互连
   gonc p2p @psk.txt --link 1080          # 本地 1080 开 SOCKS5 入口（链路隧道）
   gonc p2p @psk.txt --linkagent          # 常驻端：作对端出口
   gonc p2p @psk.txt --wait               # 一侧等待、一侧发起（会合形态）
@@ -189,7 +152,8 @@ session-key 支持：
   gonc p2p @psk.txt --lan                # 同网段直连`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runViaLegacyArgs(cmd, o.legacyArgs(cmd.Flags(), args[0]))
+			config, err := apps.NewP2PConfig(cmd.ErrOrStderr(), o.configOptions(args[0]))
+			return runConfigured(cmd, config, err)
 		},
 	}
 	cmd.Flags().AddFlagSet(newP2PFlagSet(&o))

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -44,8 +43,8 @@ type AppNetcatConfig struct {
 	tlsVerifyCert                      bool
 	keepAlive                          int
 
-	// -e 的用户输入在 configureAppMode 解析一次后，经注册表落地为
-	// runApp/runAppArgs/runAppConfig，运行期不再回读字符串。
+	// 链路隧道应用席位（:mux linkagent / :mux link）：构造器结构化选中，
+	// 运行期经注册表 Spawn 启动。
 	runApp            *BuiltinApp
 	runAppArgs        []string
 	runAppConfig      any
@@ -84,13 +83,12 @@ type AppNetcatConfig struct {
 	localbind            string
 	localbindIP          string
 	progressEnabled      bool
-	runCmd               string // -e/-exec 的原始用户输入，仅解析一次
 	keepOpen             bool
 	useSTUN              bool
 	stunSrv              string
-	stunServers          []string // -stunsrv 解析产物（每会话）
+	stunServers          []string // 服务器清单解析产物（每会话）
 	mqttServers          string
-	mqttBrokerServers    []string // -mqttsrv 解析产物（每会话）
+	mqttBrokerServers    []string // 服务器清单解析产物（每会话）
 	autoP2P              string
 	useMutilPath         bool
 	useMQTTWait          bool
@@ -101,9 +99,6 @@ type AppNetcatConfig struct {
 	MQTTHelloPayload     easyp2p.HelloPayload
 	useIPv4              bool
 	useIPv6              bool
-	appMuxListenMode     bool
-	appMuxListenOn       string
-	appMuxSocksMode      bool
 	appMuxLinkAgent      bool
 	runAppLink           string
 	fileACL              string
@@ -112,8 +107,6 @@ type AppNetcatConfig struct {
 	framedTCP            bool
 	p2pReportURL         string
 	featureModulesRun    []string
-	Args                 []string
-	natchecker           bool
 	verbose              bool
 	verboseWithTime      bool
 	muxEnabled           bool
@@ -122,6 +115,7 @@ type AppNetcatConfig struct {
 	muxKeepAliveTimeout  int    // mux keepalive 秒数（每会话）
 	muxLastListenAddress string // -l 0 随机端口的记忆（每会话重绑复用）
 	muxLocalListener     net.Listener
+	muxBinaryIO          bool // 构造期预置：被动并发 mux 会话不保留控制台 IO
 	dialreadTimeout      int
 	outputLogFile        string
 }
@@ -154,189 +148,6 @@ func AppExitCode(err error) (int, bool) {
 		return exitErr.Code, true
 	}
 	return 0, false
-}
-
-// AppNetcatConfigByArgs 解析给定的 []string 参数，生成 AppNetcatConfig
-func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*AppNetcatConfig, error) {
-	var swriter *termout.SwitchableWriter
-	if sw, ok := logWriter.(*termout.SwitchableWriter); ok {
-		// 复用，不再包一层
-		swriter = sw
-	} else {
-		swriter = termout.NewSwitchableWriter(logWriter, true)
-	}
-
-	config := &AppNetcatConfig{
-		LogWriter:           swriter,
-		Logger:              log.New(swriter, "", 0),
-		ctx:                 context.Background(),
-		muxEngine:           DefaultMuxEngine,
-		muxKeepAliveTimeout: DefaultVarMuxKeepAliveTimeout,
-	}
-
-	// 创建一个自定义的 FlagSet，而不是使用全局的 flag.CommandLine
-	// 设置 ContinueOnError 允许我们捕获错误而不是直接退出
-	fs := flag.NewFlagSet("AppNetcatConfig", flag.ContinueOnError)
-	fs.SetOutput(logWriter)
-
-	// 定义命令行参数
-	fs.StringVar(&config.proxyProt, "X", "", "proxy_protocol. Supported protocols are “5” (SOCKS v.5) and “connect” (HTTPS proxy).  If the protocol is not specified, SOCKS version 5 is used.")
-	fs.StringVar(&config.proxyAddr, "x", "", "proxy_address. Classic: \"[options: -tls -psk] ip:port\"; URL: \"socks5://[user:pass@]host:port[?psk=key]\"; Chain: \"socks5://host1:port,https://host2:port\"")
-	fs.StringVar(&config.proxyAddr2, "x2", "", "Proxy address (same format as -x). Only used if P2P connection fails.")
-	fs.StringVar(&config.auth, "auth", "", "user:password for proxy")
-	fs.BoolVar(&config.tlsEnabled, "tls", false, "Enable TLS connection")
-	fs.BoolVar(&config.tlsServerMode, "tlsserver", false, "force as TLS server while connecting")
-	fs.BoolVar(&config.tls10_forced, "tls10", false, "force negotiation to specify TLS version")
-	fs.BoolVar(&config.tls11_forced, "tls11", false, "force negotiation to specify TLS version")
-	fs.BoolVar(&config.tls12_forced, "tls12", false, "force negotiation to specify TLS version")
-	fs.BoolVar(&config.tls13_forced, "tls13", false, "force negotiation to specify TLS version")
-	fs.BoolVar(&config.tlsECCertEnabled, "tlsec", true, "enable TLS EC cert")
-	fs.BoolVar(&config.tlsRSACertEnabled, "tlsrsa", false, "enable TLS RSA cert")
-	fs.StringVar(&config.tlsSNI, "sni", "", "specify TLS SNI")
-	fs.StringVar(&config.sslCertFile, "ssl-cert", "", "Specify SSL certificate file (PEM) for listening")
-	fs.StringVar(&config.sslKeyFile, "ssl-key", "", "Specify SSL private key (PEM) for listening")
-	fs.StringVar(&config.presharedKey, "psk", "", "Pre-shared key for deriving TLS certificate identity (anti-MITM) and for TCP/KCP encryption; when using -p2p, the P2P session key overrides this value.")
-	fs.BoolVar(&config.showQRCode, "qr", false, "print a terminal QR code for -p2p passphrase or generated -psk .")
-	fs.BoolVar(&config.autoPSK, "auto-psk", false, "Use MQTT/ECDHE to automatically derive shared encryption key")
-	fs.BoolVar(&config.shadowStream, "ss", false, "TLS-free, lightweight, low-signature encrypted transport in P2P mode")
-	fs.BoolVar(&config.enableCRLF, "C", false, "enable CRLF")
-	fs.BoolVar(&config.listenMode, "l", false, "listen mode")
-	fs.BoolVar(&config.proxyProtocolEnabled, "pp", false, "accept and strip PROXY protocol v1/v2 header on each accepted connection (strict). c.RemoteAddr()/LocalAddr() and ACL will see the real client address.")
-	fs.BoolVar(&config.udpProtocol, "u", false, "use UDP protocol")
-	fs.BoolVar(&config.useUNIXdomain, "U", false, "Specifies to use UNIX-domain sockets.")
-	fs.BoolVar(&config.kcpEnabled, "kcp", false, "use UDP+KCP protocol, -u can be omitted")
-	fs.BoolVar(&config.kcpSEnabled, "kcps", false, "kcp server mode")
-	fs.StringVar(&config.localbind, "local", "", "ip:port")
-	fs.BoolVar(&config.progressEnabled, "progress", false, "show transfer progress")
-	fs.StringVar(&config.runCmd, "exec", "", builtinAppFlagUsage())
-	fs.BoolVar(&config.keepOpen, "keep-open", false, "keep listening after client disconnects")
-	fs.BoolVar(&config.useSTUN, "stun", false, "use STUN to discover public IP")
-	fs.StringVar(&config.autoP2P, "p2p", "", "P2P session key (or @file). Auto try UDP/TCP via NAT traversal")
-	fs.StringVar(&config.p2pReportURL, "p2p-report-url", "", "API for reporting P2P status")
-	fs.BoolVar(&config.useMutilPath, "mp", false, "enable multipath(NOT IMPL)")
-	fs.BoolVar(&config.useMQTTWait, "mqtt-wait", false, "wait for MQTT hello message before initiating P2P connection")
-	fs.BoolVar(&config.useMQTTWait, "W", false, "alias for -mqtt-wait")
-	fs.BoolVar(&config.useMQTTHello, "mqtt-hello", false, "send MQTT hello message before initiating P2P connection")
-	fs.BoolVar(&config.useMQTTHello, "H", false, "alias for -mqtt-hello")
-	fs.BoolVar(&config.useLAN, "lan", false, "use LAN broadcast discovery instead of STUN/MQTT for P2P (can combine with -W/-H)")
-	fs.BoolVar(&config.useLANPassive, "lan-passive", false, "low-frequency LAN discovery mode for long-running responders (implies -lan)")
-	fs.BoolVar(&config.p2pWithLanMode, "p2p-with-lan", false, "run normal P2P and LAN discovery concurrently")
-	fs.BoolVar(&config.useIPv4, "4", false, "Forces to use IPv4 addresses only")
-	fs.BoolVar(&config.useIPv6, "6", false, "Forces to use IPv4 addresses only")
-	fs.BoolVar(&config.appMuxSocksMode, "socks5server", false, "(mux tunnel mode)socks5 server")
-	fs.BoolVar(&config.appMuxLinkAgent, "linkagent", false, "(mux tunnel mode)dual proxy service")
-	fs.StringVar(&config.runAppLink, "link", "", "(mux tunnel mode)\"<L-Config>;<R-Config>\" (e.g. mux link \"1080;1080\")")
-	fs.StringVar(&config.fileACL, "acl", "", "ACL file for inbound/outbound connections")
-	fs.BoolVar(&config.plainTransport, "plain", false, "use plain TCP/UDP without TLS/KCP/Encryption for P2P")
-	fs.BoolVar(&config.framedStdio, "framed", false, "stdin/stdout is framed stream (2 bytes length prefix for each frame)")
-	fs.BoolVar(&config.framedTCP, "framed-tcp", false, "tcp is framed stream (2 bytes length prefix for each frame)")
-	fs.BoolVar(&config.tlsVerifyCert, "verify", false, "verify TLS certificate (client mode only)")
-	fs.IntVar(&config.keepAlive, "keepalive", 0, "none 0 will enable keepalive feature")
-	fs.BoolVar(&config.verbose, "v", true, "verbose output")
-	fs.BoolVar(&config.muxEnabled, "mux", false, "Enable multiplexing protocol. Server mux mode")
-	fs.StringVar(&config.muxLocalPort, "mux-l", "", "Client mux mode: local listen port or '-' for stdin/stdout")
-	fs.IntVar(&config.dialreadTimeout, "w", 0, "timeout in seconds for dialing or idle reads (0 = disabled)")
-	fs.StringVar(&config.outputLogFile, "log", "", "output log to file")
-
-	fs.StringVar(&config.runCmd, "e", "", "alias for -exec")
-	fs.BoolVar(&config.progressEnabled, "P", false, "alias for -progress")
-	fs.BoolVar(&config.keepOpen, "k", false, "alias for -keep-open")
-	fs.BoolVar(&config.appMuxListenMode, "socks5local", false, "(mux tunnel mode)local random port for remote socks5server")
-	fs.StringVar(&config.appMuxListenOn, "socks5local-port", "", "(mux tunnel mode)local listen port for remote socks5server")
-	fs.BoolVar(&config.natchecker, "nat-checker", false, "detect NAT type and public IP")
-
-	// 服务器列表旗标：解析值复制进每会话配置（firstInit 落地为列表），
-	// 不再写任何包级全局量；原绑定全局量的内部调谐旗标
-	// （-mqtt-nat-topic/-punch-*/-udp-size/-kcp-*/-udp-*/-mux-engine/-mux-timeout）
-	// 随去全局化退役，旋钮由各包默认值常量承载。
-	fs.StringVar(&config.stunSrv, "stunsrv", strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","), "STUN server list, comma-separated (e.g. stun1,stun2) or '@<file>' or 'URL<http:// or https://>' with one server per line")
-	fs.StringVar(&config.mqttServers, "mqttsrv", strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","), "MQTT servers")
-
-	// 解析传入的 args 切片
-	// 注意：我们假设 args 已经不包含程序名 (os.Args[0])，所以直接传入
-	err := fs.Parse(args)
-	if err != nil {
-		return nil, err // 解析错误直接返回
-	}
-	config.Args = fs.Args()
-	if config.verbose {
-		if config.verboseWithTime || config.keepOpen || isAppModeRequiredKeepOpen(config) || strings.HasPrefix(argv0, ":") {
-			prefix := ""
-			if argv0 != "" {
-				prefix = fmt.Sprintf("[%s] ", argv0)
-			}
-			config.Logger = termout.NewLog(swriter, prefix, log.LstdFlags|log.Lmsgprefix)
-			config.verboseWithTime = true
-		}
-	}
-
-	if config.outputLogFile != "" {
-		logFile, err := os.OpenFile(config.outputLogFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-		if err != nil {
-			return nil, fmt.Errorf("failed to open log file %s: %w", config.outputLogFile, err)
-		}
-		swriter.SetOutput(logFile)
-	}
-
-	// 1. 初始化基本设置
-	if err := firstInit(config); err != nil {
-		return nil, err
-	}
-
-	// 2. 配置安全功能，如PSK和ACL
-	err = configureSecurity(config)
-	if err != nil {
-		return nil, fmt.Errorf("security configuration failed: %w", err)
-	}
-
-	// 3. 配置内置应用程序模式（例如http服务器，socks5）
-	if err := configureAppMode(config); err != nil {
-		return nil, err
-	}
-	if conflictCheck(config) != 0 {
-		return nil, fmt.Errorf("conflicting options")
-	}
-
-	// 4. 从参数和标志确定网络类型、地址和P2P会话密钥
-	network, host, port, P2PSessionKey, err := determineNetworkAndAddress(config)
-	if err != nil && len(config.featureModulesRun) == 0 {
-		return nil, fmt.Errorf("error determining network address: %w", err)
-	}
-
-	config.network = network
-	config.host = host
-	config.port = port
-	config.p2pSessionKey = P2PSessionKey
-
-	// plain-nc CLI 面已裁剪：裸直连与裸监听不再是入口；
-	// listen/dial 机制保留为内置应用（:s5s 等）与 SOCKS5 客户端（-x）的宿主。
-	// argv0 以 ":" 开头表示这是内置应用（如 :s5c）的嵌套配置解析，不受 CLI 面守卫约束。
-	if !strings.HasPrefix(argv0, ":") {
-		if config.listenMode && config.runApp == nil && !isEnabledMuxMode(config) {
-			return nil, fmt.Errorf("plain TCP/UDP listen is removed; pair -l with -e \"<builtin-app>\" or -mux")
-		}
-		if isPlainDial(config) {
-			return nil, fmt.Errorf("direct connect is removed; use -p2p <key> or -x <proxy> <host> <port>")
-		}
-	}
-
-	// 5. 配置TLS、DNS、会话协商参数等
-	if config.tlsSNI == "" {
-		if config.listenMode {
-			config.tlsSNI = "localhost"
-		} else {
-			config.tlsSNI = host
-		}
-	}
-	swriter.Enable(config.verbose)
-	config.connConfig, err = preinitNegotiationConfig(config)
-	if err != nil {
-		return nil, err
-	}
-	// 会话设置随 ctx 进入 P2P 库（DNS 覆盖随去全局化移除，不再
-	// 进程级替换默认解析器）。
-	config.ctx = easyp2p.WithSessionSettings(config.ctx, config.p2pSettings())
-	return config, nil
 }
 
 // RunParsed 以解析好的配置运行主执行管线，是 cobra 子命令的执行路径。
@@ -458,133 +269,8 @@ func isLocalMuxMode(ncconfig *AppNetcatConfig) bool {
 	return isEnabledMuxMode(ncconfig) && ncconfig.muxLocalPort != ""
 }
 
-// isPlainDial 判断是否为已裁剪的裸直连形态：
-// 既非 P2P 会话、非功能模块、非内置应用宿主，也没有代理（SOCKS5 客户端）。
-func isPlainDial(ncconfig *AppNetcatConfig) bool {
-	return ncconfig.p2pSessionKey == "" && !ncconfig.listenMode &&
-		len(ncconfig.featureModulesRun) == 0 && !hasProxyConfig(ncconfig) && ncconfig.runApp == nil
-}
-
 func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
-	if ncconfig.appMuxSocksMode ||
-		ncconfig.appMuxLinkAgent ||
-		ncconfig.appMuxListenMode || ncconfig.appMuxListenOn != "" ||
-		ncconfig.runAppLink != "" ||
-		ncconfig.muxLocalPort != "" {
-		return true
-	}
-	return false
-}
-
-// configureAppMode 为内置应用程序设置命令参数
-func configureAppMode(ncconfig *AppNetcatConfig) error {
-	userSpecifiedRunCmd := ncconfig.runCmd != ""
-	// 应用形态旗标直接结构化选中注册表席位与子参数，不再拼命令串。
-	var appName string
-	var appArgs []string
-	appMode := false
-	if ncconfig.appMuxSocksMode {
-		appName, appArgs = ":mux", []string{"socks5"}
-		ncconfig.useMQTTWait = true
-		ncconfig.progressEnabled = true
-		ncconfig.keepOpen = true
-		appMode = true
-	} else if ncconfig.appMuxLinkAgent {
-		appName, appArgs = ":mux", []string{"linkagent"}
-		ncconfig.useMQTTWait = true
-		ncconfig.progressEnabled = true
-		ncconfig.keepOpen = true
-		appMode = true
-	} else if ncconfig.runAppLink != "" {
-		appName, appArgs = ":mux", []string{"link", ncconfig.runAppLink}
-		ncconfig.useMQTTHello = true
-		ncconfig.keepOpen = true
-		appMode = true
-	} else if ncconfig.appMuxListenMode || ncconfig.appMuxListenOn != "" {
-		if ncconfig.appMuxListenOn == "" {
-			ncconfig.appMuxListenOn = "0"
-		}
-		appName, appArgs = ":mux", []string{"-l", ncconfig.appMuxListenOn}
-		ncconfig.useMQTTHello = true
-		ncconfig.keepOpen = true
-		appMode = true
-	}
-
-	if appMode && userSpecifiedRunCmd {
-		// appMode（-linkagent等） 需要独占应用选择， 如果本来用户配置了-e，则有冲突
-		ncconfig.Logger.Printf("Error: App modes (-socks5server, -linkagent, etc.) cannot be used with -e \n")
-		return fmt.Errorf("app modes (-socks5server, -linkagent, etc.) cannot be used with -e")
-	}
-
-	var err error
-	switch {
-	case appMode:
-		err = selectBuiltinApp(ncconfig, appName, appArgs)
-	case ncconfig.runCmd != "":
-		// -e 的用户输入在此切分一次；此后全链路只流转注册表席位与结构化参数。
-		var args []string
-		args, err = parseCommandLine(ncconfig.runCmd)
-		switch {
-		case err != nil:
-			err = fmt.Errorf("error parsing command: %w", err)
-		case len(args) == 0:
-			err = fmt.Errorf("empty command")
-		default:
-			err = selectBuiltinApp(ncconfig, args[0], args[1:])
-		}
-	}
-	if err != nil {
-		if err != flag.ErrHelp {
-			ncconfig.Logger.Printf("%v\n", err)
-		}
-		return err
-	}
-
-	xcommandline := ncconfig.proxyAddr
-	if ncconfig.proxyAddr2 != "" {
-		xcommandline = ncconfig.proxyAddr2
-		ncconfig.fallbackRelayMode = true
-	}
-	if xcommandline != "" {
-		if IsProxyURLFormat(xcommandline) {
-			// URL 格式: socks5://user:pass@host:port,https://host2:port2
-			parts := splitProxyChain(xcommandline)
-			if len(parts) == 1 {
-				// 单跳 URL，转为 ProxyClientConfig 保持兼容
-				xconfig, err := ParseProxyURL(ncconfig.LogWriter, parts[0])
-				if err != nil {
-					ncconfig.Logger.Printf("Error parse proxy URL: %v\n", err)
-					return fmt.Errorf("error parse proxy URL: %w", err)
-				}
-				ncconfig.arg_proxyc_Config = xconfig
-			} else {
-				// 多跳链式代理
-				chainClient, err := ParseProxyChainURL(ncconfig.LogWriter, xcommandline)
-				if err != nil {
-					ncconfig.Logger.Printf("Error parse proxy chain: %v\n", err)
-					return fmt.Errorf("error parse proxy chain: %w", err)
-				}
-				ncconfig.arg_proxyc_Client = chainClient
-			}
-		} else {
-			// 旧格式: -x "ip:port" 或 -x "-tls -psk key ip:port"
-			xconfig, err := ProxyClientConfigByCommandline(ncconfig.LogWriter, ncconfig.proxyProt, ncconfig.auth, xcommandline)
-			if err != nil {
-				if err != flag.ErrHelp {
-					ncconfig.Logger.Printf("Error init proxy config: %v\n", err)
-				}
-				if errors.Is(err, flag.ErrHelp) {
-					return err
-				}
-				return fmt.Errorf("error init proxy config: %w", err)
-			}
-			ncconfig.arg_proxyc_Config = xconfig
-		}
-	}
-	if ncconfig.natchecker {
-		ncconfig.featureModulesRun = append(ncconfig.featureModulesRun, "nat-checker")
-	}
-	return nil
+	return ncconfig.appMuxLinkAgent || ncconfig.runAppLink != "" || ncconfig.muxLocalPort != ""
 }
 
 func printPassphraseQRCode(w io.Writer, title, passphrase string) {
@@ -636,138 +322,6 @@ func configureSecurity(ncconfig *AppNetcatConfig) error {
 	}
 	ncconfig.accessControl = aclData
 	return nil
-}
-
-// determineNetworkAndAddress 解析网络协议、主机、端口和P2P密钥
-func determineNetworkAndAddress(ncconfig *AppNetcatConfig) (network, host, port, P2PSessionKey string, err error) {
-	if ncconfig.kcpEnabled || ncconfig.kcpSEnabled {
-		ncconfig.udpProtocol = true
-	}
-	if ncconfig.udpProtocol {
-		network = "udp"
-	} else if ncconfig.useUNIXdomain {
-		network = "unix"
-	} else {
-		network = "tcp"
-	}
-	if network != "unix" {
-		if ncconfig.useIPv4 {
-			network += "4"
-		} else if ncconfig.useIPv6 {
-			network += "6"
-		}
-	}
-
-	if ncconfig.localbind != "" {
-		localbindIP, _, err := net.SplitHostPort(ncconfig.localbind)
-		if err != nil {
-			return network, "", "", "", fmt.Errorf("invalid local bind address: %v", err)
-		}
-		ncconfig.localbindIP = localbindIP
-	}
-
-	switch len(ncconfig.Args) {
-	case 2:
-		host, port = ncconfig.Args[0], ncconfig.Args[1]
-	case 1:
-		if ncconfig.listenMode {
-			port = ncconfig.Args[0]
-		} else if ncconfig.useUNIXdomain {
-			port = ncconfig.Args[0]
-		} else {
-			return network, "", "", "", fmt.Errorf("invalid arguments")
-		}
-	case 0:
-		if ncconfig.listenMode && ncconfig.localbind != "" {
-			host, port, err = net.SplitHostPort(ncconfig.localbind)
-			if err != nil {
-				return network, "", "", "", fmt.Errorf("invalid local address %q: %v", ncconfig.localbind, err)
-			}
-		} else if ncconfig.autoP2P != "" {
-			ncconfig.listenMode = false
-			P2PSessionKey = ncconfig.autoP2P
-			if ncconfig.useLANPassive {
-				ncconfig.useLAN = true
-			}
-			if ncconfig.useLAN {
-				if ncconfig.udpProtocol {
-					network = "udp4"
-				} else {
-					network = "tcp4"
-				}
-			} else {
-				network = "any"
-				if ncconfig.udpProtocol {
-					network = "udp"
-				}
-				if ncconfig.useIPv4 {
-					network += "4"
-				} else if ncconfig.useIPv6 {
-					network += "6"
-				}
-			}
-			if strings.HasPrefix(P2PSessionKey, "@") {
-				P2PSessionKey, err = secure.ReadPSKFile(P2PSessionKey)
-				if err != nil {
-					return network, "", "", "", fmt.Errorf("error reading PSK file: %w", err)
-				}
-			}
-			if P2PSessionKey == "." {
-				P2PSessionKey, err = secure.GenerateSecureRandomString(22)
-				if err != nil {
-					return network, "", "", "", fmt.Errorf("generate P2P session key failed: %w", err)
-				}
-				ncconfig.Logger.Printf("Keep this key secret! It is used to establish the secure P2P tunnel: %s\n", P2PSessionKey)
-			} else if secure.IsWeakPassword(P2PSessionKey) {
-				return network, "", "", "", fmt.Errorf("weak password detected")
-			}
-			if ncconfig.showQRCode {
-				printPassphraseQRCode(ncconfig.LogWriter, "P2P passphrase QR:", P2PSessionKey)
-			}
-			if !ncconfig.plainTransport {
-				//没-plain的情况，P2P默认启用kcp tls
-				if ncconfig.udpProtocol {
-					ncconfig.kcpEnabled = true
-				}
-				ncconfig.tlsEnabled = true
-				ncconfig.presharedKey = P2PSessionKey
-				if ncconfig.shadowStream {
-					ncconfig.MQTTHelloPayload.SetControlValue("cs", "ss")
-				} else {
-					ncconfig.MQTTHelloPayload.SetControlValue("cs", "tls")
-				}
-				if isLocalMuxMode(ncconfig) {
-					ncconfig.MQTTHelloPayload.SetControlValue("mux", "1")
-					if ncconfig.useLAN {
-						ncconfig.MQTTHelloPayload.SetControlValue("lan", "1")
-					}
-				}
-			}
-			if isTLSEnabled(ncconfig) {
-				if ncconfig.presharedKey == "" {
-					ncconfig.presharedKey = P2PSessionKey
-				}
-			}
-
-			if hasProxyConfig(ncconfig) {
-				if ncconfig.arg_proxyc_Client != nil {
-					return network, "", "", "", fmt.Errorf("proxy chain is not supported with p2p mode")
-				}
-				if ncconfig.arg_proxyc_Config.Prot != "socks5" {
-					return network, "", "", "", fmt.Errorf("only allow socks5 proxy with p2p")
-				}
-				if strings.HasPrefix(network, "tcp") {
-					return network, "", "", "", fmt.Errorf("only allow socks5 proxy with p2p udp mode")
-				}
-			}
-		} else {
-			return network, "", "", "", fmt.Errorf("not enough arguments")
-		}
-	default:
-		return network, "", "", "", fmt.Errorf("too many arguments")
-	}
-
-	return network, host, port, P2PSessionKey, nil
 }
 
 // runListenMode 在监听模式下启动服务器

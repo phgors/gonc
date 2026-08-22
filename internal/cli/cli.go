@@ -1,8 +1,9 @@
 // Package cli 承载 gonc 的 cobra 子命令树。
 //
-// 收缩阶段（09 号票）后：旧 flag 入口与 netcat 参数重排层已退役，
 // cobra 子命令树（p2p / socks5 server|client / nat-check）是唯一 CLI 面；
-// 子命令旗标翻译为内部配置构造管线（apps.AppNetcatConfigByArgs）的参数。
+// 子命令旗标直接绑进 apps 的结构化构造器（NewP2PConfig /
+// NewSocks5ServerConfig / NewSocks5ClientConfig / NewNatCheckConfig），
+// 派生逻辑收编于构造器，cli 只做绑定与调用。
 package cli
 
 import (
@@ -42,16 +43,6 @@ func Execute(args []string) int {
 // runConfigured 以构造好的会话配置执行子命令（错误透传，stdio 适配内联于
 // 唯一执行点）。
 func runConfigured(cmd *cobra.Command, config *apps.AppNetcatConfig, err error) error {
-	if err != nil {
-		return err
-	}
-	return &apps.AppExitError{Code: apps.RunParsed(stdioConn{}, config)}
-}
-
-// runViaLegacyArgs 是尚未直连构造器的子命令（socks5、p2p）的过渡执行路径：
-// 翻译为旧旗标后经旧解析与执行管线；随对应构造器落地即退役。
-func runViaLegacyArgs(cmd *cobra.Command, legacy []string) error {
-	config, err := apps.AppNetcatConfigByArgs(cmd.ErrOrStderr(), "gonc", legacy)
 	if err != nil {
 		return err
 	}

@@ -180,34 +180,14 @@ func bidirectionalCopy(local io.ReadWriteCloser, stream io.ReadWriteCloser) {
 	<-errCh // 等第二个方向
 }
 
-func App_mux_usage(logWriter io.Writer) {
-	fmt.Fprintln(logWriter, "Usage:")
-	fmt.Fprintln(logWriter, "   :mux socks5")
-	fmt.Fprintln(logWriter, "   :mux linkagent [-x <socks5-proxy>] [-dns <dns-server[:port]>]")
-	fmt.Fprintln(logWriter, "   :mux link <L-Config>;<R-Config> (e.g. mux link s5://127.0.0.1:8000;none)")
-	fmt.Fprintln(logWriter, "   :mux -l listen_port")
-}
-
-// 一行注册：:mux 的预初始化、连接分发与帮助全部经注册表生效。
+// 一行注册：:mux 的连接分发经注册表生效（linkagent/link 形态的预初始化
+// 与 L;R 配置解析归 NewP2PConfig 结构化所有）。
 func init() {
 	registerBuiltinApp(&BuiltinApp{
 		Name: ":mux",
-		Configure: func(ncconfig *AppNetcatConfig, args []string) error {
-			if isEnabledMuxMode(ncconfig) {
-				return fmt.Errorf("mux mode and -e \":mux\" cannot be used together")
-			}
-			config, err := AppMuxConfigByArgs(ncconfig.LogWriter, args)
-			if err != nil {
-				return err
-			}
-			config.AccessCtrl = ncconfig.accessControl
-			ncconfig.runAppConfig = config
-			return nil
-		},
 		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
 			App_mux_main_withconfig(pipeConn, ncconfig.runAppConfig.(*AppMuxConfig))
 		},
-		Usage: App_mux_usage,
 	})
 }
 

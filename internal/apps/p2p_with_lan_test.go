@@ -15,12 +15,13 @@ import (
 )
 
 func TestSocks5ServerDoesNotEnableP2PWithLANMode(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-socks5server",
+	// linkagent（链路隧道常驻端）不隐含并发竞速。
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey: "A9f#K2m!Q7x@L4v$R8p%T6z",
+		LinkAgent:  true,
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if config.p2pWithLanMode {
 		t.Fatal("P2P SOCKS5 service enabled p2pWithLanMode without an explicit option")
@@ -31,13 +32,13 @@ func TestSocks5ServerDoesNotEnableP2PWithLANMode(t *testing.T) {
 }
 
 func TestSocks5ServerEnablesP2PWithLANModeWhenExplicit(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-socks5server",
-		"-p2p-with-lan",
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
+		LinkAgent:          true,
+		WithLANConcurrency: true,
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if !config.p2pWithLanMode || !config.useMQTTWait || !config.keepOpen {
 		t.Fatal("explicit -p2p-with-lan did not retain the SOCKS5 service's passive mode")
@@ -45,12 +46,12 @@ func TestSocks5ServerEnablesP2PWithLANModeWhenExplicit(t *testing.T) {
 }
 
 func TestLANPassiveFlagSelectsLANOnlyMode(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-lan-passive",
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey: "A9f#K2m!Q7x@L4v$R8p%T6z",
+		LANPassive: true,
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if !config.useLAN || !config.useLANPassive {
 		t.Fatal("-lan-passive did not select passive LAN-only mode")
@@ -64,12 +65,12 @@ func TestLANPassiveFlagSelectsLANOnlyMode(t *testing.T) {
 }
 
 func TestP2PWithLANDoesNotForcePassiveMode(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-p2p-with-lan",
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
+		WithLANConcurrency: true,
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if !config.p2pWithLanMode {
 		t.Fatal("-p2p-with-lan did not enable concurrent discovery")
@@ -80,31 +81,29 @@ func TestP2PWithLANDoesNotForcePassiveMode(t *testing.T) {
 }
 
 func TestP2PWithLANUsesActiveApplicationRole(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-p2p-with-lan",
-		"-socks5local",
+	// link（本地 SOCKS5 入口）是主动应用形态：hello 会合 + keep-open。
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
+		WithLANConcurrency: true,
+		Link:               "1080",
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if !config.p2pWithLanMode || !config.useMQTTHello || config.useMQTTWait || !config.keepOpen {
 		t.Fatal("active application settings did not determine active P2P with LAN mode")
 	}
 }
 
-func TestPrepareNetcatConfigEnablesEmbeddedActiveP2PWithLAN(t *testing.T) {
-	config, err := PrepareNetcatConfigWithOptions(
-		context.Background(),
-		io.Discard,
-		[]string{
-			"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-			"-socks5local",
-		},
-		RunOptions{P2PWithLANMode: true},
-	)
+func TestEmbeddedActiveP2PWithLAN(t *testing.T) {
+	// 库内调用方（不经 CLI）以选项表达主动并发竞速。
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
+		Link:               "1080",
+		WithLANConcurrency: true,
+	})
 	if err != nil {
-		t.Fatalf("PrepareNetcatConfigWithOptions: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if !config.p2pWithLanMode || !config.useMQTTHello || config.useMQTTWait || !config.keepOpen {
 		t.Fatal("embedded receive options did not enable active P2P with LAN mode")
@@ -112,10 +111,10 @@ func TestPrepareNetcatConfigEnablesEmbeddedActiveP2PWithLAN(t *testing.T) {
 }
 
 func TestP2PWithLANPassiveCLIRequiresKeepOpen(t *testing.T) {
-	_, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-p2p-with-lan",
-		"-mqtt-wait",
+	_, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
+		WithLANConcurrency: true,
+		Wait:               true,
 	})
 	if err == nil {
 		t.Fatal("passive -p2p-with-lan without -keep-open was accepted")

@@ -18,22 +18,22 @@ const (
 	isolationKeyB = "B8e#J1l!P6w@K5u$Q7o%T5y"
 )
 
-// TestParallelSessionSettingsIsolation 并行解析两个不同参数的会话：
+// TestParallelSessionSettingsIsolation 并行构造两个不同参数的会话：
 // STUN 与信令 broker 列表各自跟随会话上下文，不串扰、不落在包级全局量上。
 func TestParallelSessionSettingsIsolation(t *testing.T) {
-	args := [2][]string{
-		{"-p2p", isolationKeyA, "-stunsrv", "stun.a.example", "-mqttsrv", "mqtt.a.example"},
-		{"-p2p", isolationKeyB, "-stunsrv", "stun.b.example", "-mqttsrv", "mqtt.b.example"},
+	opts := [2]P2POptions{
+		{SessionKey: isolationKeyA, STUNServers: "stun.a.example", MQTTBrokers: "mqtt.a.example"},
+		{SessionKey: isolationKeyB, STUNServers: "stun.b.example", MQTTBrokers: "mqtt.b.example"},
 	}
 	configs := make([]*AppNetcatConfig, 2)
 	errs := make([]error, 2)
 
 	var wg sync.WaitGroup
-	for i := range args {
+	for i := range opts {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			configs[i], errs[i] = AppNetcatConfigByArgs(io.Discard, "gonc", args[i])
+			configs[i], errs[i] = NewP2PConfig(io.Discard, opts[i])
 		}(i)
 	}
 	wg.Wait()
@@ -68,15 +68,15 @@ func TestParallelSessionSettingsIsolation(t *testing.T) {
 	}
 }
 
-// TestPrepareNetcatConfigCarriesSettingsThroughCallerContext 经
-// PrepareNetcatConfigWithOptions（调用方提供 ctx）构造的会话同样携带
-// 各自的设置——设置不因外层 ctx 替换而丢失。
-func TestPrepareNetcatConfigCarriesSettingsThroughCallerContext(t *testing.T) {
-	config, err := PrepareNetcatConfigWithOptions(nil, io.Discard,
-		[]string{"-p2p", isolationKeyA, "-stunsrv", "stun.c.example"},
-		RunOptions{})
+// TestP2PConfigCarriesExplicitSettingsThroughContext 显式给出的服务器清单
+// 经构造器随会话上下文下发——设置不因构造路径不同而丢失。
+func TestP2PConfigCarriesExplicitSettingsThroughContext(t *testing.T) {
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:  isolationKeyA,
+		STUNServers: "stun.c.example",
+	})
 	if err != nil {
-		t.Fatalf("PrepareNetcatConfigWithOptions: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	settings := easyp2p.SessionSettingsFromContext(config.ctx)
 	if len(settings.STUNServers) != 1 || settings.STUNServers[0] != "stun.c.example" {

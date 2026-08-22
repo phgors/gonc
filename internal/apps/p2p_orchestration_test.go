@@ -29,14 +29,14 @@ func TestNewP2PReportSinkEmptyURLReturnsNil(t *testing.T) {
 }
 
 func TestNewP2PSessionOptionsMapsHostConfig(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-u",
-		"-x2", "socks5://127.0.0.1:1080",
-		"-p2p-report-url", "http://127.0.0.1/report",
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:    "A9f#K2m!Q7x@L4v$R8p%T6z",
+		UDP:           true,
+		RelayFallback: "socks5://127.0.0.1:1080",
+		ReportURL:     "http://127.0.0.1/report",
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 
 	opts := newP2PSessionOptions(config)
@@ -58,11 +58,11 @@ func TestNewP2PSessionOptionsMapsHostConfig(t *testing.T) {
 }
 
 func TestNewP2PSessionOptionsMapsNoReportToNilSink(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey: "A9f#K2m!Q7x@L4v$R8p%T6z",
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	if opts := newP2PSessionOptions(config); opts.StatusSink != nil {
 		t.Fatal("session without -p2p-report-url should map to a nil sink")
@@ -70,15 +70,15 @@ func TestNewP2PSessionOptionsMapsNoReportToNilSink(t *testing.T) {
 }
 
 func TestNewP2PSessionOptionsSettlesMuxBinaryIOForPassivePaths(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-p2p-with-lan",
-		"-mqtt-wait",
-		"-keep-open",
-		"-mux",
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
+		WithLANConcurrency: true,
+		Wait:               true,
+		KeepOpen:           true,
+		MuxTunnel:          true,
 	})
 	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
+		t.Fatalf("NewP2PConfig: %v", err)
 	}
 	config.ConsoleMode = true
 

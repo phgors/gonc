@@ -30,7 +30,7 @@ func TestNewNatCheckConfigDerivations(t *testing.T) {
 				if !reflect.DeepEqual(stunSet(c.stunServers), defaultStun) {
 					t.Fatalf("stun list = %v, want library defaults", c.stunServers)
 				}
-				if !c.natchecker || !reflect.DeepEqual(c.featureModulesRun, []string{"nat-checker"}) {
+				if !reflect.DeepEqual(c.featureModulesRun, []string{"nat-checker"}) {
 					t.Fatalf("feature modules = %v", c.featureModulesRun)
 				}
 				if c.keepOpen {
@@ -395,5 +395,235 @@ func TestNewSocks5ClientConfigErrors(t *testing.T) {
 				t.Fatal("constructor accepted invalid input")
 			}
 		})
+	}
+}
+
+func TestNewP2PConfigDerivations(t *testing.T) {
+	tests := []struct {
+		name  string
+		opts  P2POptions
+		check func(t *testing.T, c *AppNetcatConfig)
+	}{
+		{
+			name: "default crypto derives tls with session key",
+			opts: P2POptions{SessionKey: "Str0ngK3yA"},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if !c.tlsEnabled || c.presharedKey != "Str0ngK3yA" {
+					t.Fatalf("crypto = tls:%v psk:%q, want session-key TLS", c.tlsEnabled, c.presharedKey)
+				}
+				if cs, _ := c.MQTTHelloPayload.GetControlValue("cs"); cs != "tls" {
+					t.Fatalf("hello cs = %q, want tls", cs)
+				}
+				if c.network != "any" || c.p2pSessionKey != "Str0ngK3yA" {
+					t.Fatalf("session = %s %q", c.network, c.p2pSessionKey)
+				}
+				if c.keepOpen || c.runApp != nil {
+					t.Fatal("bare session must not derive keep-open or an app seat")
+				}
+			},
+		},
+		{
+			name: "udp derives kcp and udp network",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", UDP: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if !c.kcpEnabled || c.network != "udp" {
+					t.Fatalf("transport = kcp:%v network:%q", c.kcpEnabled, c.network)
+				}
+			},
+		},
+		{
+			name: "shadow stream selects ss cipher suite",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", ShadowStream: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if cs, _ := c.MQTTHelloPayload.GetControlValue("cs"); cs != "ss" {
+					t.Fatalf("hello cs = %q, want ss", cs)
+				}
+			},
+		},
+		{
+			name: "plain transport skips default crypto",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", Plain: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.tlsEnabled || c.kcpEnabled || c.presharedKey != "" {
+					t.Fatal("plain session must not derive default crypto")
+				}
+			},
+		},
+		{
+			name: "lan passive narrows to loopback ipv4",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", LANPassive: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if !c.useLAN || !c.useLANPassive || c.network != "tcp4" {
+					t.Fatalf("lan = %v/%v network:%q", c.useLAN, c.useLANPassive, c.network)
+				}
+			},
+		},
+		{
+			name: "lan with udp narrows to udp4",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", LAN: true, UDP: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.network != "udp4" {
+					t.Fatalf("network = %q, want udp4", c.network)
+				}
+			},
+		},
+		{
+			name: "address family narrows network",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", IPv6: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.network != "any6" {
+					t.Fatalf("network = %q, want any6", c.network)
+				}
+			},
+		},
+		{
+			name: "linkagent derives mux seat and passive role",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", LinkAgent: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.runApp == nil || c.runApp.Name != ":mux" {
+					t.Fatalf("runApp = %v, want :mux seat", c.runApp)
+				}
+				cfg := c.runAppConfig.(*AppMuxConfig)
+				if cfg.AppMode != "linkagent" {
+					t.Fatalf("app mode = %q, want linkagent", cfg.AppMode)
+				}
+				if !c.useMQTTWait || !c.keepOpen || !c.progressEnabled {
+					t.Fatal("linkagent must derive wait + keep-open + progress")
+				}
+			},
+		},
+		{
+			name: "link derives mux seat and active role",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", Link: "1080;1080"},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				cfg := c.runAppConfig.(*AppMuxConfig)
+				if cfg.AppMode != "link" || cfg.LinkLocalConf != "s5://0.0.0.0:1080" || cfg.LinkRemoteConf != "s5://0.0.0.0:1080" {
+					t.Fatalf("link config = %s;%s (%s)", cfg.LinkLocalConf, cfg.LinkRemoteConf, cfg.AppMode)
+				}
+				if !c.useMQTTHello || c.useMQTTWait || !c.keepOpen {
+					t.Fatal("link must derive hello + keep-open without wait")
+				}
+			},
+		},
+		{
+			name: "linkagent wins over link",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", Link: "1080", LinkAgent: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				cfg := c.runAppConfig.(*AppMuxConfig)
+				if cfg.AppMode != "linkagent" {
+					t.Fatalf("app mode = %q, want linkagent precedence", cfg.AppMode)
+				}
+			},
+		},
+		{
+			name: "relay fallback preferred over primary relay",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", UDP: true, Relay: "socks5://1.2.3.4:1080", RelayFallback: "socks5://1.2.3.4:1081"},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if !c.fallbackRelayMode || c.arg_proxyc_Config == nil || c.arg_proxyc_Config.ServerPort != "1081" {
+					t.Fatalf("relay = fallback:%v port:%v", c.fallbackRelayMode, c.arg_proxyc_Config)
+				}
+			},
+		},
+		{
+			name: "quiet disables verbose",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", Quiet: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.verbose {
+					t.Fatal("quiet session should disable verbose output")
+				}
+			},
+		},
+		{
+			name: "mux binary io preset for passive concurrent mux",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true, KeepOpen: true, MuxTunnel: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if !c.muxBinaryIO {
+					t.Fatal("passive concurrent mux session should preset binary IO")
+				}
+			},
+		},
+		{
+			name: "console io kept without mux tunnel",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true, KeepOpen: true},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.muxBinaryIO {
+					t.Fatal("non-mux session must keep console IO")
+				}
+			},
+		},
+		{
+			name: "session key from file",
+			opts: func() P2POptions {
+				file := filepath.Join(t.TempDir(), "key.txt")
+				os.WriteFile(file, []byte("FromFile#K2m!Q7x@L4v$"), 0644)
+				return P2POptions{SessionKey: "@" + file}
+			}(),
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.p2pSessionKey != "FromFile#K2m!Q7x@L4v$" {
+					t.Fatalf("session key = %q", c.p2pSessionKey)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config, err := NewP2PConfig(io.Discard, tt.opts)
+			if err != nil {
+				t.Fatalf("NewP2PConfig: %v", err)
+			}
+			tt.check(t, config)
+		})
+	}
+}
+
+func TestNewP2PConfigErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	tests := []struct {
+		name string
+		opts P2POptions
+	}{
+		{"missing session key", P2POptions{}},
+		{"weak session key", P2POptions{SessionKey: "weak"}},
+		{"key file missing", P2POptions{SessionKey: "@" + missing}},
+		{"stun file missing", P2POptions{SessionKey: "Str0ngK3yA", STUNServers: "@" + missing}},
+		{"wait and hello conflict", P2POptions{SessionKey: "Str0ngK3yA", Wait: true, Hello: true}},
+		{"ipv4 and ipv6 conflict", P2POptions{SessionKey: "Str0ngK3yA", IPv4: true, IPv6: true}},
+		{"passive concurrency requires keep-open", P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true}},
+		{"concurrency conflicts with lan", P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, LAN: true}},
+		{"ss conflicts with plain", P2POptions{SessionKey: "Str0ngK3yA", ShadowStream: true, Plain: true}},
+		{"relay chain not supported", P2POptions{SessionKey: "Str0ngK3yA", UDP: true, Relay: "socks5://1.1.1.1:1080,https://2.2.2.2:8080"}},
+		{"relay requires udp mode", P2POptions{SessionKey: "Str0ngK3yA", LAN: true, Relay: "socks5://1.2.3.4:1080"}},
+		{"invalid link config", P2POptions{SessionKey: "Str0ngK3yA", Link: "a;b;c"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewP2PConfig(io.Discard, tt.opts); err == nil {
+				t.Fatal("constructor accepted invalid input")
+			}
+		})
+	}
+}
+
+// TestNewP2PConfigCarriesSettingsInContext 信令与发现服务器清单经会话设置
+// 随 ctx 下发。
+func TestNewP2PConfigCarriesSettingsInContext(t *testing.T) {
+	config, err := NewP2PConfig(io.Discard, P2POptions{
+		SessionKey:  "Str0ngK3yA",
+		STUNServers: "stun.a.example",
+		MQTTBrokers: "mqtt.a.example",
+	})
+	if err != nil {
+		t.Fatalf("NewP2PConfig: %v", err)
+	}
+	settings := easyp2p.SessionSettingsFromContext(config.ctx)
+	if !reflect.DeepEqual(stunSet(settings.STUNServers), map[string]bool{"stun.a.example": true}) {
+		t.Fatalf("settings STUN list = %v", settings.STUNServers)
+	}
+	if !reflect.DeepEqual(stunSet(settings.MQTTBrokerServers), map[string]bool{"mqtt.a.example": true}) {
+		t.Fatalf("settings broker list = %v", settings.MQTTBrokerServers)
+	}
+	defaults := easyp2p.DefaultSessionSettings()
+	if settings.TopicExchange != defaults.TopicExchange {
+		t.Fatal("session settings lost library defaults")
 	}
 }

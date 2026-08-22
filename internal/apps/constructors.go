@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/internal/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
@@ -109,7 +110,6 @@ type NatCheckOptions struct {
 // 公网映射与 NAT 类型。
 func NewNatCheckConfig(logWriter io.Writer, o NatCheckOptions) (*AppNetcatConfig, error) {
 	config := newSessionConfig(logWriter)
-	config.natchecker = true
 	config.udpProtocol = o.UDP
 	config.useIPv4, config.useIPv6 = o.IPv4, o.IPv6
 	config.localbind = o.LocalBind
@@ -179,9 +179,9 @@ type Socks5ServerOptions struct {
 	// ServerIP BIND/UDP ASSOCIATE 对外通告的服务器 IP。
 	ServerIP string
 	// TLS 监听连接启用 TLS；PSK 与 TLS 搭配防中间人；KCP 监听走 UDP 加速。
-	TLS    bool
-	PSK    string
-	KCP    bool
+	TLS bool
+	PSK string
+	KCP bool
 	// ACLFile 约束出网目标的 ACL 文件。
 	ACLFile string
 }
@@ -326,5 +326,250 @@ func configureProxy(config *AppNetcatConfig, spec string) error {
 		return fmt.Errorf("error init proxy config: %w", err)
 	}
 	config.arg_proxyc_Config = xconfig
+	return nil
+}
+
+// ─── p2p ───
+
+// P2POptions 承载 P2P 会话的结构化输入。
+type P2POptions struct {
+	// SessionKey 会话密钥：<key> 直接指定、@<file> 从文件读入、
+	// "." 生成随机强密钥并打印。
+	SessionKey string
+	// Wait / Hello 会合形态：等待对端 hello 再发起 / 发起前先打招呼。
+	Wait, Hello bool
+	// LAN 同网段组播握手直连；LANPassive 低频 LAN 发现（隐含 LAN）；
+	// WithLANConcurrency 常规 P2P 与 LAN 发现并发竞速。
+	LAN, LANPassive, WithLANConcurrency bool
+	// Relay SOCKS5 中继（穿透失败前的常态中继）；
+	// RelayFallback 中继回退（穿透失败后才经此转发）。两者同置时回退优先。
+	Relay, RelayFallback string
+	// STUNServers / MQTTBrokers 信令与发现服务器清单（逗号分隔、'@文件' 或
+	// URL）；留空沿用库默认清单。
+	STUNServers, MQTTBrokers string
+	// LocalBind 本地出口绑定 ip:port。
+	LocalBind string
+	// Plain 不启用默认加密；TLS 显式启用（默认已启用）；
+	// ShadowStream 轻量低特征加密；KCP / UDP 传输加速与 UDP 承载。
+	Plain, TLS, ShadowStream, KCP, UDP bool
+	// IPv4 / IPv6 收窄协议族；两者同置为冲突。
+	IPv4, IPv6 bool
+	// ACLFile 约束隧道内 SOCKS5 出网行为的 ACL 文件。
+	ACLFile string
+	// Link 链路隧道 L;R 配置串或本地端口（"1080"、"L;R"、s5:// 形态——
+	// 与对端协商的领域配置格式，原样透传 :mux 解析）；
+	// LinkAgent 链路隧道的常驻端形态。两者同置时 LinkAgent 优先。
+	Link      string
+	LinkAgent bool
+	// ReportURL P2P 状态上报 API；ShowQRCode 终端打印会话密钥二维码；
+	// Progress 显示传输进度；Quiet 减少日志输出。
+	ReportURL  string
+	ShowQRCode bool
+	Progress   bool
+	Quiet      bool
+	// KeepOpen 常驻会话（连接断开后重试；linkagent / link 自动物料）。
+	// MuxTunnel 会话层 mux 形态（原 -mux）。两者均不经 CLI 暴露，
+	// 供库内调用方表达并发竞速的被动 mux 形态。
+	KeepOpen  bool
+	MuxTunnel bool
+}
+
+// NewP2PConfig 构造 P2P 会话：派生链路隧道应用形态与 keep-open、会话密钥
+// 解析、网络收窄、默认密码套件（KCP+TLS/DTLS 或 ss）与中继约束。
+func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
+	if o.SessionKey == "" {
+		return nil, fmt.Errorf("session key is required")
+	}
+	config := newSessionConfig(logWriter)
+	if o.Quiet {
+		config.verbose = false
+	}
+	config.autoP2P = o.SessionKey
+	config.useMQTTWait = o.Wait
+	config.useMQTTHello = o.Hello
+	config.useLAN = o.LAN
+	config.useLANPassive = o.LANPassive
+	config.p2pWithLanMode = o.WithLANConcurrency
+	config.proxyAddr = o.Relay
+	config.proxyAddr2 = o.RelayFallback
+	if o.STUNServers != "" {
+		config.stunSrv = o.STUNServers
+	}
+	if o.MQTTBrokers != "" {
+		config.mqttServers = o.MQTTBrokers
+	}
+	config.localbind = o.LocalBind
+	config.plainTransport = o.Plain
+	config.tlsEnabled = o.TLS
+	config.shadowStream = o.ShadowStream
+	config.kcpEnabled = o.KCP
+	config.udpProtocol = o.UDP
+	config.useIPv4, config.useIPv6 = o.IPv4, o.IPv6
+	config.fileACL = o.ACLFile
+	config.runAppLink = o.Link
+	config.appMuxLinkAgent = o.LinkAgent
+	config.p2pReportURL = o.ReportURL
+	config.showQRCode = o.ShowQRCode
+	config.progressEnabled = o.Progress
+	config.keepOpen = o.KeepOpen
+	config.muxEnabled = o.MuxTunnel
+
+	if err := firstInit(config); err != nil {
+		return nil, err
+	}
+	if err := configureSecurity(config); err != nil {
+		return nil, fmt.Errorf("security configuration failed: %w", err)
+	}
+	if err := configureP2PAppMode(config); err != nil {
+		return nil, err
+	}
+	if conflictCheck(config) != 0 {
+		return nil, fmt.Errorf("conflicting options")
+	}
+	if err := deriveP2PSession(config); err != nil {
+		return nil, err
+	}
+	settleLogging(config)
+	// mux 二进制 IO 预设：与 LAN 并发竞速的被动路径启动前，mux 会话不再
+	// 保留控制台 IO（RunParsed 置位 ConsoleMode 后由编排层落地）。
+	config.muxBinaryIO = config.p2pWithLanMode && config.useMQTTWait && isEnabledMuxMode(config)
+	if err := finalizeSession(config); err != nil {
+		return nil, err
+	}
+	return config, nil
+}
+
+// configureP2PAppMode 推导链路隧道应用形态与中继代理（原 configureAppMode
+// 的 appMode 与 -x 分支）：linkagent / link 选中 :mux 席位并结构化组装
+// （L;R 配置串是与对端协商的领域格式，经 :mux 解析校验），keep-open、
+// 会合形态与进度随之推导。
+func configureP2PAppMode(config *AppNetcatConfig) error {
+	var appArgs []string
+	appMode := false
+	if config.appMuxLinkAgent {
+		appArgs = []string{"linkagent"}
+		config.useMQTTWait = true
+		config.progressEnabled = true
+		config.keepOpen = true
+		appMode = true
+	} else if config.runAppLink != "" {
+		appArgs = []string{"link", config.runAppLink}
+		config.useMQTTHello = true
+		config.keepOpen = true
+		appMode = true
+	}
+	if appMode {
+		muxCfg, err := AppMuxConfigByArgs(config.LogWriter, appArgs)
+		if err != nil {
+			return fmt.Errorf("error init :mux config: %w", err)
+		}
+		muxCfg.AccessCtrl = config.accessControl
+		config.runApp = lookupBuiltinApp(":mux")
+		config.runAppConfig = muxCfg
+	}
+
+	// 中继与中继回退：同置时回退优先（穿透失败才走），与旧管线一致。
+	xcommandline := config.proxyAddr
+	if config.proxyAddr2 != "" {
+		xcommandline = config.proxyAddr2
+		config.fallbackRelayMode = true
+	}
+	return configureProxy(config, xcommandline)
+}
+
+// deriveP2PSession 推导 P2P 会话身份、网络与密码套件（原
+// determineNetworkAndAddress 的 P2P 分支）：会话密钥解析（@文件 / 生成 /
+// 弱密钥拒绝 / 二维码）、LAN 模式网络收窄为回环 IPv4、默认加密
+// （UDP 场景 KCP + TLS/DTLS，ss 轻量加密）与中继约束。
+func deriveP2PSession(config *AppNetcatConfig) error {
+	if config.kcpEnabled || config.kcpSEnabled {
+		config.udpProtocol = true
+	}
+	if err := splitLocalBind(config); err != nil {
+		return err
+	}
+	config.listenMode = false
+
+	if config.useLANPassive {
+		config.useLAN = true
+	}
+	var network string
+	if config.useLAN {
+		// LAN 发现不经信令与穿透，网络收窄为回环 IPv4。
+		if config.udpProtocol {
+			network = "udp4"
+		} else {
+			network = "tcp4"
+		}
+	} else {
+		network = "any"
+		if config.udpProtocol {
+			network = "udp"
+		}
+		if config.useIPv4 {
+			network += "4"
+		} else if config.useIPv6 {
+			network += "6"
+		}
+	}
+
+	sessionKey := config.autoP2P
+	var err error
+	if strings.HasPrefix(sessionKey, "@") {
+		sessionKey, err = secure.ReadPSKFile(sessionKey)
+		if err != nil {
+			return fmt.Errorf("error reading PSK file: %w", err)
+		}
+	}
+	if sessionKey == "." {
+		sessionKey, err = secure.GenerateSecureRandomString(22)
+		if err != nil {
+			return fmt.Errorf("generate P2P session key failed: %w", err)
+		}
+		config.Logger.Printf("Keep this key secret! It is used to establish the secure P2P tunnel: %s\n", sessionKey)
+	} else if secure.IsWeakPassword(sessionKey) {
+		return fmt.Errorf("weak password detected")
+	}
+	if config.showQRCode {
+		printPassphraseQRCode(config.LogWriter, "P2P passphrase QR:", sessionKey)
+	}
+
+	if !config.plainTransport {
+		// 未选 plain：P2P 默认启用 TLS（UDP 场景叠加 KCP），会话密钥派生凭据。
+		if config.udpProtocol {
+			config.kcpEnabled = true
+		}
+		config.tlsEnabled = true
+		config.presharedKey = sessionKey
+		if config.shadowStream {
+			config.MQTTHelloPayload.SetControlValue("cs", "ss")
+		} else {
+			config.MQTTHelloPayload.SetControlValue("cs", "tls")
+		}
+		if isLocalMuxMode(config) {
+			config.MQTTHelloPayload.SetControlValue("mux", "1")
+			if config.useLAN {
+				config.MQTTHelloPayload.SetControlValue("lan", "1")
+			}
+		}
+	}
+	if isTLSEnabled(config) && config.presharedKey == "" {
+		config.presharedKey = sessionKey
+	}
+
+	if hasProxyConfig(config) {
+		if config.arg_proxyc_Client != nil {
+			return fmt.Errorf("proxy chain is not supported with p2p mode")
+		}
+		if config.arg_proxyc_Config.Prot != "socks5" {
+			return fmt.Errorf("only allow socks5 proxy with p2p")
+		}
+		if strings.HasPrefix(network, "tcp") {
+			return fmt.Errorf("only allow socks5 proxy with p2p udp mode")
+		}
+	}
+
+	config.network = network
+	config.p2pSessionKey = sessionKey
 	return nil
 }

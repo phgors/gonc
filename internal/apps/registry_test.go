@@ -1,13 +1,11 @@
 package apps
 
-// 10 号票守护测试：注册一个假内置应用——一个文件 + 一行注册，
-// 预初始化、连接分发、帮助输出三条链路全部经同一注册表生效，
-// 证明新增内置应用的扩展成本恒定。
+// 注册表守护测试：注册一个假内置应用——一个文件 + 一行注册，
+// 连接分发经同一注册表生效，证明新增内置应用的扩展成本恒定。
+// （-e 载荷入口退役后，预初始化归构造器所有，注册表只承载连接分发。）
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"io"
 	"log"
 	"net"
@@ -32,47 +30,16 @@ type fakeAppSpawnRecord struct {
 var fakeAppSpawns = make(chan fakeAppSpawnRecord, 1)
 
 func init() {
-	// 一行注册：此处不改动 nc.go 的任何分发/预初始化/帮助代码。
+	// 一行注册：此处不改动任何分发代码。
 	registerBuiltinApp(&BuiltinApp{
 		Name: ":fake",
-		Configure: func(ncconfig *AppNetcatConfig, args []string) error {
-			if len(args) > 0 && args[0] == "boom" {
-				return errors.New("fake configure failure")
-			}
-			ncconfig.runAppConfig = &fakeAppConfig{args: args}
-			return nil
-		},
 		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
 			fakeAppSpawns <- fakeAppSpawnRecord{
 				config:   ncconfig.runAppConfig.(*fakeAppConfig),
 				pipeConn: pipeConn,
 			}
 		},
-		Usage: func(w io.Writer) { io.WriteString(w, ":fake usage for test\n") },
 	})
-}
-
-// TestBuiltinRegistryFakeAppPreinit 预初始化链路：
-// -e ":fake <args>" 经注册表把选中的席位与应用配置挂到会话上。
-func TestBuiltinRegistryFakeAppPreinit(t *testing.T) {
-	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-e", ":fake hello world",
-		"-x", "socks5://127.0.0.1:1080",
-		"127.0.0.1", "1",
-	})
-	if err != nil {
-		t.Fatalf("AppNetcatConfigByArgs: %v", err)
-	}
-	if config.runApp == nil || config.runApp.Name != ":fake" {
-		t.Fatalf("runApp = %+v, want registry seat :fake", config.runApp)
-	}
-	cfg, ok := config.runAppConfig.(*fakeAppConfig)
-	if !ok {
-		t.Fatalf("runAppConfig = %T, want *fakeAppConfig", config.runAppConfig)
-	}
-	if strings.Join(cfg.args, " ") != "hello world" {
-		t.Fatalf("fake app args = %v, want [hello world]", cfg.args)
-	}
 }
 
 // TestBuiltinRegistryFakeAppDispatch 分发链路：
@@ -125,47 +92,24 @@ func TestBuiltinRegistryFakeAppDispatch(t *testing.T) {
 	}
 }
 
-// TestBuiltinRegistryHelpFromRegistry 帮助链路：
-// -exec 旗标说明与未知应用错误都遍历注册表，假应用随之出现。
-func TestBuiltinRegistryHelpFromRegistry(t *testing.T) {
-	var help bytes.Buffer
-	_, err := AppNetcatConfigByArgs(&help, "gonc", []string{"-h"})
-	if err == nil {
-		t.Fatal("-h should return flag.ErrHelp")
+// TestBuiltinRegistryUnknownSeat 未注册的应用名查无席位。
+func TestBuiltinRegistryUnknownSeat(t *testing.T) {
+	if lookupBuiltinApp(":nope") != nil {
+		t.Fatal("unknown builtin name should not resolve to a seat")
 	}
-	for _, want := range []string{":mux", ":s5s", ":s5c", ":fake"} {
-		if !strings.Contains(help.String(), want) {
-			t.Fatalf("-exec flag help missing registry entry %q; help:\n%s", want, help.String())
-		}
-	}
-
-	_, err = AppNetcatConfigByArgs(io.Discard, "gonc", []string{
-		"-e", ":nope", "-x", "socks5://127.0.0.1:1080", "127.0.0.1", "1",
-	})
-	if err == nil {
-		t.Fatal("unknown builtin app was accepted")
-	}
-	if !strings.Contains(err.Error(), ":fake") || !strings.Contains(err.Error(), ":mux") {
-		t.Fatalf("unknown-app error should list registry entries, got: %v", err)
+	if lookupBuiltinApp(":fake") == nil {
+		t.Fatal("registered builtin name should resolve")
 	}
 }
 
-// TestBuiltinRegistryConfigureFailurePrintsUsage 预初始化失败时，
-// 错误经注册表席位包裹、帮助输出经席位的 Usage 打印，且席位不被选中。
-func TestBuiltinRegistryConfigureFailurePrintsUsage(t *testing.T) {
-	var out bytes.Buffer
-	config := &AppNetcatConfig{LogWriter: &out, Logger: log.New(&out, "", 0)}
-	err := selectBuiltinApp(config, ":fake", []string{"boom"})
-	if err == nil {
-		t.Fatal("Configure failure should propagate")
+// TestSpawnWithoutSelectedApp 未选席位或未初始化配置时 Spawn 拒绝启动。
+func TestSpawnWithoutSelectedApp(t *testing.T) {
+	config := &AppNetcatConfig{Logger: log.New(io.Discard, "", 0), LogWriter: io.Discard}
+	if _, err := spawnBuiltinApp(config, nil, nil, nil); err == nil {
+		t.Fatal("spawn without runApp should fail")
 	}
-	if !strings.Contains(err.Error(), "error init :fake config") || !strings.Contains(err.Error(), "fake configure failure") {
-		t.Fatalf("error = %v, want wrapped configure failure", err)
-	}
-	if !strings.Contains(out.String(), ":fake usage for test") {
-		t.Fatalf("Usage seat not printed on failure, got: %s", out.String())
-	}
-	if config.runApp != nil {
-		t.Fatal("failed Configure must not select the app seat")
+	config.runApp = lookupBuiltinApp(":fake")
+	if _, err := spawnBuiltinApp(config, nil, nil, nil); err == nil {
+		t.Fatal("spawn without runAppConfig should fail")
 	}
 }

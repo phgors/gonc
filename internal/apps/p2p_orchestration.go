@@ -159,9 +159,9 @@ func (o *P2PSessionOptions) progressView() progressDisplayView {
 
 // newP2PSessionOptions 从会话配置构造编排选项（宿主适配）。
 func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
-	// Mux 信道的二进制 IO 预置：与 LAN 并发竞速的被动路径启动前，
-	// mux 会话不再保留控制台 IO（原被动路径的运行期改写点）。
-	if ncconfig.p2pWithLanMode && ncconfig.useMQTTWait && isEnabledMuxMode(ncconfig) && ncconfig.ConsoleMode {
+	// mux 信道的二进制 IO 预置（构造期决策）：RunParsed 置位 ConsoleMode
+	// 后，被动并发 mux 会话在此退回二进制 IO。
+	if ncconfig.muxBinaryIO {
 		ncconfig.ConsoleMode = false
 	}
 	return &P2PSessionOptions{
