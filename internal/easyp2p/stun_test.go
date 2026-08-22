@@ -23,9 +23,7 @@ func TestGetPublicIPsClosesSuccessfulTCPConnection(t *testing.T) {
 	}
 	defer listener.Close()
 
-	originalServers := STUNServers
-	STUNServers = []string{"tcp://" + listener.Addr().String()}
-	t.Cleanup(func() { STUNServers = originalServers })
+	settings := &SessionSettings{STUNServers: []string{"tcp://" + listener.Addr().String()}}
 
 	peerClosed := make(chan error, 1)
 	go func() {
@@ -66,7 +64,7 @@ func TestGetPublicIPsClosesSuccessfulTCPConnection(t *testing.T) {
 		peerClosed <- readErr
 	}()
 
-	results, err := GetPublicIPs("tcp4", ":0", 2*time.Second, false, nil)
+	results, err := GetPublicIPsContext(WithSessionSettings(context.Background(), settings), "tcp4", ":0", 2*time.Second, false, nil)
 	if err != nil {
 		t.Fatalf("GetPublicIPs returned error: %v", err)
 	}
@@ -100,9 +98,7 @@ func TestGetPublicIPsContextCancellationClosesTCPConnection(t *testing.T) {
 	}
 	defer listener.Close()
 
-	originalServers := STUNServers
-	STUNServers = []string{"tcp://" + listener.Addr().String()}
-	t.Cleanup(func() { STUNServers = originalServers })
+	settings := &SessionSettings{STUNServers: []string{"tcp://" + listener.Addr().String()}}
 
 	requestReceived := make(chan struct{})
 	peerClosed := make(chan error, 1)
@@ -125,7 +121,7 @@ func TestGetPublicIPsContextCancellationClosesTCPConnection(t *testing.T) {
 	}()
 
 	cancelCause := errors.New("LAN path won")
-	ctx, cancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancelCause(WithSessionSettings(context.Background(), settings))
 	result := make(chan error, 1)
 	go func() {
 		_, callErr := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, false, nil)
@@ -199,7 +195,7 @@ func TestStunOne(t *testing.T) {
 	} else {
 		fmt.Println("\n--- Public IP Results ---")
 		for _, r := range results {
-			fmt.Printf("StunServer: %s\n", STUNServers[r.Index])
+			fmt.Printf("StunServer: %s\n", DefaultSessionSettings().STUNServers[r.Index])
 			if r.Err != nil {
 				fmt.Printf("    Error: %v\n", r.Err)
 			} else {
@@ -220,7 +216,7 @@ func TestStunN(t *testing.T) {
 
 	fmt.Println("\n--- Public IP Results ---")
 	for _, r := range allResults {
-		srv := strings.TrimPrefix(STUNServers[r.Index], "udp://")
+		srv := strings.TrimPrefix(DefaultSessionSettings().STUNServers[r.Index], "udp://")
 		srv = strings.TrimPrefix(srv, "tcp://")
 		if r.Remote != "" {
 			fmt.Printf("StunServer: %s://%s (%s)\n", r.Network, srv, r.Remote)

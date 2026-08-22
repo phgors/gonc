@@ -125,7 +125,9 @@ type BindManager struct {
 	listeners map[string]*SharedListener // Key: "IP:Port"
 }
 
-// 全局管理器实例
+// globalBindManager 是包内跨会话的共享监听器管理器（故意共享状态，与
+// GlobalPortRegistry 同族）：同一进程内并发 SOCKS5 会话按 本地IP:端口
+// 复用同一条 UDP 出口监听，避免端口耗尽；仅 apps 包内可见。
 var globalBindManager = &BindManager{
 	listeners: make(map[string]*SharedListener),
 }

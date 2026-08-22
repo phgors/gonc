@@ -31,6 +31,8 @@ var p2pNonBehaviorFields = map[string]bool{
 	"accessControl":                true, // 内嵌日志指针；存在性由 -acl 旗标断言
 	"stunSrv":                      true, // 随机洗牌；集合比较
 	"mqttServers":                  true, // 随机洗牌；集合比较
+	"stunServers":                  true, // 随机洗牌；集合比较
+	"mqttBrokerServers":            true, // 随机洗牌；集合比较
 }
 
 // stringSet 把逗号分隔的列表规整为可比较的集合。
@@ -133,6 +135,25 @@ func assertConfigsEquivalent(t *testing.T, newC, oldC *apps.AppNetcatConfig) {
 		ov := oldV.FieldByName(list).String()
 		if !reflect.DeepEqual(stringSet(nv), stringSet(ov)) {
 			t.Errorf("%s set differs: new=%q old=%q", list, nv, ov)
+		}
+	}
+	for _, list := range []string{"stunServers", "mqttBrokerServers"} {
+		nv := newV.FieldByName(list)
+		ov := oldV.FieldByName(list)
+		if !nv.CanInterface() {
+			nv = reflect.NewAt(nv.Type(), unsafe.Pointer(nv.UnsafeAddr())).Elem()
+			ov = reflect.NewAt(ov.Type(), unsafe.Pointer(ov.UnsafeAddr())).Elem()
+		}
+		ns := map[string]bool{}
+		for _, item := range nv.Interface().([]string) {
+			ns[item] = true
+		}
+		os := map[string]bool{}
+		for _, item := range ov.Interface().([]string) {
+			os[item] = true
+		}
+		if !reflect.DeepEqual(ns, os) {
+			t.Errorf("%s set differs: new=%v old=%v", list, ns, os)
 		}
 	}
 	assertDerivedBehavior(t, newC, oldC)

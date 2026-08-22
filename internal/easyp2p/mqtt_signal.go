@@ -81,7 +81,7 @@ type MQTTSignalSession struct {
 }
 
 func NewMQTTSignalSession(ctx context.Context, clientID, localIP string, logWriter io.Writer) (*MQTTSignalSession, error) {
-	return newMQTTSignalSession(ctx, MQTTBrokerServers, clientID, localIP, logWriter)
+	return newMQTTSignalSession(ctx, SessionSettingsFromContext(ctx).MQTTBrokerServers, clientID, localIP, logWriter)
 }
 
 func newMQTTSignalSession(ctx context.Context, brokerServers []string, clientID, localIP string, logWriter io.Writer) (*MQTTSignalSession, error) {
@@ -348,7 +348,7 @@ func (s *MQTTSignalSession) subscribe(ctx context.Context, topic string, qos byt
 }
 
 func (s *MQTTSignalSession) prepareTopic(ctx context.Context, topicSalt, sessionUid string) error {
-	return s.subscribe(ctx, topicFromSaltAndSessionUid(topicSalt, sessionUid), 1)
+	return s.subscribe(ctx, topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid), 1)
 }
 
 func (s *MQTTSignalSession) subscribeClient(ctx context.Context, c mqtt.Client, index int, topic string, qos byte) bool {
@@ -526,7 +526,7 @@ func (s *MQTTSignalSession) publishPreferred(ctx context.Context, topic string, 
 
 func (s *MQTTSignalSession) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, keepAlive bool, err error) {
 	var qos byte = 1
-	topic := topicFromSaltAndSessionUid(topicSalt, sessionUid)
+	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	parentCtx := ctx
 	if cause := context.Cause(parentCtx); cause != nil {
 		return "", -1, false, cause

@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,7 +88,9 @@ type AppNetcatConfig struct {
 	keepOpen             bool
 	useSTUN              bool
 	stunSrv              string
+	stunServers          []string // -stunsrv 解析产物（每会话）
 	mqttServers          string
+	mqttBrokerServers    []string // -mqttsrv 解析产物（每会话）
 	autoP2P              string
 	useMutilPath         bool
 	useMQTTWait          bool
@@ -100,7 +101,6 @@ type AppNetcatConfig struct {
 	MQTTHelloPayload     easyp2p.HelloPayload
 	useIPv4              bool
 	useIPv6              bool
-	useDNS               string
 	appMuxListenMode     bool
 	appMuxListenOn       string
 	appMuxSocksMode      bool
@@ -118,6 +118,9 @@ type AppNetcatConfig struct {
 	verboseWithTime      bool
 	muxEnabled           bool
 	muxLocalPort         string
+	muxEngine            string // 多路复用引擎（每会话；默认 smux）
+	muxKeepAliveTimeout  int    // mux keepalive 秒数（每会话）
+	muxLastListenAddress string // -l 0 随机端口的记忆（每会话重绑复用）
 	muxLocalListener     net.Listener
 	dialreadTimeout      int
 	outputLogFile        string
@@ -164,9 +167,11 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	}
 
 	config := &AppNetcatConfig{
-		LogWriter: swriter,
-		Logger:    log.New(swriter, "", 0),
-		ctx:       context.Background(),
+		LogWriter:           swriter,
+		Logger:              log.New(swriter, "", 0),
+		ctx:                 context.Background(),
+		muxEngine:           DefaultMuxEngine,
+		muxKeepAliveTimeout: DefaultVarMuxKeepAliveTimeout,
 	}
 
 	// 创建一个自定义的 FlagSet，而不是使用全局的 flag.CommandLine
@@ -218,7 +223,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.p2pWithLanMode, "p2p-with-lan", false, "run normal P2P and LAN discovery concurrently")
 	fs.BoolVar(&config.useIPv4, "4", false, "Forces to use IPv4 addresses only")
 	fs.BoolVar(&config.useIPv6, "6", false, "Forces to use IPv4 addresses only")
-	fs.StringVar(&config.useDNS, "dns", "", "set DNS Server")
 	fs.BoolVar(&config.appMuxSocksMode, "socks5server", false, "(mux tunnel mode)socks5 server")
 	fs.BoolVar(&config.appMuxLinkAgent, "linkagent", false, "(mux tunnel mode)dual proxy service")
 	fs.StringVar(&config.runAppLink, "link", "", "(mux tunnel mode)\"<L-Config>;<R-Config>\" (e.g. mux link \"1080;1080\")")
@@ -241,21 +245,12 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.StringVar(&config.appMuxListenOn, "socks5local-port", "", "(mux tunnel mode)local listen port for remote socks5server")
 	fs.BoolVar(&config.natchecker, "nat-checker", false, "detect NAT type and public IP")
 
-	//<----- Global flags
-	fs.StringVar(&config.stunSrv, "stunsrv", strings.Join(easyp2p.STUNServers, ","), "STUN server list, comma-separated (e.g. stun1,stun2) or '@<file>' or 'URL<http:// or https://>' with one server per line")
-	fs.StringVar(&config.mqttServers, "mqttsrv", strings.Join(easyp2p.MQTTBrokerServers, ","), "MQTT servers")
-	fs.StringVar(&easyp2p.TopicExchange, "mqtt-nat-topic", easyp2p.TopicExchange, "")
-	fs.IntVar(&easyp2p.PunchingShortTTL, "punch-short-ttl", easyp2p.PunchingShortTTL, "")
-	fs.IntVar(&easyp2p.PunchingRandomPortCount, "punch-random-count", easyp2p.PunchingRandomPortCount, "")
-	fs.IntVar(&secure.UdpOutputBlockSize, "udp-size", secure.UdpOutputBlockSize, "")
-	fs.IntVar(&secure.KcpWindowSize, "kcp-window-size", secure.KcpWindowSize, "")
-	fs.IntVar(&secure.KCPIdleTimeoutSecond, "kcp-timeout", secure.KCPIdleTimeoutSecond, "kcp idle timeout seconds (0 means no timeout)")
-	fs.IntVar(&secure.KcpUpdateInterval, "kcp-update-interval", secure.KcpUpdateInterval, "KCP update interval in milliseconds")
-	fs.StringVar(&secure.UdpKeepAlivePayload, "udp-ping-data", secure.UdpKeepAlivePayload, "")
-	fs.IntVar(&secure.UDPIdleTimeoutSecond, "udp-timeout", secure.UDPIdleTimeoutSecond, "udp idle timeout seconds (0 means no timeout)")
-	fs.StringVar(&VarmuxEngine, "mux-engine", VarmuxEngine, "yamux | smux")
-	fs.IntVar(&VarMuxKeepAliveTimeout, "mux-timeout", VarMuxKeepAliveTimeout, "mux keepalive timeout seconds (0 means no timeout)")
-	//----->
+	// 服务器列表旗标：解析值复制进每会话配置（firstInit 落地为列表），
+	// 不再写任何包级全局量；原绑定全局量的内部调谐旗标
+	// （-mqtt-nat-topic/-punch-*/-udp-size/-kcp-*/-udp-*/-mux-engine/-mux-timeout）
+	// 随去全局化退役，旋钮由各包默认值常量承载。
+	fs.StringVar(&config.stunSrv, "stunsrv", strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","), "STUN server list, comma-separated (e.g. stun1,stun2) or '@<file>' or 'URL<http:// or https://>' with one server per line")
+	fs.StringVar(&config.mqttServers, "mqttsrv", strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","), "MQTT servers")
 
 	// 解析传入的 args 切片
 	// 注意：我们假设 args 已经不包含程序名 (os.Args[0])，所以直接传入
@@ -333,12 +328,14 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 			config.tlsSNI = host
 		}
 	}
-	configureDNS(config)
 	swriter.Enable(config.verbose)
 	config.connConfig, err = preinitNegotiationConfig(config)
 	if err != nil {
 		return nil, err
 	}
+	// 会话设置随 ctx 进入 P2P 库（DNS 覆盖随去全局化移除，不再
+	// 进程级替换默认解析器）。
+	config.ctx = easyp2p.WithSessionSettings(config.ctx, config.p2pSettings())
 	return config, nil
 }
 
@@ -376,7 +373,7 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	}
 
 	if isLocalMuxMode(config) && config.muxLocalListener == nil && config.muxLocalPort != "-" {
-		ln, err := prepareLocalListener(config.muxLocalPort)
+		ln, err := prepareLocalListener(config.muxLocalPort, &config.muxLastListenAddress)
 		if err != nil {
 			config.Logger.Printf("Error starting local mux listener on %s: %v\n", config.muxLocalPort, err)
 			return 1
@@ -398,7 +395,8 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 }
 
 func firstInit(ncconfig *AppNetcatConfig) error {
-	easyp2p.MQTTBrokerServers = parseMultiItems(ncconfig.mqttServers, true)
+	// 服务器列表解析值复制进每会话配置（不再写包级全局量）。
+	ncconfig.mqttBrokerServers = parseMultiItems(ncconfig.mqttServers, true)
 
 	if ncconfig.stunSrv != "" {
 		if strings.HasPrefix(ncconfig.stunSrv, "http://") || strings.HasPrefix(ncconfig.stunSrv, "https://") {
@@ -438,8 +436,17 @@ func firstInit(ncconfig *AppNetcatConfig) error {
 		}
 	}
 
-	easyp2p.STUNServers = parseMultiItems(ncconfig.stunSrv, true)
+	ncconfig.stunServers = parseMultiItems(ncconfig.stunSrv, true)
 	return nil
+}
+
+// p2pSettings 把每会话的服务器列表打包为 P2P 库的会话设置；
+// 其余旋钮继承库默认值，避免部分构造把默认值零化。
+func (ncconfig *AppNetcatConfig) p2pSettings() *easyp2p.SessionSettings {
+	settings := easyp2p.DefaultSessionSettings()
+	settings.MQTTBrokerServers = ncconfig.mqttBrokerServers
+	settings.STUNServers = ncconfig.stunServers
+	return settings
 }
 
 func isEnabledMuxMode(ncconfig *AppNetcatConfig) bool {
@@ -760,22 +767,6 @@ func determineNetworkAndAddress(ncconfig *AppNetcatConfig) (network, host, port,
 	}
 
 	return network, host, port, P2PSessionKey, nil
-}
-
-// configureDNS 如果指定，则设置DNS解析器，并为Android提供默认值
-func configureDNS(ncconfig *AppNetcatConfig) {
-	if ncconfig.useDNS != "" {
-		setDns(ncconfig.useDNS, ncconfig.localbindIP)
-	} else if isAndroid() {
-		googleDNS := "8.8.8.8:53"
-		if ncconfig.localbindIP != "" {
-			ip := net.ParseIP(ncconfig.localbindIP)
-			if ip != nil && ip.To16() != nil {
-				googleDNS = "[2001:4860:4860::8888]:53"
-			}
-		}
-		setDns(googleDNS, ncconfig.localbindIP)
-	}
 }
 
 // runListenMode 在监听模式下启动服务器
@@ -1178,12 +1169,14 @@ func runNATChecker(console net.Conn, ncconfig *AppNetcatConfig) int {
 	ncconfig.Logger.Printf("STUN Results (Local -> NAT -> STUNServer)\n")
 	ncconfig.Logger.Printf("-----------\n")
 
+	stunServers := ncconfig.stunServers
+
 	stunStart := time.Now()
-	Addresses, allSTUNResults, err := easyp2p.DetectNATAddressInfo(networksToTryStun, ncconfig.localbind, nil, io.Discard)
+	Addresses, allSTUNResults, err := easyp2p.DetectNATAddressInfoContext(ncconfig.ctx, networksToTryStun, ncconfig.localbind, nil, io.Discard)
 	stunElapsed := time.Since(stunStart).Truncate(time.Millisecond)
 	if len(allSTUNResults) > 0 && len(Addresses) > 0 {
 		for _, r := range allSTUNResults {
-			srv := strings.TrimPrefix(easyp2p.STUNServers[r.Index], "udp://")
+			srv := strings.TrimPrefix(stunServers[r.Index], "udp://")
 			srv = strings.TrimPrefix(srv, "tcp://")
 			if r.Err != nil {
 				ncconfig.Logger.Printf("%s://%s\t(failed, elapsed %s)\n", r.Network, srv, r.Elapsed)
@@ -1192,7 +1185,7 @@ func runNATChecker(console net.Conn, ncconfig *AppNetcatConfig) int {
 
 		succeeded := 0
 		for _, r := range allSTUNResults {
-			srv := strings.TrimPrefix(easyp2p.STUNServers[r.Index], "udp://")
+			srv := strings.TrimPrefix(stunServers[r.Index], "udp://")
 			srv = strings.TrimPrefix(srv, "tcp://")
 			if r.Err == nil {
 				succeeded += 1
@@ -1202,7 +1195,7 @@ func runNATChecker(console net.Conn, ncconfig *AppNetcatConfig) int {
 		}
 
 		ncconfig.Logger.Printf("\n")
-		ncconfig.Logger.Printf("NAT Summary (%d STUN servers, %d answers, elapsed %s)\n", len(easyp2p.STUNServers), succeeded, stunElapsed)
+		ncconfig.Logger.Printf("NAT Summary (%d STUN servers, %d answers, elapsed %s)\n", len(stunServers), succeeded, stunElapsed)
 		ncconfig.Logger.Printf("-----------\n")
 
 		for _, info := range Addresses {
@@ -1839,7 +1832,7 @@ func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.C
 	if isLocalMuxMode(ncconfig) {
 		isClient = true
 		if ncconfig.muxLocalListener == nil && ncconfig.muxLocalPort != "-" {
-			ln, err := prepareLocalListener(ncconfig.muxLocalPort)
+			ln, err := prepareLocalListener(ncconfig.muxLocalPort, &ncconfig.muxLastListenAddress)
 			if err != nil {
 				ncconfig.Logger.Printf("Error starting local mux listener on %s: %v\n", ncconfig.muxLocalPort, err)
 				return 1
@@ -1848,7 +1841,7 @@ func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.C
 		}
 	}
 
-	session, err := createMuxSession(VarmuxEngine, conn, isClient)
+	session, err := createMuxSession(ncconfig.muxEngine, ncconfig.muxKeepAliveTimeout, conn, isClient)
 	if err != nil {
 		ncconfig.Logger.Printf("create mux session failed: %v", err)
 		return 1
@@ -1923,7 +1916,7 @@ func isKCPEnabled(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.udpProtocol && (ncconfig.kcpEnabled || ncconfig.kcpSEnabled)
 }
 
-func firstSuccessfulSTUNResult(results []*easyp2p.STUNResult) (*easyp2p.STUNResult, error) {
+func firstSuccessfulSTUNResult(results []*easyp2p.STUNResult, stunServers []string) (*easyp2p.STUNResult, error) {
 	var failures []error
 	for _, result := range results {
 		if result == nil {
@@ -1937,7 +1930,7 @@ func firstSuccessfulSTUNResult(results []*easyp2p.STUNResult) (*easyp2p.STUNResu
 			failures = append(failures, fmt.Errorf("STUN server %d returned an empty public address", result.Index))
 			continue
 		}
-		if result.Index < 0 || result.Index >= len(easyp2p.STUNServers) {
+		if result.Index < 0 || result.Index >= len(stunServers) {
 			return nil, fmt.Errorf("STUN result server index %d is out of range", result.Index)
 		}
 		return result, nil
@@ -1949,54 +1942,17 @@ func firstSuccessfulSTUNResult(results []*easyp2p.STUNResult) (*easyp2p.STUNResu
 }
 
 func ShowPublicIP(ncconfig *AppNetcatConfig, network, bind string) error {
-	results, err := easyp2p.GetPublicIPs(network, bind, 3500*time.Millisecond, false, nil)
+	results, err := easyp2p.GetPublicIPsContext(ncconfig.ctx, network, bind, 3500*time.Millisecond, false, nil)
 	if err != nil {
 		return err
 	}
-	result, err := firstSuccessfulSTUNResult(results)
+	result, err := firstSuccessfulSTUNResult(results, ncconfig.stunServers)
 	if err != nil {
 		return err
 	}
 
-	ncconfig.Logger.Printf("Public Address: %s (via %s)\n", result.Nat, easyp2p.STUNServers[result.Index])
+	ncconfig.Logger.Printf("Public Address: %s (via %s)\n", result.Nat, ncconfig.stunServers[result.Index])
 	return nil
-}
-
-func setDns(dnsServer string, localIP string) {
-	// 确保端口存在
-	if strings.Contains(dnsServer, ":") {
-		if _, _, err := net.SplitHostPort(dnsServer); err != nil {
-			dnsServer = net.JoinHostPort(dnsServer, "53")
-		}
-	} else {
-		dnsServer = net.JoinHostPort(dnsServer, "53")
-	}
-	net.DefaultResolver = &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			d := net.Dialer{
-				Timeout: time.Second * 5,
-			}
-
-			// 如果指定了本地IP，就绑定
-			if localIP != "" {
-				ip := net.ParseIP(localIP)
-				if ip != nil {
-					if strings.HasPrefix(network, "udp") {
-						d.LocalAddr = &net.UDPAddr{IP: ip}
-					} else if strings.HasPrefix(network, "tcp") {
-						d.LocalAddr = &net.TCPAddr{IP: ip}
-					}
-				}
-			}
-
-			return d.DialContext(ctx, network, dnsServer)
-		},
-	}
-}
-
-func isAndroid() bool {
-	return runtime.GOOS == "android"
 }
 
 func parseMultiItems(s string, randomize bool) []string {

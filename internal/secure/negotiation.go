@@ -44,30 +44,25 @@ type NegotiationConfig struct {
 	DisableGracefulClose      bool
 }
 
+// 协商旋钮的默认值常量：原跨包可变全局量降级而来，构造时快照进
+// NegotiationConfig，每会话各自持有一份、互不渗透。
 const DefaultKCPIdleTimeoutSecond = 41
 const DefaultUDPIdleTimeoutSecond = 60 * 5
 const DefaultUdpOutputBlockSize = 1320
 const DefaultKcpUpdateInterval = 20 //ms
 const DefaultKcpWindowSize = 1500
+const DefaultUdpKeepAlivePayload = "ping\n"
 
-var (
-	UdpOutputBlockSize   int    = DefaultUdpOutputBlockSize
-	KcpWindowSize        int    = DefaultKcpWindowSize
-	KcpUpdateInterval    int    = DefaultKcpUpdateInterval
-	UdpKeepAlivePayload  string = "ping\n"
-	KCPIdleTimeoutSecond int    = DefaultKCPIdleTimeoutSecond
-	UDPIdleTimeoutSecond int    = DefaultUDPIdleTimeoutSecond
-)
-
+// NewNegotiationConfig 构造一份旋钮为默认值的协商配置。
 func NewNegotiationConfig() *NegotiationConfig {
 	return &NegotiationConfig{
 		InsecureSkipVerify:   true,
-		UdpOutputBlockSize:   UdpOutputBlockSize,
-		KcpWindowSize:        KcpWindowSize,
-		UdpKeepAlivePayload:  UdpKeepAlivePayload,
-		KCPIdleTimeoutSecond: KCPIdleTimeoutSecond,
-		KcpUpdateInterval:    KcpUpdateInterval,
-		UDPIdleTimeoutSecond: UDPIdleTimeoutSecond,
+		UdpOutputBlockSize:   DefaultUdpOutputBlockSize,
+		KcpWindowSize:        DefaultKcpWindowSize,
+		UdpKeepAlivePayload:  DefaultUdpKeepAlivePayload,
+		KCPIdleTimeoutSecond: DefaultKCPIdleTimeoutSecond,
+		KcpUpdateInterval:    DefaultKcpUpdateInterval,
+		UDPIdleTimeoutSecond: DefaultUDPIdleTimeoutSecond,
 	}
 }
 

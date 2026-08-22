@@ -35,20 +35,9 @@ import (
 
 const DefaultPunchingShortTTL = 5
 
-var (
-	TopicExchange              = "nat-exchange/"
-	MQTTBrokerServers []string = []string{
-		"tcp://broker.hivemq.com:1883",
-		"tcp://broker.emqx.io:1883",
-		"tcp://test.mosquitto.org:1883",
-		"tcp://guest:guest@mqtt.gonc.cc:1883",
-	}
-
-	PunchingShortTTL        int = DefaultPunchingShortTTL
-	PunchingRandomPortCount int = 600
-
-	TopicDesc_Signal = "SG"
-)
+// TopicDesc_Signal 信令客户端 ID 的用途标记（原包级 var，随去全局化转为常量；
+// 服务器列表与穿透探测旋钮见 settings.go 的每会话设置）。
+const TopicDesc_Signal = "SG"
 
 const (
 	// CapMultiExitUDPPunch 能力标识，支持并行UDP打洞
@@ -198,7 +187,7 @@ func deriveKey(salt, uid string) [32]byte {
 	return sha256.Sum256(h.Sum(nil))
 }
 
-var (
+const (
 	EXMODE_mutual   int = 0
 	EXMODE_waitOnly int = 1
 
@@ -266,8 +255,8 @@ func mqttSecurePublishWithSession(ctx context.Context, signal *MQTTSignalSession
 	return srvIndex, err
 }
 
-func topicFromSaltAndSessionUid(topicSalt, sessionUid string) string {
-	return TopicExchange + deriveKeyForTopic(topicSalt, sessionUid)
+func topicFromSaltAndSessionUid(ctx context.Context, topicSalt, sessionUid string) string {
+	return SessionSettingsFromContext(ctx).TopicExchange + deriveKeyForTopic(topicSalt, sessionUid)
 }
 
 // no longer than 23 characters
@@ -436,8 +425,9 @@ func DetectNATAddressInfoContext(ctx context.Context, networks []string, bind st
 	Addresses := []PunchingAddressInfo{}
 	var allResults, directResults, relayResults []*STUNResult
 	var err error
+	settings := SessionSettingsFromContext(ctx)
 
-	p2pLogf(logWriter, "    Getting local public IP info via %d STUN servers...\n", len(STUNServers))
+	p2pLogf(logWriter, "    Getting local public IP info via %d STUN servers...\n", len(settings.STUNServers))
 
 	if relayConn == nil || !relayConn.FallbackMode {
 		// 单轮 STUN 探测（无 relay 或直接使用 relay）
@@ -574,7 +564,8 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 		return nil, nil, cause
 	}
 
-	p2pLogf(logWriter, "    Exchanging address info with peer via %d MQTT servers...\n", len(MQTTBrokerServers))
+	settings := SessionSettingsFromContext(ctx)
+	p2pLogf(logWriter, "    Exchanging address info with peer via %d MQTT servers...\n", len(settings.MQTTBrokerServers))
 	var remotePayload exchangeAddressPayload
 	var srvIndex int
 	remotePayload, srvIndex, err = MQTT_SecureExchangeWithSession[exchangeAddressPayload](
@@ -587,7 +578,7 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 		return nil, nil, fmt.Errorf("no common usable network types with peer")
 	}
 
-	brokerServer, _, _ := ParseMQTTServerV3(MQTTBrokerServers[srvIndex])
+	brokerServer, _, _ := ParseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
 	p2pLogf(logWriter, "    Peer address exchanged via %s\n", brokerServer)
 
 	addressesPrint(logWriter, remotePayload.Addresses)
@@ -1133,6 +1124,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	punchPayload := []byte(deriveKeyForPayload(sessionUid, true))
 
 	p2pLogf(logWriter, "=== Trying P2P Connection ===\n")
+	settings := SessionSettingsFromContext(ctx)
 
 	isClient = SelectRole(p2pInfo, sessCtx)
 
@@ -1172,7 +1164,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	}
 	if isClient {
 		//只有先发包的，适合用小ttl值。
-		ttl = PunchingShortTTL
+		ttl = settings.PunchingShortTTL
 		//多出口IP的环境，可能网络稍微复杂，nat的位置可能在更远的跳数
 		if ttl == DefaultPunchingShortTTL && strings.HasSuffix(p2pInfo.Network, "4") && sessCtx.LocalPublicIPv4Count > 1 {
 			ttl = 10
@@ -1385,12 +1377,12 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				return false
 			default:
 				if randomDstPort {
-					randDstPorts := generateRandomPorts(PunchingRandomPortCount)
+					randDstPorts := generateRandomPorts(settings.PunchingRandomPortCount)
 					netx.SetUDPTTL(uconn, ttl)
-					totalSent := PunchingRandomPortCount * len(remoteNatIPs)
+					totalSent := settings.PunchingRandomPortCount * len(remoteNatIPs)
 					p2pLogf(logWriter, "  ↑ Sending Random Dst Ports hole-punching packets to %d IP. TTL=%d; total=%d\n", len(remoteNatIPs), ttl, totalSent)
 					for _, rIP := range remoteNatIPs {
-						for i := 0; i < PunchingRandomPortCount; i++ {
+						for i := 0; i < settings.PunchingRandomPortCount; i++ {
 							addrStr := net.JoinHostPort(rIP, strconv.Itoa(randDstPorts[i]))
 							peerAddr, _ := net.ResolveUDPAddr(network, addrStr)
 							uconn.WriteTo(punchPayload, peerAddr)
@@ -1408,13 +1400,13 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 			var wg sync.WaitGroup
 
-			totalSent := PunchingRandomPortCount * (1 + len(p2pInfo.RemoteUDP4NATAlternative))
+			totalSent := settings.PunchingRandomPortCount * (1 + len(p2pInfo.RemoteUDP4NATAlternative))
 			p2pLogf(logWriter, "  ↑ Sending Random Src Ports hole-punching packets to %d IP. TTL=%d; total=%d\n", 1+len(p2pInfo.RemoteUDP4NATAlternative), ttl, totalSent)
 
-			randSrcPorts := generateRandomPorts(PunchingRandomPortCount + 50)
+			randSrcPorts := generateRandomPorts(settings.PunchingRandomPortCount + 50)
 
 			// Pre-allocate a slice to store successful UDP connections
-			conns := make([]*net.UDPConn, 0, PunchingRandomPortCount)
+			conns := make([]*net.UDPConn, 0, settings.PunchingRandomPortCount)
 
 			// Try binding ports until we get enough successful connections
 			for _, port := range randSrcPorts {
@@ -1430,7 +1422,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				netx.SetUDPTTL(conn, ttl)
 				conns = append(conns, conn)
 				// Stop once we have enough successful binds
-				if len(conns) >= PunchingRandomPortCount {
+				if len(conns) >= settings.PunchingRandomPortCount {
 					break
 				}
 			}
@@ -1894,6 +1886,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	settings := SessionSettingsFromContext(ctx)
 
 	isClient = SelectRole(p2pInfo, sessCtx)
 
@@ -2288,7 +2281,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 			// Try random destination ports if needed
 			if randomDstPort {
-				randDstPorts := generateRandomPorts(PunchingRandomPortCount)
+				randDstPorts := generateRandomPorts(settings.PunchingRandomPortCount)
 				p2pLogf(logWriter, "  ↑ Trying %d Random Destination Ports concurrently...\n", len(randDstPorts))
 				for _, port := range randDstPorts {
 					if port == origRemotePortInt {
@@ -2308,8 +2301,8 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 			// Try random source ports if needed
 			if randomSrcPort {
-				randSrcPorts := generateRandomPorts(PunchingRandomPortCount)
-				p2pLogf(logWriter, "  ↑ Trying %d Random Source Ports concurrently...\n", PunchingRandomPortCount)
+				randSrcPorts := generateRandomPorts(settings.PunchingRandomPortCount)
+				p2pLogf(logWriter, "  ↑ Trying %d Random Source Ports concurrently...\n", settings.PunchingRandomPortCount)
 				for _, port := range randSrcPorts {
 					if port == origLocalPort {
 						//避开原来与STUN通讯的端口
@@ -2404,10 +2397,11 @@ func MqttWait(ctx context.Context, sessionUid, localIP string, timeout time.Dura
 func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer) (string, *MQTTSignalSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
-	topic := topicFromSaltAndSessionUid(topicSalt, sessionUid)
+	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	clientID := MQTT_GenerateClientID(TopicDesc_Signal, sessionUid, 0)
 	logger := misc.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
-	logger.Printf("Waiting for event on topic: %s across %d servers\n", topic, len(MQTTBrokerServers))
+	settings := SessionSettingsFromContext(ctx)
+	logger.Printf("Waiting for event on topic: %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
 	signal, err := NewMQTTSignalSession(ctx, clientID, localIP, logWriter)
 	if err != nil {
@@ -2427,7 +2421,7 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 		signal.Close()
 		return "", nil, err
 	}
-	brokerServer, _, _ := ParseMQTTServerV3(MQTTBrokerServers[srvIndex])
+	brokerServer, _, _ := ParseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
 	logger.Printf("Received event: %s, (via %s)\n", string(recvData), brokerServer)
 	if !strings.HasPrefix(recvData, "SYN@") {
 		signal.Close()
@@ -2436,7 +2430,7 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 	tid := strings.TrimPrefix(recvData, "SYN@")
 	msgACK := "ACK@" + tid
 
-	logger.Printf("Publishing ACK for message(%s) on topic: %s across %d servers\n", recvData, topic, len(MQTTBrokerServers))
+	logger.Printf("Publishing ACK for message(%s) on topic: %s across %d servers\n", recvData, topic, len(settings.MQTTBrokerServers))
 	_, err = mqttSecurePublishWithSession(ctx, signal, msgACK, topicSalt, sessionUid, 15*time.Second, srvIndex)
 	if err != nil {
 		signal.Close()
@@ -2571,10 +2565,11 @@ func MQTTHello(ctx context.Context, sessionUid, localIP string, helloPayload Hel
 func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer) (string, *MQTTSignalSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
-	topic := topicFromSaltAndSessionUid(topicSalt, sessionUid)
+	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	clientID := MQTT_GenerateClientID(TopicDesc_Signal, sessionUid, 0)
 	logger := misc.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
-	logger.Printf("Pushing Hello to topic %s across %d servers\n", topic, len(MQTTBrokerServers))
+	settings := SessionSettingsFromContext(ctx)
+	logger.Printf("Pushing Hello to topic %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
 	signal, err := NewMQTTSignalSession(ctx, clientID, localIP, logWriter)
 	if err != nil {
@@ -2607,7 +2602,7 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 		return "", nil, fmt.Errorf("not the expected message")
 	}
 
-	brokerServer, _, _ := ParseMQTTServerV3(MQTTBrokerServers[srvIndex])
+	brokerServer, _, _ := ParseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
 	logger.Printf("Hello operation completed (via %s). tid: %s\n", brokerServer, tid)
 	return tid, signal, nil
 }

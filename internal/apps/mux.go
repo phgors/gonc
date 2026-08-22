@@ -25,12 +25,12 @@ import (
 
 const DefaultVarMuxKeepAliveTimeout = 30
 
-var (
-	VarmuxEngine            = "smux"
-	VarmuxLastListenAddress = ""
-	VarMuxKeepAliveTimeout  = DefaultVarMuxKeepAliveTimeout
-)
+// DefaultMuxEngine 多路复用引擎的默认值（ADR-0004 定于 smux）。
+const DefaultMuxEngine = "smux"
 
+// GlobalPortRegistry 是跨会话端口预占注册表——唯一的故意全局量：
+// linkagent 抢占/接管本地监听端口的裁决必须跨会话可见，
+// 其余会话状态一律收进每会话配置（12 号票去全局化）。
 var GlobalPortRegistry sync.Map
 
 type PortOwner struct {
@@ -47,6 +47,7 @@ type AppMuxConfig struct {
 	LinkRemoteConf          string // for mux link R config
 	AccessCtrl              *acl.ACL
 	KeepAliveTimeout        int
+	LastListenAddress       string             // -l 0 随机端口的记忆（每会话重绑复用）
 	LinkAgentUpstreamConfig *ProxyClientConfig // for linkagent tunnel upstream
 	LinkAgentDNSForward     string             // for linkagent DNS UDP→TCP interception (host:port)
 }
@@ -213,8 +214,8 @@ func init() {
 func AppMuxConfigByArgs(logWriter io.Writer, args []string) (*AppMuxConfig, error) {
 	config := &AppMuxConfig{
 		Logger:           misc.NewLog(logWriter, "[:mux] ", log.LstdFlags|log.Lmsgprefix),
-		Engine:           VarmuxEngine,
-		KeepAliveTimeout: VarMuxKeepAliveTimeout,
+		Engine:           DefaultMuxEngine,
+		KeepAliveTimeout: DefaultVarMuxKeepAliveTimeout,
 	}
 
 	if len(args) == 0 {
@@ -639,7 +640,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 
 	cfg.SessionConn.SetDeadline(time.Time{})
 
-	session, err := createMuxSession(cfg.Engine, cfg.SessionConn, true)
+	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, true)
 	if err != nil {
 		return err
 	}
@@ -654,7 +655,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 	}()
 
 	if lScheme != "none" {
-		ln, err := prepareLocalListener(lHost)
+		ln, err := prepareLocalListener(lHost, &cfg.LastListenAddress)
 		if err != nil {
 			return fmt.Errorf("local bind failed: %v", err)
 		}
@@ -733,7 +734,7 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 	// ============================================
 	cfg.SessionConn.SetDeadline(time.Time{})
 
-	session, err := createMuxSession(cfg.Engine, cfg.SessionConn, true)
+	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, true)
 	if err != nil {
 		return err
 	}
@@ -752,7 +753,7 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 	}
 	scheme := "s5"
 
-	ln, err := prepareLocalListener(cfg.Port)
+	ln, err := prepareLocalListener(cfg.Port, &cfg.LastListenAddress)
 	if err != nil {
 		return fmt.Errorf("local listen failed: %v", err)
 	}
@@ -853,7 +854,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 		// -------------------------------------------------------------
 
 		// 3.1 绑定端口
-		ln, err = prepareLocalListener(rHost)
+		ln, err = prepareLocalListener(rHost, &cfg.LastListenAddress)
 		if err != nil {
 			cfg.SessionConn.Write([]byte(fmt.Sprintf("ERROR: bind failed: %v\n", err)))
 			return err
@@ -891,7 +892,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 		ackMsg = "OK:none;" + buildAckCaps()
 	}
 
-	session, err := createMuxSession(cfg.Engine, cfg.SessionConn, false)
+	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, false)
 	if err != nil {
 		if ln != nil {
 			ln.Close()
@@ -963,12 +964,12 @@ func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session interface{}, loc
 }
 
 // prepareLocalListener 负责绑定本地端口
-func prepareLocalListener(listenAddrConf string) (net.Listener, error) {
+func prepareLocalListener(listenAddrConf string, lastAddr *string) (net.Listener, error) {
 	network := "tcp"
 	laddr := listenAddrConf
 
-	if laddr == "0" && VarmuxLastListenAddress != "" {
-		laddr = VarmuxLastListenAddress
+	if laddr == "0" && lastAddr != nil && *lastAddr != "" {
+		laddr = *lastAddr
 	}
 
 	noColons := false
@@ -1001,8 +1002,8 @@ func prepareLocalListener(listenAddrConf string) (net.Listener, error) {
 		return nil, err
 	}
 
-	if port == "0" || listenAddrConf == "0" {
-		VarmuxLastListenAddress = ln.Addr().String()
+	if (port == "0" || listenAddrConf == "0") && lastAddr != nil {
+		*lastAddr = ln.Addr().String()
 	}
 
 	return ln, nil
@@ -1013,7 +1014,7 @@ func handleSocks5uMode(cfg *MuxSessionConfig) error {
 		return err
 	}
 
-	session, err := createMuxSession(cfg.Engine, cfg.SessionConn, false)
+	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, false)
 	if err != nil {
 		return fmt.Errorf("create mux session failed: %v", err)
 	}
@@ -1058,15 +1059,15 @@ func sendHello(conn net.Conn, mode string) error {
 	return err
 }
 
-func createMuxSession(engine string, conn net.Conn, isClient bool) (interface{}, error) {
+func createMuxSession(engine string, keepAliveTimeout int, conn net.Conn, isClient bool) (interface{}, error) {
 	switch engine {
 	case "yamux":
 		muxConfig := yamux.DefaultConfig()
-		if VarMuxKeepAliveTimeout == 0 {
+		if keepAliveTimeout == 0 {
 			muxConfig.EnableKeepAlive = false
 		} else {
 			muxConfig.EnableKeepAlive = true
-			muxConfig.KeepAliveInterval = time.Duration(VarMuxKeepAliveTimeout) * time.Second
+			muxConfig.KeepAliveInterval = time.Duration(keepAliveTimeout) * time.Second
 		}
 		if isClient {
 			return yamux.Client(conn, muxConfig)
@@ -1074,16 +1075,16 @@ func createMuxSession(engine string, conn net.Conn, isClient bool) (interface{},
 		return yamux.Server(conn, muxConfig)
 	case "smux":
 		muxConfig := smux.DefaultConfig()
-		if VarMuxKeepAliveTimeout == 0 {
+		if keepAliveTimeout == 0 {
 			muxConfig.KeepAliveDisabled = true
 		} else {
 			muxConfig.KeepAliveDisabled = false
-			if VarMuxKeepAliveTimeout < 30 {
-				muxConfig.KeepAliveInterval = time.Duration(VarMuxKeepAliveTimeout/2) * time.Second
+			if keepAliveTimeout < 30 {
+				muxConfig.KeepAliveInterval = time.Duration(keepAliveTimeout/2) * time.Second
 			} else {
 				muxConfig.KeepAliveInterval = time.Duration(15) * time.Second
 			}
-			muxConfig.KeepAliveTimeout = time.Duration(VarMuxKeepAliveTimeout) * time.Second
+			muxConfig.KeepAliveTimeout = time.Duration(keepAliveTimeout) * time.Second
 		}
 		if isClient {
 			return smux.Client(conn, muxConfig)

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
 
 type RunOptions struct {
@@ -61,7 +63,8 @@ func PrepareNetcatConfigWithOptions(ctx context.Context, logWriter io.Writer, ar
 	if err != nil {
 		return nil, err
 	}
-	config.ctx = ctx
+	// 调用方提供的 ctx 同样携带本会话的设置（覆盖解析期的 Background ctx）。
+	config.ctx = easyp2p.WithSessionSettings(ctx, config.p2pSettings())
 	config.ConsoleMode = false
 	if options.P2PWithLANMode && config.useLAN {
 		return nil, fmt.Errorf("error preparing P2P with LAN mode: -lan selects LAN-only mode")

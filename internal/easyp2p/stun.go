@@ -15,17 +15,6 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/netx"
 )
 
-var (
-	STUNServers []string = []string{
-		"tcp://turn.cloudflare.com:80",
-		"udp://turn.cloudflare.com:53?3478",
-		"udp://stun.l.google.com:19302",
-		"stun.gonc.cc:3478",
-		"global.turn.twilio.com:3478",
-		"stun.nextcloud.com:443",
-	}
-)
-
 func NetworksForStun(network string) ([]string, error) {
 	switch network {
 	case "any":
@@ -93,8 +82,9 @@ func GetPublicIPs(network, bind string, timeout time.Duration, natIPUniq bool, s
 func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeout time.Duration, natIPUniq bool, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel() // Ensure cancel is called to release context resources
+	stunServers := SessionSettingsFromContext(ctx).STUNServers
 
-	resultsChan := make(chan STUNResult, len(STUNServers)) // Channel to collect results from goroutines
+	resultsChan := make(chan STUNResult, len(stunServers)) // Channel to collect results from goroutines
 	var wg sync.WaitGroup                                  // WaitGroup to wait for all goroutines to finish
 
 	netLower := strings.ToLower(network)
@@ -157,7 +147,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 	}
 	pendingResults := make(map[int]struct{})
 
-	for i, rawAddr := range STUNServers {
+	for i, rawAddr := range stunServers {
 		scheme := ""
 		addr := rawAddr
 
