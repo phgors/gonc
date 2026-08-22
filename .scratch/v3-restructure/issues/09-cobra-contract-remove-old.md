@@ -4,9 +4,9 @@
 
 **Blocked by:** 08 — cobra：socks5 与 nat-check 子命令
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 旧入口与参数重排代码删除，只剩 cobra 命令树
-- [ ] 帮助输出即完整说明书，无死旗标
-- [ ] 新旧命令映射表落入发布说明文档
-- [ ] 全量测试绿
+- [x] 旧入口与参数重排代码删除，只剩 cobra 命令树（reorderNetcatArgs / App_Netcat_main / usage_full / usage_less / 裸调用分支全删；cli.Execute 纯 cobra，契约测试锁定旧旗标拒绝）
+- [x] 帮助输出即完整说明书，无死旗标（CLI 帮助面只展示子命令树；全部旗标均有翻译接线，审查逐一核对）
+- [x] 新旧命令映射表落入发布说明文档（docs/migrate-v3.md）
+- [x] 全量测试绿
