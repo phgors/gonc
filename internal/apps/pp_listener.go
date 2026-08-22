@@ -30,10 +30,12 @@ type PPListener struct {
 	net.Listener
 }
 
+// NewPPListener 构造 PROXY protocol 感知的监听器包装。
 func NewPPListener(inner net.Listener) net.Listener {
 	return &PPListener{Listener: inner}
 }
 
+// Accept 取下一条连接并剥离其 PROXY 头；坏头连接被丢弃（不中断循环）。
 func (l *PPListener) Accept() (net.Conn, error) {
 	for {
 		c, err := l.Listener.Accept()
@@ -54,7 +56,7 @@ func (l *PPListener) Accept() (net.Conn, error) {
 
 // ppConn override RemoteAddr/LocalAddr，其余方法透传给底层 conn。
 type ppConn struct {
-	net.Conn         // 已经把 PROXY 头字节消费/缓冲处理后的 conn
+	net.Conn // 已经把 PROXY 头字节消费/缓冲处理后的 conn
 	remote   net.Addr
 	local    net.Addr
 }
@@ -105,6 +107,7 @@ func wrapPPConn(c net.Conn, timeout time.Duration) (net.Conn, error) {
 	return nil, fmt.Errorf("pp: no PROXY protocol header from %s", c.RemoteAddr())
 }
 
+// pickRemoteAddr 取对端地址：头未宣告（LOCAL 命令/UNKNOWN）时退回 TCP 对端。
 func pickRemoteAddr(c net.Conn, parsed *net.TCPAddr) net.Addr {
 	if parsed == nil {
 		return c.RemoteAddr() // v2 LOCAL 命令或 v1 UNKNOWN 时退回 TCP 对端
@@ -112,6 +115,7 @@ func pickRemoteAddr(c net.Conn, parsed *net.TCPAddr) net.Addr {
 	return parsed
 }
 
+// pickLocalAddr 取本地地址：头未宣告时退回 TCP 本地地址。
 func pickLocalAddr(c net.Conn, parsed *net.TCPAddr) net.Addr {
 	if parsed == nil {
 		return c.LocalAddr()
@@ -121,9 +125,10 @@ func pickLocalAddr(c net.Conn, parsed *net.TCPAddr) net.Addr {
 
 // readProxyV1Line 读到 "\r\n" 为止，解析 PROXY v1 单行。返回 src/dst (UNKNOWN/解析失败时 nil)、消费字节数。
 // 形式：
-//   "PROXY TCP4 1.2.3.4 5.6.7.8 12345 80\r\n"
-//   "PROXY TCP6 ::1 ::1 12345 80\r\n"
-//   "PROXY UNKNOWN\r\n"   或   "PROXY UNKNOWN ...任意... \r\n"
+//
+//	"PROXY TCP4 1.2.3.4 5.6.7.8 12345 80\r\n"
+//	"PROXY TCP6 ::1 ::1 12345 80\r\n"
+//	"PROXY UNKNOWN\r\n"   或   "PROXY UNKNOWN ...任意... \r\n"
 func readProxyV1Line(bc *netx.BufferedConn) (src, dst *net.TCPAddr, n int, err error) {
 	// 用 ReadSlice('\n') 拿到包含 \n 的整行
 	line, rerr := bc.Reader.ReadSlice('\n')

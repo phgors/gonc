@@ -4,10 +4,12 @@
 
 **Blocked by:** 无（按序实施）
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] socks5u.go 翻译归一 + 补全（可拆两提交）
-- [ ] nc / mux / proxy* / s5s / pp_listener 补全，端口仲裁 L3
-- [ ] go build ./... + go test ./... 全绿
+- [x] socks5u.go 翻译归一 + 补全（单提交完成，未拆分）
+- [x] nc / mux / proxy* / s5s / pp_listener 补全，端口仲裁 L3
+- [x] go build ./... + go test ./... 全绿
 
 ## Comments
+
+单提交完成（socks5u 实际缺口小于预估，未达拆分阈值）。nc.go：AppNetcatConfig（每会话配置的去全局化容器）补类型与关键字段注释，约 25 个函数补 godoc，handleNegotiatedConnection（协商连接交付点）加 L3 三线头。mux.go：AppMuxConfig/PortOwner/MuxSessionConfig 等类型补全，runLinkSessionWithHandshake/handleLinkAgentMode 握手与端口抢占（GlobalPortRegistry 裁决规则）扩写 godoc。socks5u.go：Socks5uConfig/Socks5Request/Socks5BindConn/socks5listener 补类型注释，ServeProxyOnTunnel 的块注释转 godoc，隧道形态三 handler 与 BIND 监听族补 godoc，英文存量（RSV/FRAG、BND.ADDR 解析、listener 方法）翻译归一。proxyclient.go 的 Dialer 接口/ProxyClientConfig/URL 与链式解析族、proxyserver.go 四个协议入口、s5s.go 配置结构体、pp_listener 两处小缺口补齐。

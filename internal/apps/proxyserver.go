@@ -17,6 +17,8 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
+// handleSocks5Proxy 是 :s5s 的 SOCKS5 协议入口：握手 → 按命令分发
+// （CONNECT / BIND / UDP ASSOCIATE），上游代理链形态仅支持 CONNECT。
 func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
 	defer conn.Close()
 
@@ -88,6 +90,8 @@ func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SCon
 	config.Logger.Printf("Disconnected from client %s (requested SOCKS5 command: %s->%s).", conn.RemoteAddr(), req.Command, reqTarget)
 }
 
+// handleHTTPProxy 是 :s5s 的 HTTP 协议入口：CONNECT 隧道或普通转发
+// （上游代理链形态仅支持 CONNECT）。
 func handleHTTPProxy(conn *netx.BufferedConn, config *AppS5SConfig) {
 	req, err := handleHTTPProxyHandShake(conn, config.Username, config.Password)
 	if err != nil {
@@ -119,6 +123,8 @@ func handleHTTPProxy(conn *netx.BufferedConn, config *AppS5SConfig) {
 	}
 }
 
+// handleHTTPProxyHandShake 读取并鉴权 HTTP 代理请求（Basic
+// Proxy-Authorization，凭据不匹配回 407）。
 func handleHTTPProxyHandShake(conn *netx.BufferedConn, username, password string) (*http.Request, error) {
 	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 
@@ -142,7 +148,7 @@ func handleHTTPProxyHandShake(conn *netx.BufferedConn, username, password string
 	if len(requiredAuth) > 0 {
 		authOK := false
 		if strings.HasPrefix(authField, "Basic ") {
-			// Extract and decode the base64 encoded credentials
+			// 解码 base64 编码的凭据
 			encodedCredentials := strings.TrimPrefix(authField, "Basic ")
 			encodedCredentials = strings.TrimSpace(encodedCredentials)
 			decodedCredentials, err := base64.StdEncoding.DecodeString(encodedCredentials)
@@ -155,7 +161,7 @@ func handleHTTPProxyHandShake(conn *netx.BufferedConn, username, password string
 		}
 
 		if !authOK {
-			// Credentials do not match
+			// 凭据不匹配，回 407 并附带 Basic 挑战
 			resp := &http.Response{
 				StatusCode: http.StatusProxyAuthRequired,
 				Proto:      "HTTP/1.1",
@@ -284,6 +290,8 @@ func delHopHeaders(header http.Header) {
 	}
 }
 
+// handleHTTPConnect 处理 HTTP CONNECT 隧道：经 ACL 解析目标后建立连接
+// （上游链形态经 UpstreamClient 拨号），回 200 后双向桥接。
 func handleHTTPConnect(clientConn net.Conn, req *http.Request, config *AppS5SConfig) error {
 	config.Logger.Printf("HTTP-CONNECT: %s->%s connecting...", clientConn.RemoteAddr().String(), req.Host)
 	defer config.Logger.Printf("HTTP: %s client disconnected.", clientConn.RemoteAddr().String())

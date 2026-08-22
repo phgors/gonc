@@ -18,21 +18,27 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
+// Dialer 是代理客户端的拨号接口：DialTimeout 拨号，Listen 供 BIND 反向
+// 形态（不支持的实现返回 N/A 错误）。
 type Dialer interface {
 	DialTimeout(network, address string, timeout time.Duration) (net.Conn, error)
 	Listen(network, address string) (net.Listener, error)
 }
 
+// HttpConnectClient 是 HTTP CONNECT 形态的代理客户端。
 type HttpConnectClient struct {
 	Config *ProxyClientConfig
 }
 
+// NewHttpConnectClient 构造 HTTP CONNECT 客户端。
 func NewHttpConnectClient(config *ProxyClientConfig) *HttpConnectClient {
 	return &HttpConnectClient{
 		Config: config,
 	}
 }
 
+// getFullHttpHeader 逐行读至空行收取完整 HTTP 头（避免 bufio.NewReader
+// 预读缓存掉隧道数据的首批字节）。
 func getFullHttpHeader(conn net.Conn) (string, error) {
 	result := ""
 	for {
@@ -110,6 +116,7 @@ func (c *HttpConnectClient) DialTimeout(network, address string, timeout time.Du
 	return proxyConn, nil
 }
 
+// Listen 不支持（HTTP 代理无 BIND）。
 func (c *HttpConnectClient) Listen(network, address string) (net.Listener, error) {
 	return nil, fmt.Errorf("N/A")
 }
@@ -143,13 +150,15 @@ func NewProxyClient(config *ProxyClientConfig) (*ProxyClient, error) {
 	return pc, nil
 }
 
+// DirectDialer 是直连拨号器（无代理形态的默认实现）。
 type DirectDialer struct{}
 
-// DialTimeout implements the Dialer interface for DirectDialer
+// DialTimeout 直连拨号。
 func (d *DirectDialer) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
 	return net.DialTimeout(network, address, timeout)
 }
 
+// Listen 不支持。
 func (c *DirectDialer) Listen(network, address string) (net.Listener, error) {
 	return nil, fmt.Errorf("N/A")
 }
@@ -165,6 +174,7 @@ func (c *ProxyClient) DialTimeout(network, address string, timeout time.Duration
 	return c.Dialer.DialTimeout(network, address, timeout)
 }
 
+// Listen 委托内部拨号器（仅 SOCKS5 协议实际支持）。
 func (c *ProxyClient) Listen(network, address string) (net.Listener, error) {
 	if c == nil {
 		return nil, fmt.Errorf("proxy client not initialized")
@@ -175,6 +185,7 @@ func (c *ProxyClient) Listen(network, address string) (net.Listener, error) {
 	return c.Dialer.Listen(network, address)
 }
 
+// SupportBIND 报告代理协议是否支持 BIND（目前仅 SOCKS5）。
 func (c *ProxyClient) SupportBIND() bool {
 	if c == nil {
 		return false
@@ -183,18 +194,20 @@ func (c *ProxyClient) SupportBIND() bool {
 	return c.ProxyProt == "socks5"
 }
 
+// ProxyClientConfig 是单个代理跳点的配置（协议、鉴权、传输加密、
+// 上游链拨号器）。
 type ProxyClientConfig struct {
 	Logger           *log.Logger
 	Prot, User, Pass string           //代理协议类型："socks5" 或 "http"
 	TlsEnabled       bool             // -tls (bool)
 	Cert             *tls.Certificate // 如果tlsEnabled是true，这个就需要用到
 	Network          string           // 默认是tcp，然而如果有参数-4 -6 -u，则可能是tcp4 tcp6 udp4 udp6
-	ServerHost       string
-	ServerPort       string
-	PresharedKey     string // -psk <psk-string>
-	KcpWithUDP       bool
-	LocalAddr        net.Addr
-	UpstreamDialer   Dialer // 上游拨号器，用于链式代理。nil则使用net.DialTimeout直连
+	ServerHost       string           // 代理服务器地址
+	ServerPort       string           // 代理服务器端口
+	PresharedKey     string           // -psk <psk-string>
+	KcpWithUDP       bool             // UDP 承载时叠加 KCP
+	LocalAddr        net.Addr         // 本地源地址绑定
+	UpstreamDialer   Dialer           // 上游拨号器，用于链式代理。nil则使用net.DialTimeout直连
 }
 
 // dialToServer 通过上游拨号器（如果有）连接到代理服务器
@@ -210,6 +223,8 @@ func (c *ProxyClientConfig) dialToServer(timeout time.Duration) (net.Conn, error
 	return dialer.Dial(c.Network, serverAddress)
 }
 
+// BuildNTConfigFromPCConfig 从代理配置推导安全协商配置：TLS 映射
+// tls/dtls，PSK 映射 ss/dss，UDP+KCP+PSK 启用 KCP 加密。
 func BuildNTConfigFromPCConfig(config *ProxyClientConfig) *secure.NegotiationConfig {
 	ntconfig := secure.NewNegotiationConfig()
 	ntconfig.IsClient = true
@@ -243,10 +258,14 @@ func BuildNTConfigFromPCConfig(config *ProxyClientConfig) *secure.NegotiationCon
 	return ntconfig
 }
 
+// IsSecureNegotiationNeeded 报告该代理配置是否需要安全协商
+// （TLS / KCP / PSK 任一启用）。
 func IsSecureNegotiationNeeded(config *ProxyClientConfig) bool {
 	return config.TlsEnabled || config.KcpWithUDP || config.PresharedKey != ""
 }
 
+// ProxyClientConfigByCommandline 解析经典串形态的代理配置
+// （"-tls -psk key host:port"），proxyProt 覆盖协议、auth 覆盖鉴权。
 func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, commandline string) (*ProxyClientConfig, error) {
 	args, err := parseCommandLine(commandline)
 	if err != nil {
@@ -281,6 +300,7 @@ func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, comman
 	return config, nil
 }
 
+// ProxyClientConfigByArgs 解析 flag 风格的经典参数串为代理配置。
 func ProxyClientConfigByArgs(logWriter io.Writer, args []string) (*ProxyClientConfig, error) {
 	config := &ProxyClientConfig{
 		Logger:  termout.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
@@ -365,6 +385,7 @@ func ProxyClientConfigByArgs(logWriter io.Writer, args []string) (*ProxyClientCo
 	return config, nil
 }
 
+// Proxy_usage_flagSet 打印 -x 的用法说明。
 func Proxy_usage_flagSet(fs *flag.FlagSet) {
 	fmt.Fprintln(fs.Output(), "-x Usage:")
 	fmt.Fprintln(fs.Output(), "  Classic: [options] <host:port>")
@@ -381,6 +402,8 @@ func Proxy_usage_flagSet(fs *flag.FlagSet) {
 	fmt.Fprintln(fs.Output(), "  -x \"socks5://1.1.1.1:1080,https://2.2.2.2:8080\"")
 }
 
+// CreateSocks5UDPClient 经 SOCKS5 代理建立 UDP 会话（P2P 中继形态的
+// 传输底座）；config 为 nil 或协议/地址为空时返回 (nil, nil) 表示无中继。
 func CreateSocks5UDPClient(config *ProxyClientConfig) (net.PacketConn, error) {
 	if config == nil {
 		return nil, nil
@@ -519,6 +542,7 @@ func ParseProxyChainURL(logWriter io.Writer, chain string) (*ProxyClient, error)
 	return ParseProxyChainURLWithLocalAddr(logWriter, chain, nil)
 }
 
+// ParseProxyChainURLWithLocalAddr 解析代理链并指定首跳的本地源地址。
 func ParseProxyChainURLWithLocalAddr(logWriter io.Writer, chain string, firstHopLocalAddr net.Addr) (*ProxyClient, error) {
 	parts := splitProxyChain(chain)
 	if len(parts) == 0 {

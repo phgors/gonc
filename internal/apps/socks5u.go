@@ -22,15 +22,15 @@ import (
 
 // SOCKS5 协议常量
 const (
-	SOCKS5_VERSION = 0x05
+	SOCKS5_VERSION = 0x05 // 协议版本
 	// 命令码
 	CMD_CONNECT       = 0x01 // TCP CONNECT
 	CMD_BIND          = 0x02 // TCP BIND
 	CMD_UDP_ASSOCIATE = 0x03 // UDP ASSOCIATE
 
 	// UDP 代理相关常量
-	SOCKS5_UDP_RSV  = 0x0000 // Reserved bytes for SOCKS5 UDP header
-	SOCKS5_UDP_FRAG = 0x00   // Fragment number for SOCKS5 UDP header (we don't support fragmentation)
+	SOCKS5_UDP_RSV  = 0x0000 // SOCKS5 UDP 头的保留字段
+	SOCKS5_UDP_FRAG = 0x00   // 分片序号（不支持分片，恒为 0）
 
 	// 地址类型
 	ATYP_IPV4       = 0x01
@@ -69,6 +69,7 @@ type Socks5AuthConfig struct {
 	AuthenticateUser func(username, password string) bool
 }
 
+// isExpectedNetClose 判断错误是否为连接的正常关闭（EOF/已关闭）。
 func isExpectedNetClose(err error) bool {
 	if err == nil {
 		return false
@@ -78,12 +79,14 @@ func isExpectedNetClose(err error) bool {
 		strings.Contains(err.Error(), "use of closed network connection")
 }
 
+// Socks5uConfig 是隧道内 SOCKS5（socks5u）服务端的运行配置：鉴权、
+// 出站约束（ACL/本地绑定）、PROXY 头协商与上游/DNS 转发。
 type Socks5uConfig struct {
 	Logger     *log.Logger
-	Username   string
+	Username   string // 用户名/密码鉴权（留空即免鉴权）
 	Password   string
-	ServerIP   string
-	Localbind  []string
+	ServerIP   string   // 对外通告的服务器地址（BIND/UDP ASSOCIATE）
+	Localbind  []string // 出站连接的本地源地址清单
 	AccessCtrl *acl.ACL
 	// ExpectProxyHeader：若为 true，从 mux stream 收到 OK 之后会先读取一个完整的
 	// PROXY v2 头部（用于解析源/目的地址记日志），并原样转发到 targetConn。
@@ -97,8 +100,9 @@ type Socks5uConfig struct {
 	DNSForwardAddr string
 }
 
+// Socks5Request 是解析后的 SOCKS5 请求（命令与目标）。
 type Socks5Request struct {
-	Command string
+	Command string // CONNECT / BIND / UDP
 	Host    string
 	Port    int
 }
@@ -132,7 +136,8 @@ var globalBindManager = &BindManager{
 	listeners: make(map[string]*SharedListener),
 }
 
-// 获取或创建一个 SharedListener
+// GetOrStartListener 获取或创建指定 本地IP:端口 的共享监听器并递增引用
+// 计数（端口 0 由系统分配）。
 func (m *BindManager) GetOrStartListener(ctx context.Context, bindIP string, reqPort int, logger *log.Logger) (*SharedListener, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -687,6 +692,8 @@ func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunne
 	return nil
 }
 
+// handleHTTPConnectViaTunnel 处理隧道形态的 HTTP CONNECT：向远端发
+// "tcp://host:port" 请求，OK 后注入 PROXY 头、回客户端 200 并双向桥接。
 func handleHTTPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunnelStream net.Conn, targetHost string, targetPort int, proxyHeader []byte) error {
 	// 发送代理请求给远端: "tcp://target_host:target_port\n"
 	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
@@ -735,6 +742,8 @@ func handleHTTPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunn
 	return nil
 }
 
+// handleHTTPRequestViaTunnel 处理隧道形态的普通 HTTP 请求（非 CONNECT）：
+// 经隧道建立到目标的 TCP、原样转发请求与响应（强制短连接）。
 func handleHTTPRequestViaTunnel(config *Socks5uConfig, clientConn net.Conn, req *http.Request, tunnelConn net.Conn, targetHost string, targetPort int, proxyHeader []byte) error {
 
 	bufTunnelStream := netx.NewBufferedConn(tunnelConn)
@@ -1061,6 +1070,8 @@ func handleLocalUDPToTunnel(config *Socks5uConfig, localUDPConn net.PacketConn, 
 	wg.Wait()
 }
 
+// handleDirectTCPConnect 处理直连形态的 SOCKS5 CONNECT：上游链形态经
+// Outbound 拨号（仅 host 级 ACL），否则经 ACL 解析后直拨，双向桥接。
 func handleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHost string, targetPort int) error {
 	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 	if config.Outbound != nil {
@@ -1129,6 +1140,9 @@ func handleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHo
 	return nil
 }
 
+// handleTCPListen 处理 SOCKS5 BIND 命令：经共享监听器绑定端口、两次
+// 响应（端口宣告 + 来访者地址）后与来访连接双向桥接；监听器生命周期
+// 由引用计数与空闲超时管理。
 func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost string, targetPort int) error {
 	// 1. 确定 BIND 的 IP 地址
 	bindIP := targetHost
@@ -1228,14 +1242,16 @@ func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 	return nil
 }
 
+// ServeProxyOnTunnel 是隧道形态（link/linkagent）的代理服务入口。
+//
+// conn 是本地应用接入的客户端连接，stream 是 mux 申请下来的 channel：
+// 1、先通过 conn 完成代理握手和请求（支持 SOCKS5 的 TCP/UDP 与 HTTP 代理）；
+// 2、将代理请求封装为 "tcp://host:port\n" / "udp://host:port\n" 经 stream
+//
+//	发到远端；
+//
+// 3、等待 stream 反馈连接结果，再将结果反馈给 conn 并进入转发。
 func ServeProxyOnTunnel(config *Socks5uConfig, conn net.Conn, keyingMaterial [32]byte, stream net.Conn, proxyHeader []byte) {
-	/*
-		conn 是本地应用接入的客户端连接
-		stream 是通过mux申请下来的一个channel
-		1、先通过 conn 完成代理握手和请求，得到客户端要代理的目的地址和端口；支持socks5（TCP/UDP）和HTTP代理
-		2、将代理请求封装为自定义的代理协议格式 "tcp://target_host:target_port\n" 通过stream发送请求到远端
-		3、等待stream反馈连接结果，再将结果反馈给 conn
-	*/
 	config.Logger.Printf("New client connected from %s", conn.RemoteAddr())
 	var err error
 	var httpreq *http.Request
@@ -2194,8 +2210,8 @@ func sendSocks5RequestHeader(conn net.Conn, cmd byte, host string, port int) ([]
 
 // readSocks5Response 读取并解析 SOCKS5 响应
 func readSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
-	resp := make([]byte, 300)             // Sufficient for standard response
-	_, err := io.ReadFull(conn, resp[:4]) // Read VER, REP, RSV, ATYP
+	resp := make([]byte, 300)             // 标准响应足够容纳
+	_, err := io.ReadFull(conn, resp[:4]) // 读 VER、REP、RSV、ATYP
 	if err != nil {
 		return nil, fmt.Errorf("read SOCKS5 response header error: %w", err)
 	}
@@ -2220,7 +2236,7 @@ func readSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
 		bndIP = net.IPv4(resp[offset], resp[offset+1], resp[offset+2], resp[offset+3])
 		offset += 4
 
-	case ATYP_DOMAINNAME: // For BND.ADDR, server typically returns IP, but protocol allows domain
+	case ATYP_DOMAINNAME: // BND.ADDR 通常是 IP，但协议允许域名
 		_, err := io.ReadFull(conn, resp[offset:offset+1])
 		if err != nil {
 			return nil, fmt.Errorf("read BND.ADDR (domain length) error: %w", err)
@@ -2240,7 +2256,7 @@ func readSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read BND.ADDR (domain) error: %w", err)
 		}
-		bndIP = net.ParseIP(string(resp[offset+1 : offset+1+domainLen])) // Try parse as IP, if not, it's domain
+		bndIP = net.ParseIP(string(resp[offset+1 : offset+1+domainLen])) // 按 IP 解析，失败则视为域名
 		// if bndIP == nil {
 		// 	log.Printf("Warning: SOCKS5 server returned domain for BND.ADDR: %s. Proceeding with best effort.", string(resp[offset+1:offset+1+domainLen]))
 		// }
@@ -2266,7 +2282,9 @@ func readSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
 	return &net.TCPAddr{IP: bndIP, Port: bndPort}, nil
 }
 
-// Dial 方法现在统一处理 TCP 和 UDP
+// DialTimeout 统一处理 TCP CONNECT 与 UDP ASSOCIATE 两种拨号：
+// 与代理服务器的连接按需先行安全协商（UDP 形态同时取得密钥材料，
+// 供后续 UDP 包加密复用）。
 func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
 
 	host, portStr, err := net.SplitHostPort(address)
@@ -2427,6 +2445,7 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 	}
 }
 
+// Listen 经代理的 BIND 能力建立远程监听（net.Listener 形态）。
 func (c *Socks5Client) Listen(network, address string) (net.Listener, error) {
 	bc, err := c.RemoteListen(network, address, 30*time.Second)
 	if err != nil {
@@ -2439,7 +2458,8 @@ func (c *Socks5Client) Listen(network, address string) (net.Listener, error) {
 	}, nil
 }
 
-// timeout 是指于Socks5服务器建立BIND过程的超时时间，不是Listen的等待超时
+// RemoteListen 经 SOCKS5 BIND 在代理侧建立监听。
+// timeout 是与 SOCKS5 服务器建立 BIND 过程的超时时间，不是 Listen 的等待超时。
 func (c *Socks5Client) RemoteListen(network, address string, timeout time.Duration) (*Socks5BindConn, error) {
 	host, portStr, err := net.SplitHostPort(address)
 	if err != nil {
@@ -2496,6 +2516,8 @@ func (c *Socks5Client) RemoteListen(network, address string, timeout time.Durati
 	}
 }
 
+// Socks5BindConn 是 BIND 形态的连接：Local/Remote 地址以 BIND 响应
+// 宣告的地址呈现，Accept 读取第二次 BIND 响应完成来访接纳。
 type Socks5BindConn struct {
 	net.Conn                    // 原始连接（嵌入）
 	fakeLocalAddr  *net.TCPAddr // BIND 返回的地址
@@ -2510,6 +2532,7 @@ func (b *Socks5BindConn) RemoteAddr() net.Addr {
 	return b.fakeRemoteAddr
 }
 
+// Accept 读取第二次 BIND 响应（来访者地址）完成接纳。
 func (c *Socks5BindConn) Accept() error {
 	remoteAcceptAddr, err := readSocks5Response(c)
 	if err != nil {
@@ -2519,12 +2542,13 @@ func (c *Socks5BindConn) Accept() error {
 	return nil
 }
 
+// socks5listener 把单连接的 BIND 结果适配为 net.Listener（一次 Accept）。
 type socks5listener struct {
 	boundConn     *Socks5BindConn
 	fakeLocalAddr *net.TCPAddr
 }
 
-// Accept waits for and returns the next connection to the listener.
+// Accept 等待并返回下一个来访连接（BIND 单连接形态，仅一次）。
 func (l *socks5listener) Accept() (net.Conn, error) {
 	if l.boundConn == nil {
 		return nil, fmt.Errorf("no bounded connection available")
@@ -2541,7 +2565,7 @@ func (l *socks5listener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-// Close closes the listener.
+// Close 关闭监听器。
 func (l *socks5listener) Close() error {
 	if l.boundConn != nil {
 		l.boundConn.Close()
@@ -2550,7 +2574,7 @@ func (l *socks5listener) Close() error {
 	return nil
 }
 
-// address returns the listener's network address.
+// Addr 返回监听地址（BIND 宣告的地址）。
 func (l *socks5listener) Addr() net.Addr {
 	return l.fakeLocalAddr
 }
@@ -2619,6 +2643,7 @@ type Socks5UDPPacketConn struct {
 	closed sync.Once
 }
 
+// GetUDPAssociateAddr 返回 UDP ASSOCIATE 建立的服务器侧 UDP 地址。
 func (pc *Socks5UDPPacketConn) GetUDPAssociateAddr() net.Addr {
 	return pc.localUDPConn.RemoteAddr()
 }

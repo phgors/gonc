@@ -28,8 +28,11 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
+// AppNetcatConfig 是一次会话的完整配置（原跨包可变全局量在去全局化后
+// 全部收进此结构，每会话各持一份、并行会话互不渗透）。由结构化构造器
+// （NewP2PConfig 等）组装，经 RunParsed 进入执行管线。
 type AppNetcatConfig struct {
-	ConsoleMode                bool
+	ConsoleMode                bool // 以本进程 stdin/stdout 为对端 IO（RunParsed 置位）
 	Logger                     *log.Logger
 	LogWriter                  io.Writer
 	goroutineConnectionCounter int32
@@ -37,7 +40,7 @@ type AppNetcatConfig struct {
 	ctx                          context.Context
 	callback_OnConnectionDestroy func(localAddrStr, remoteAddrStr string)
 
-	network, host, port, p2pSessionKey string
+	network, host, port, p2pSessionKey string // 目标网络/地址与 P2P 会话密钥
 	connConfig                         *secure.NegotiationConfig
 	sessionReady                       bool
 	tlsVerifyCert                      bool
@@ -119,6 +122,8 @@ type AppNetcatConfig struct {
 	outputLogFile        string
 }
 
+// AppExitError 携带进程退出码的错误：RunParsed 的返回值经它传给
+// cli.Execute 解包。
 type AppExitError struct {
 	Code int
 	Err  error
@@ -141,6 +146,7 @@ func (e *AppExitError) Unwrap() error {
 	return e.Err
 }
 
+// AppExitCode 从错误链解出退出码（非 AppExitError 时返回 false）。
 func AppExitCode(err error) (int, bool) {
 	var exitErr *AppExitError
 	if errors.As(err, &exitErr) {
@@ -159,6 +165,7 @@ func RunParsed(console net.Conn, config *AppNetcatConfig) int {
 
 var pprofOnce sync.Once
 
+// startPprofFromEnv 按 PPROF_DEBUG 环境变量起 pprof 服务（调试用途）。
 func startPprofFromEnv(config *AppNetcatConfig) {
 	// 真要开启pprof要去掉上面import里注释掉的 _ "net/http/pprof"
 	debugPort := os.Getenv("PPROF_DEBUG")
@@ -176,6 +183,8 @@ func startPprofFromEnv(config *AppNetcatConfig) {
 	}
 }
 
+// App_Netcat_main_withconfig 是主执行管线：功能模块（nat-check）→
+// 本地 mux 监听预启 → 按 P2P/监听/拨号三形态分派。
 func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	startPprofFromEnv(config)
 	defer console.Close()
@@ -205,6 +214,8 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	}
 }
 
+// firstInit 解析服务器清单：MQTT broker 与 STUN 列表（支持逗号分隔、
+// '@文件' 与 URL 拉取）解析产物收进每会话配置。
 func firstInit(ncconfig *AppNetcatConfig) error {
 	// 服务器列表解析值复制进每会话配置（不再写包级全局量）。
 	ncconfig.mqttBrokerServers = parseMultiItems(ncconfig.mqttServers, true)
@@ -260,18 +271,22 @@ func (ncconfig *AppNetcatConfig) p2pSettings() *easyp2p.SessionSettings {
 	return settings
 }
 
+// isEnabledMuxMode 报告是否处于任一 mux 形态。
 func isEnabledMuxMode(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.muxEnabled || ncconfig.muxLocalPort != ""
 }
 
+// isLocalMuxMode 报告是否为带本地监听口的 mux 形态（客户端侧）。
 func isLocalMuxMode(ncconfig *AppNetcatConfig) bool {
 	return isEnabledMuxMode(ncconfig) && ncconfig.muxLocalPort != ""
 }
 
+// isAppModeRequiredKeepOpen 报告该应用形态是否隐含常驻（keep-open）。
 func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.appMuxLinkAgent || ncconfig.runAppLink != "" || ncconfig.muxLocalPort != ""
 }
 
+// printPassphraseQRCode 在终端以二维码打印口令。
 func printPassphraseQRCode(w io.Writer, title, passphrase string) {
 	if strings.TrimSpace(passphrase) == "" {
 		return
@@ -290,6 +305,8 @@ func printPassphraseQRCode(w io.Writer, title, passphrase string) {
 	fmt.Fprintf(w, "Passphrase: %s\n\n", passphrase)
 }
 
+// configureSecurity 落地安全材料：PSK 生成（"." 即生成打印后退出）、
+// '@文件' 读取与 ACL 装载。
 func configureSecurity(ncconfig *AppNetcatConfig) error {
 	var err error
 	if ncconfig.presharedKey == "." {
@@ -422,6 +439,8 @@ func startUDPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	}
 }
 
+// retrySocks5Bind 经代理发起 SOCKS5 BIND 监听，失败按指数退避重试
+// （keep-open 形态持续重试，上限 60 秒间隔）。
 func retrySocks5Bind(ncconfig *AppNetcatConfig, proxyClient *ProxyClient, network, listenAddr string) (net.Listener, error) {
 	retryDelay := 5 * time.Second
 	maxDelay := 60 * time.Second
@@ -687,6 +706,7 @@ func runDialMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, por
 	return handleSingleConnection(console, ncconfig, conn)
 }
 
+// runFeatureModules 运行非连接型功能模块（当前仅 nat-checker）。
 func runFeatureModules(console net.Conn, ncconfig *AppNetcatConfig) int {
 	ret := 0
 	for _, module := range ncconfig.featureModulesRun {
@@ -704,6 +724,8 @@ func runFeatureModules(console net.Conn, ncconfig *AppNetcatConfig) int {
 	return 0
 }
 
+// runNATChecker 执行 NAT 检测：全部出口 STUN 探测并汇总公网映射与
+// NAT 类型。
 func runNATChecker(console net.Conn, ncconfig *AppNetcatConfig) int {
 	network := "any"
 	if ncconfig.udpProtocol {
@@ -776,6 +798,8 @@ func runNATChecker(console net.Conn, ncconfig *AppNetcatConfig) int {
 	return 1
 }
 
+// init_TLS 准备 TLS 证书：显式证书文件优先，否则按 EC（可 PSK 派生）/
+// RSA 开关生成；服务端形态强制持有证书。
 func init_TLS(ncconfig *AppNetcatConfig, genCertForced bool) ([]tls.Certificate, error) {
 	var certs []tls.Certificate
 	if isTLSEnabled(ncconfig) {
@@ -824,10 +848,12 @@ func init_TLS(ncconfig *AppNetcatConfig, genCertForced bool) ([]tls.Certificate,
 	return certs, nil
 }
 
+// isTLSEnabled 报告任一 TLS 开关是否启用。
 func isTLSEnabled(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.tlsServerMode || ncconfig.tlsEnabled || ncconfig.tls10_forced || ncconfig.tls11_forced || ncconfig.tls12_forced || ncconfig.tls13_forced
 }
 
+// disableTLS 熄灭全部 TLS 开关。
 func disableTLS(ncconfig *AppNetcatConfig) {
 	ncconfig.tlsEnabled = false
 	ncconfig.tlsServerMode = false
@@ -845,6 +871,8 @@ type progressDisplayView struct {
 	ConnCount func() int32
 }
 
+// showProgressView 起协程按秒渲染进度行（会话就绪后开始；结束时打印
+// 终态统计）。
 func showProgressView(v progressDisplayView, statsIn, statsOut *termout.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	wg.Add(1)
 	ticker := time.NewTicker(1 * time.Second)
@@ -905,6 +933,7 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *termout.Progress
 	}()
 }
 
+// showProgress 以本会话配置为状态源渲染进度。
 func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	showProgressView(progressDisplayView{
 		LogWriter: ncconfig.LogWriter,
@@ -913,10 +942,12 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.Progress
 	}, statsIn, statsOut, done, wg)
 }
 
+// atomicLoadConnectionCount 原子读当前在途连接计数。
 func atomicLoadConnectionCount(ncconfig *AppNetcatConfig) int32 {
 	return atomic.LoadInt32(&ncconfig.goroutineConnectionCounter)
 }
 
+// conflictCheck 逐条裁决旗标互斥（返回 1 即冲突，日志已说明原因）。
 func conflictCheck(ncconfig *AppNetcatConfig) int {
 	if ncconfig.useMQTTWait && ncconfig.useMQTTHello {
 		ncconfig.Logger.Printf("-mqtt-wait and -mqtt-hello cannot be used together\n")
@@ -1051,6 +1082,8 @@ func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, b
 	return err1
 }
 
+// copyCharDeviceWithProgress 面向字符设备（终端）的行级拷贝：
+// 统一换行符（可选 CRLF）并逐行刷新，避免整段缓冲导致的显示迟滞。
 func copyCharDeviceWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, stats *termout.ProgressStats) {
 	var n int
 	var err, err1 error
@@ -1092,6 +1125,8 @@ func copyCharDeviceWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io
 	}
 }
 
+// preinitNegotiationConfig 从会话配置快照出协商配置（构造期一次性决策：
+// 证书、角色、安全层映射 tls/dtls/ss/dss 与 KCP）。
 func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationConfig, error) {
 	config := secure.NewNegotiationConfig()
 
@@ -1157,6 +1192,8 @@ func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationCon
 	return config, nil
 }
 
+// handleMuxChannelConnection 把一条 mux 流当作裸连接进入标准处理
+// （流本身已加密，无需再协商）。
 func handleMuxChannelConnection(console net.Conn, ncconfig *AppNetcatConfig, channel net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	nconn := &secure.NegotiatedConn{
 		Config:     secure.NewNegotiationConfig(),
@@ -1167,6 +1204,16 @@ func handleMuxChannelConnection(console net.Conn, ncconfig *AppNetcatConfig, cha
 	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
 }
 
+// handleNegotiatedConnection 是协商连接的交付点：协商连接 ↔ 控制台
+// （或内置应用替身 IO）双向桥接；内置应用经 spawnBuiltinApp 接管 IO，
+// 半关闭与 60 秒收尾超时保证两侧尽量排空。
+//
+// 上游: handleConnection / handleP2PConnection / handleMuxChannelConnection
+// 下游: spawnBuiltinApp（:mux/:s5s）· copyWithProgress ·
+//
+//	copyCharDeviceWithProgress · netx.FramedConn（framed stdio）
+//
+// 不变量: 返回前连接必须 Close；ctx 取消时看门狗协程负责关闭连接
 func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in, stats_out *termout.ProgressStats) int {
 	defer atomic.AddInt32(&ncconfig.goroutineConnectionCounter, -1)
 	atomic.AddInt32(&ncconfig.goroutineConnectionCounter, 1)
@@ -1298,6 +1345,7 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	return 0
 }
 
+// handleSingleConnection 单连接形态：起进度显示后进入标准处理。
 func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.Conn) int {
 	stats_in := termout.NewProgressStats()
 	stats_out := termout.NewProgressStats()
@@ -1315,6 +1363,7 @@ func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn ne
 	return handleConnection(console, ncconfig, ncconfig.connConfig, conn, stats_in, stats_out)
 }
 
+// handleConnection 对裸连接执行安全协商，随后按 mux/普通形态分发。
 func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.NegotiationConfig, conn net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	nconn, err := secure.DoNegotiationContext(ncconfig.ctx, cfg, conn, ncconfig.Logger)
 	if err != nil {
@@ -1330,6 +1379,8 @@ func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.N
 	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
 }
 
+// handleP2PConnection 是 P2P 编排的连接交付点：按本端 mux 配置或对端
+// hello 载荷里的 mux 能力位决定 mux/普通分发。
 func handleP2PConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in *termout.ProgressStats, stats_out *termout.ProgressStats) int {
 	ctrlPayload := easyp2p.HelloPayloadFromString(nconn.MQTTHelloCtrlPayload)
 
@@ -1342,8 +1393,11 @@ func handleP2PConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *sec
 	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
 }
 
+// NetcatMuxStreamHandler 是本地监听连接与 mux 流的配对处理函数。
 type NetcatMuxStreamHandler func(client, server net.Conn)
 
+// runMuxLocalListener 本地 mux 客户端的监听循环：每个本地连接打开一条
+// mux 流并交给 handler（会话关闭连带关闭监听）。
 func runMuxLocalListener(ncconfig *AppNetcatConfig, session interface{}, doneChan <-chan struct{}, handler NetcatMuxStreamHandler) error {
 	defer ncconfig.muxLocalListener.Close()
 
@@ -1380,6 +1434,8 @@ func runMuxLocalListener(ncconfig *AppNetcatConfig, session interface{}, doneCha
 	}
 }
 
+// handleMuxConnection 处理 mux 形态连接：本地监听口形态为客户端侧
+// （"-" 口则直接开一条流），否则为服务端侧接受流并逐条服务。
 func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	defer conn.Close()
 	isClient := false
@@ -1466,10 +1522,12 @@ func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.C
 	return 0
 }
 
+// isKCPEnabled 报告 UDP 承载下是否启用 KCP（kcp/kcps 任一）。
 func isKCPEnabled(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.udpProtocol && (ncconfig.kcpEnabled || ncconfig.kcpSEnabled)
 }
 
+// firstSuccessfulSTUNResult 取首个成功的 STUN 结果（全部失败时合并错误）。
 func firstSuccessfulSTUNResult(results []*easyp2p.STUNResult, stunServers []string) (*easyp2p.STUNResult, error) {
 	var failures []error
 	for _, result := range results {
@@ -1495,6 +1553,7 @@ func firstSuccessfulSTUNResult(results []*easyp2p.STUNResult, stunServers []stri
 	return nil, fmt.Errorf("no STUN results returned")
 }
 
+// ShowPublicIP 以 STUN 探测并打印本出口的公网地址（-stun 附属显示）。
 func ShowPublicIP(ncconfig *AppNetcatConfig, network, bind string) error {
 	results, err := easyp2p.GetPublicIPsContext(ncconfig.ctx, network, bind, 3500*time.Millisecond, false, nil)
 	if err != nil {
@@ -1509,6 +1568,7 @@ func ShowPublicIP(ncconfig *AppNetcatConfig, network, bind string) error {
 	return nil
 }
 
+// parseMultiItems 拆分逗号分隔清单（可随机打乱顺序以均衡负载）。
 func parseMultiItems(s string, randomize bool) []string {
 	servers := strings.Split(s, ",")
 	var result []string

@@ -16,20 +16,21 @@ import (
 
 // VERSION 1.1.0 (Refactored)
 
+// AppS5SConfig 是 :s5s（SOCKS5/HTTP 服务端应用）的运行配置。
 type AppS5SConfig struct {
 	Logger         *log.Logger
-	Username       string
+	Username       string // 用户名/密码鉴权（留空即免鉴权）
 	Password       string
-	EnableConnect  bool
-	EnableUDP      bool
-	EnableBind     bool
-	Localbind      []string
-	ServerIP       string
-	AccessCtrl     *acl.ACL
-	EnableSocks5   bool
-	EnableHTTP     bool
-	UpstreamProxy  string
-	UpstreamClient *ProxyClient
+	EnableConnect  bool         // 开放 SOCKS5 CONNECT 命令
+	EnableUDP      bool         // 开放 UDP ASSOCIATE
+	EnableBind     bool         // 开放 SOCKS5 BIND 命令
+	Localbind      []string     // 出站连接的本地源地址清单
+	ServerIP       string       // BIND/UDP ASSOCIATE 对外通告地址
+	AccessCtrl     *acl.ACL     // 出网 ACL
+	EnableSocks5   bool         // 提供 SOCKS5 协议入口
+	EnableHTTP     bool         // 提供 HTTP 代理入口
+	UpstreamProxy  string       // 上游代理链原始串（仅 TCP CONNECT 转发）
+	UpstreamClient *ProxyClient // 上游代理链客户端（UpstreamProxy 解析产物）
 }
 
 // s5sSpec 是 :s5s 应用的结构化输入。
@@ -117,6 +118,8 @@ func init() {
 	})
 }
 
+// App_s5s_main_withconfig 是 :s5s 应用主体：按首字节分流协议（0x05 为
+// SOCKS5，其余为 HTTP）。
 // stats_in, stats_out是为了针对UDP代理时，对UDP的流量进行统计。因为参数1的conn已经纳入统计了
 func App_s5s_main_withconfig(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
 	defer conn.Close()

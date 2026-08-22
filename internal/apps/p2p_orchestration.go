@@ -512,9 +512,12 @@ func reportP2PDialError(opts *P2PSessionOptions, ctx context.Context, reportSess
 //
 // 上游: runP2PSession · raceDial（并发竞速的公网/LAN 路径都收束于此）
 // 下游: easyp2p.MqttWaitSession/MQTTHelloSession → Easy_P2P_LAN[_Passive] /
-//       Easy_P2P_MPWithOptions → p2pSecureNegotiation → secure.DoNegotiationContext
+//
+//	Easy_P2P_MPWithOptions → p2pSecureNegotiation → secure.DoNegotiationContext
+//
 // 不变量: 成功返回的连接已叠加密码层、挂好断开上报与 hello 载荷；
-//       失败或穿透成功后未选用的中继连接必须关闭
+//
+//	失败或穿透成功后未选用的中继连接必须关闭
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
 	// 使用对端 push 过来的 salt 构建仅与对端单独共享的 topic，
