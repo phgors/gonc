@@ -191,102 +191,51 @@ func init() {
 	})
 }
 
-func AppMuxConfigByArgs(logWriter io.Writer, args []string) (*AppMuxConfig, error) {
-	config := &AppMuxConfig{
+// buildMuxLinkConfig 组装链路隧道的 :mux link 配置：link 为 L;R 配置串
+// （或本地端口的简写），逗号分隔与单段（缺省对端 none）形态兼容，
+// 两段各自经 normalizeLinkConf 规整校验——L;R 是与对端协商的领域配置
+// 格式，解析行为保持不动。
+func buildMuxLinkConfig(logWriter io.Writer, link string) (*AppMuxConfig, error) {
+	config := newMuxAppConfig(logWriter)
+	config.AppMode = "link"
+
+	fullStr := strings.ReplaceAll(link, ",", ";")
+	parts := strings.Split(fullStr, ";")
+	if len(parts) != 2 {
+		if len(parts) == 1 {
+			parts = append(parts, "none")
+		} else {
+			return nil, fmt.Errorf("invalid link config. usage: mux link L;R")
+		}
+	}
+	confL, err := normalizeLinkConf(parts[0])
+	if err != nil {
+		return nil, err
+	}
+	confR, err := normalizeLinkConf(parts[1])
+	if err != nil {
+		return nil, err
+	}
+	config.LinkLocalConf = confL
+	config.LinkRemoteConf = confR
+	return config, nil
+}
+
+// newMuxLinkAgentConfig 组装链路隧道常驻端（linkagent）的 :mux 配置。
+// 上游代理与 DNS 转发（LinkAgentUpstreamConfig / LinkAgentDNSForward）
+// 由调用方按需以结构化字段补充。
+func newMuxLinkAgentConfig(logWriter io.Writer) *AppMuxConfig {
+	config := newMuxAppConfig(logWriter)
+	config.AppMode = "linkagent"
+	return config
+}
+
+func newMuxAppConfig(logWriter io.Writer) *AppMuxConfig {
+	return &AppMuxConfig{
 		Logger:           termout.NewLog(logWriter, "[:mux] ", log.LstdFlags|log.Lmsgprefix),
 		Engine:           DefaultMuxEngine,
 		KeepAliveTimeout: DefaultVarMuxKeepAliveTimeout,
 	}
-
-	if len(args) == 0 {
-		return nil, fmt.Errorf("missing arguments for :mux")
-	}
-
-	cmd := args[0]
-
-	switch cmd {
-
-	case "-l":
-		if len(args) != 2 {
-			return nil, fmt.Errorf("usage: :mux -l <listen_port>")
-		}
-		config.AppMode = "listen"
-		config.Port = args[1]
-
-	case "linkagent":
-		config.AppMode = "linkagent"
-		for i := 1; i < len(args); i++ {
-			switch args[i] {
-			case "-x":
-				if i+1 >= len(args) {
-					return nil, fmt.Errorf("usage: :mux linkagent [-x <socks5-proxy>]")
-				}
-				xArg := args[i+1]
-				var upstreamCfg *ProxyClientConfig
-				var parseErr error
-				if IsProxyURLFormat(xArg) {
-					upstreamCfg, parseErr = ParseProxyURL(logWriter, xArg)
-				} else {
-					upstreamCfg, parseErr = ProxyClientConfigByCommandline(logWriter, "socks5", "", xArg)
-				}
-				if parseErr != nil {
-					return nil, fmt.Errorf("linkagent -x: %w", parseErr)
-				}
-				config.LinkAgentUpstreamConfig = upstreamCfg
-				i++
-			case "-dns":
-				if i+1 >= len(args) {
-					return nil, fmt.Errorf("usage: :mux linkagent [-dns <dns-server[:port]>]")
-				}
-				dnsAddr := args[i+1]
-				if !strings.Contains(dnsAddr, ":") {
-					dnsAddr = dnsAddr + ":53"
-				}
-				config.LinkAgentDNSForward = dnsAddr
-				i++
-			default:
-				return nil, fmt.Errorf("unknown argument for linkagent: %s", args[i])
-			}
-		}
-
-	case "link":
-		// mux link L,R or L;R
-		if len(args) < 2 {
-			return nil, fmt.Errorf("usage: :mux link <L-Config>;<R-Config>")
-		}
-		fullStr := strings.Join(args[1:], "")
-		fullStr = strings.ReplaceAll(fullStr, ",", ";")
-		parts := strings.Split(fullStr, ";")
-		if len(parts) != 2 {
-			if len(parts) == 1 {
-				parts = append(parts, "none")
-			} else {
-				return nil, fmt.Errorf("invalid link config. usage: mux link L;R")
-			}
-		}
-		config.AppMode = "link"
-		confL, err := normalizeLinkConf(parts[0])
-		if err != nil {
-			return nil, err
-		}
-		confR, err := normalizeLinkConf(parts[1])
-		if err != nil {
-			return nil, err
-		}
-		config.LinkLocalConf = confL
-		config.LinkRemoteConf = confR
-
-	case "socks5":
-		if len(args) != 1 {
-			return nil, fmt.Errorf("usage: :mux socks5")
-		}
-		config.AppMode = "socks5"
-
-	default:
-		return nil, fmt.Errorf("invalid arguments for :mux")
-	}
-
-	return config, nil
 }
 
 func normalizeLinkConf(conf string) (string, error) {

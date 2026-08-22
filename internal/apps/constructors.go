@@ -433,28 +433,25 @@ func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
 
 // configureP2PAppMode 推导链路隧道应用形态与中继代理（原 configureAppMode
 // 的 appMode 与 -x 分支）：linkagent / link 选中 :mux 席位并结构化组装
-// （L;R 配置串是与对端协商的领域格式，经 :mux 解析校验），keep-open、
-// 会合形态与进度随之推导。
+// （L;R 配置串是与对端协商的领域格式，经 buildMuxLinkConfig 解析校验），
+// keep-open、会合形态与进度随之推导。
 func configureP2PAppMode(config *AppNetcatConfig) error {
-	var appArgs []string
-	appMode := false
+	var muxCfg *AppMuxConfig
 	if config.appMuxLinkAgent {
-		appArgs = []string{"linkagent"}
+		muxCfg = newMuxLinkAgentConfig(config.LogWriter)
 		config.useMQTTWait = true
 		config.progressEnabled = true
 		config.keepOpen = true
-		appMode = true
 	} else if config.runAppLink != "" {
-		appArgs = []string{"link", config.runAppLink}
-		config.useMQTTHello = true
-		config.keepOpen = true
-		appMode = true
-	}
-	if appMode {
-		muxCfg, err := AppMuxConfigByArgs(config.LogWriter, appArgs)
+		var err error
+		muxCfg, err = buildMuxLinkConfig(config.LogWriter, config.runAppLink)
 		if err != nil {
 			return fmt.Errorf("error init :mux config: %w", err)
 		}
+		config.useMQTTHello = true
+		config.keepOpen = true
+	}
+	if muxCfg != nil {
 		muxCfg.AccessCtrl = config.accessControl
 		config.runApp = lookupBuiltinApp(":mux")
 		config.runAppConfig = muxCfg
