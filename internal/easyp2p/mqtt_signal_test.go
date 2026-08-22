@@ -29,23 +29,21 @@ func (t *mqttTestToken) WaitTimeout(timeout time.Duration) bool {
 func (t *mqttTestToken) Done() <-chan struct{} { return t.done }
 func (t *mqttTestToken) Error() error          { return t.err }
 
-func TestMQTTSignalSessionReplaysMessageReceivedBeforeWaiter(t *testing.T) {
+func TestSignalCoreReplaysMessageReceivedBeforeWaiter(t *testing.T) {
 	const topic = "nat-exchange/test"
 
-	session := &MQTTSignalSession{
-		waiters: make(map[string]map[*mqttSignalWaiter]struct{}),
-	}
-	session.dispatchMessage(topic, 2, "remote-payload")
+	core := newSignalCore(context.Background(), nil, nil, "[MQTT] ")
+	core.dispatchMessage(topic, 2, "remote-payload")
 
-	waiter := &mqttSignalWaiter{
+	waiter := &signalWaiter{
 		selfPayload: "local-payload",
 		handler: func(data string) (bool, error) {
 			return data == "remote-payload", nil
 		},
-		recvCh: make(chan mqttSignalRecvPayload, 1),
+		recvCh: make(chan signalRecvPayload, 1),
 		errCh:  make(chan error, 1),
 	}
-	remove := session.addWaiter(topic, waiter)
+	remove := core.addWaiter(topic, waiter)
 	defer remove()
 
 	select {
@@ -60,20 +58,18 @@ func TestMQTTSignalSessionReplaysMessageReceivedBeforeWaiter(t *testing.T) {
 	}
 }
 
-func TestMQTTSignalSessionKeepsOnlyLatestMessageBeforeWaiter(t *testing.T) {
+func TestSignalCoreKeepsOnlyLatestMessageBeforeWaiter(t *testing.T) {
 	const topic = "nat-exchange/test"
 
-	session := &MQTTSignalSession{
-		waiters: make(map[string]map[*mqttSignalWaiter]struct{}),
-	}
-	session.dispatchMessage(topic, 1, "older-payload")
-	session.dispatchMessage(topic, 3, "latest-payload")
+	core := newSignalCore(context.Background(), nil, nil, "[MQTT] ")
+	core.dispatchMessage(topic, 1, "older-payload")
+	core.dispatchMessage(topic, 3, "latest-payload")
 
-	waiter := &mqttSignalWaiter{
-		recvCh: make(chan mqttSignalRecvPayload, 1),
+	waiter := &signalWaiter{
+		recvCh: make(chan signalRecvPayload, 1),
 		errCh:  make(chan error, 1),
 	}
-	remove := session.addWaiter(topic, waiter)
+	remove := core.addWaiter(topic, waiter)
 	defer remove()
 
 	select {

@@ -47,7 +47,7 @@ const (
 // P2PSessionContext 描述一次打洞会话的全局上下文（所有候选共享）
 type P2PSessionContext struct {
 	SharedKey             [32]byte
-	MQTTSignal            *MQTTSignalSession
+	Signal               SignalingSession
 	LocalBindIP           string
 	LocalPublicIPv4Count  int // 本端公网IPv4出口数量，用于调整打洞策略
 	LocalPublicIPv6Count  int
@@ -194,7 +194,7 @@ const (
 	exmodePublishOnly int = 2
 )
 
-func MQTT_SecureExchangeWithSession[T any](ctx context.Context, signal *MQTTSignalSession, exmode int, sendData any, topicSalt, sessionUid string, timeout time.Duration, messageFilter func(T) (bool, error)) (recvData T, recvIndex int, err error) {
+func MQTT_SecureExchangeWithSession[T any](ctx context.Context, signal SignalingSession, exmode int, sendData any, topicSalt, sessionUid string, timeout time.Duration, messageFilter func(T) (bool, error)) (recvData T, recvIndex int, err error) {
 	var zero T
 	if signal == nil {
 		return zero, -1, fmt.Errorf("nil MQTT signal session")
@@ -234,7 +234,7 @@ func MQTT_SecureExchangeWithSession[T any](ctx context.Context, signal *MQTTSign
 		return true, nil
 	}
 
-	remoteInfoRaw, srvIndex, _, err := signal.exchange(ctx, exmode, string(encPayloadBytes), topicSalt, sessionUid, timeout, msgHandler, mqttNoPreferredBroker)
+	remoteInfoRaw, srvIndex, _, err := signal.exchange(ctx, exmode, string(encPayloadBytes), topicSalt, sessionUid, timeout, msgHandler, signalNoPreferredBroker)
 	if err != nil {
 		return zero, srvIndex, err
 	}
@@ -242,7 +242,7 @@ func MQTT_SecureExchangeWithSession[T any](ctx context.Context, signal *MQTTSign
 	return remotePayload, srvIndex, err
 }
 
-func mqttSecurePublishWithSession(ctx context.Context, signal *MQTTSignalSession, sendData any, topicSalt, sessionUid string, timeout time.Duration, preferredBrokerIndex int) (int, error) {
+func mqttSecurePublishWithSession(ctx context.Context, signal SignalingSession, sendData any, topicSalt, sessionUid string, timeout time.Duration, preferredBrokerIndex int) (int, error) {
 	if signal == nil {
 		return -1, fmt.Errorf("nil MQTT signal session")
 	}
@@ -499,7 +499,7 @@ func Do_autoP2PEx(networks []string, sessionUid string, timeout time.Duration, n
 	return Do_autoP2PEx2(context.Background(), networks, "", sessionUid, timeout, needSharedKey, relayConn, logWriter, nil)
 }
 
-func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid string, timeout time.Duration, needSharedKey bool, relayConn *RelayPacketConn, logWriter io.Writer, signal *MQTTSignalSession) ([]*P2PAddressInfo, *P2PSessionContext, error) {
+func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid string, timeout time.Duration, needSharedKey bool, relayConn *RelayPacketConn, logWriter io.Writer, signal SignalingSession) ([]*P2PAddressInfo, *P2PSessionContext, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, nil, cause
 	}
@@ -669,7 +669,7 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 
 	sessCtx := &P2PSessionContext{
 		SharedKey:             sharedKey,
-		MQTTSignal:            signal,
+		Signal:               signal,
 		LocalBindIP:           localBindIP,
 		LocalPublicIPv4Count:  LocalPublicIPv4Count,
 		LocalPublicIPv6Count:  LocalPublicIPv6Count,
@@ -920,7 +920,7 @@ type EasyP2PMPOptions struct {
 	LogWriter io.Writer
 	// Signal is caller-owned when non-nil. A nil value makes this API create
 	// and close an internal signaling session.
-	Signal *MQTTSignalSession
+	Signal SignalingSession
 	// OnAddressExchangeDone runs after address exchange succeeds and before
 	// traversal attempts begin.
 	OnAddressExchangeDone func()
@@ -941,7 +941,7 @@ func Easy_P2P(network, sessionUid string, relayConn *RelayPacketConn, logWriter 
 	return connInfo, nil
 }
 
-func Easy_P2P_MP(ctx context.Context, network, bind, sessionUid string, multipathEnabled bool, relayConn *RelayPacketConn, logWriter io.Writer, signal *MQTTSignalSession) (*P2PConnInfo, error) {
+func Easy_P2P_MP(ctx context.Context, network, bind, sessionUid string, multipathEnabled bool, relayConn *RelayPacketConn, logWriter io.Writer, signal SignalingSession) (*P2PConnInfo, error) {
 	return Easy_P2P_MPWithOptions(ctx, network, sessionUid, EasyP2PMPOptions{
 		Bind:             bind,
 		MultipathEnabled: multipathEnabled,
@@ -1728,11 +1728,11 @@ func Mqtt_P2P_Round_Sync(ctx context.Context, sessionUid string, sessCtx *P2PSes
 	}
 
 	p2pLogf(logWriter, "    Exchanging sync message for P2P round %d ...\n", round)
-	if sessCtx == nil || sessCtx.MQTTSignal == nil {
+	if sessCtx == nil || sessCtx.Signal == nil {
 		return fmt.Errorf("missing MQTT signal session")
 	}
 	msgRecv, _, err := MQTT_SecureExchangeWithSession(
-		ctx, sessCtx.MQTTSignal, EXMODE_mutual, msgSend, "gonc-exchange-sync", sessionUid, timeout, filter)
+		ctx, sessCtx.Signal, EXMODE_mutual, msgSend, "gonc-exchange-sync", sessionUid, timeout, filter)
 	if err != nil {
 		return fmt.Errorf("failed to exchange sync message: %v", err)
 	}
@@ -2310,7 +2310,7 @@ func MqttWait(ctx context.Context, sessionUid, localIP string, timeout time.Dura
 	return tid, err
 }
 
-func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer) (string, *MQTTSignalSession, error) {
+func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
@@ -2478,7 +2478,7 @@ func MQTTHello(ctx context.Context, sessionUid, localIP string, helloPayload Hel
 	return tid, err
 }
 
-func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer) (string, *MQTTSignalSession, error) {
+func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)

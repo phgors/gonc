@@ -5,14 +5,12 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/url"
 	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 type mqttSignalRecvPayload struct {
@@ -44,30 +42,18 @@ func waitMQTTTokenContext(ctx context.Context, token mqtt.Token) error {
 	}
 }
 
-const (
-	mqttNoPreferredBroker     = -1
-	mqttPublishSettleWindow   = 500 * time.Millisecond
-	mqttPreferredBrokerWindow = 800 * time.Millisecond
-	mqttPublishKeepAlive      = 5 * time.Second
-	mqttPublishTickerInterval = 2 * time.Second
-)
-
-var mqttPublishBurstDelays = []time.Duration{
-	200 * time.Millisecond,
-	800 * time.Millisecond,
-	2 * time.Second,
-}
-
-// MQTTSignalSession keeps broker connections alive across multiple signaling
-// exchanges in the same P2P attempt.
+// MQTTSignalSession 是信令的真实 MQTT adapter：管理 broker 连接的建立与
+// 重连、主题重订阅与发布；等待/风暴编排来自嵌入的 signalCore（seam 之上的
+// 单一来源），不在此重复实现。
 type MQTTSignalSession struct {
+	core *signalCore
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
 	brokers  []string
 	clientID string
 	localIP  string
-	logger   *log.Logger
 
 	mu            sync.Mutex
 	clients       []mqttSignalClient
@@ -75,10 +61,11 @@ type MQTTSignalSession struct {
 	subscriptions map[string]byte
 	subscribed    map[string]map[int]struct{}
 	loggedSubs    map[string]struct{}
-	waiters       map[string]map[*mqttSignalWaiter]struct{}
-	pending       map[string]mqttSignalRecvPayload
 	closed        bool
 }
+
+var _ SignalingSession = (*MQTTSignalSession)(nil)
+var _ signalTransport = (*MQTTSignalSession)(nil)
 
 func NewMQTTSignalSession(ctx context.Context, clientID, localIP string, logWriter io.Writer) (*MQTTSignalSession, error) {
 	return newMQTTSignalSession(ctx, SessionSettingsFromContext(ctx).MQTTBrokerServers, clientID, localIP, logWriter)
@@ -103,13 +90,11 @@ func newMQTTSignalSession(ctx context.Context, brokerServers []string, clientID,
 		brokers:       append([]string(nil), brokerServers...),
 		clientID:      clientID,
 		localIP:       localIP,
-		logger:        termout.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix),
 		subscriptions: make(map[string]byte),
 		subscribed:    make(map[string]map[int]struct{}),
 		loggedSubs:    make(map[string]struct{}),
-		waiters:       make(map[string]map[*mqttSignalWaiter]struct{}),
-		pending:       make(map[string]mqttSignalRecvPayload),
 	}
+	s.core = newSignalCore(sctx, s, logWriter, "[MQTT] ")
 
 	ready := make(chan struct{}, 1)
 	fail := make(chan struct{}, len(brokerServers))
@@ -229,7 +214,7 @@ func (s *MQTTSignalSession) connectBroker(brokerAddr string, qvals url.Values, i
 	}
 	s.mu.Unlock()
 
-	s.logger.Printf("broker connected: %s (%d/%d)\n", brokerAddr, index+1, len(s.brokers))
+	s.core.logger.Printf("broker connected: %s (%d/%d)\n", brokerAddr, index+1, len(s.brokers))
 	for topic, qos := range topics {
 		s.subscribeClient(s.ctx, client, index, topic, qos)
 	}
@@ -307,7 +292,31 @@ func (s *MQTTSignalSession) subscribedCount(topic string) int {
 	return len(s.subscribed[topic])
 }
 
-func (s *MQTTSignalSession) subscribe(ctx context.Context, topic string, qos byte) error {
+func (s *MQTTSignalSession) onlineBrokers() int {
+	return len(s.clientsSnapshot())
+}
+
+func (s *MQTTSignalSession) totalBrokers() int {
+	return len(s.brokers)
+}
+
+func (s *MQTTSignalSession) subscribedBrokers(topic string) int {
+	return s.subscribedCount(topic)
+}
+
+// --- SignalingSession（委托给共享编排 core）---
+
+func (s *MQTTSignalSession) prepareTopic(ctx context.Context, topicSalt, sessionUid string) error {
+	return s.core.prepareTopic(ctx, topicSalt, sessionUid)
+}
+
+func (s *MQTTSignalSession) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (string, int, bool, error) {
+	return s.core.exchange(ctx, exmode, sendData, topicSalt, sessionUid, timeout, messageHandler, preferredBrokerIndex)
+}
+
+// --- signalTransport（真实 MQTT 传输）---
+
+func (s *MQTTSignalSession) subscribeTopic(ctx context.Context, topic string, qos byte) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -342,95 +351,20 @@ func (s *MQTTSignalSession) subscribe(ctx context.Context, topic string, qos byt
 	}
 	s.mu.Unlock()
 	if !logged {
-		s.logger.Printf("subscribed topic %s via %d/%d brokers\n", topic, success, len(s.brokers))
+		s.core.logger.Printf("subscribed topic %s via %d/%d brokers\n", topic, success, len(s.brokers))
 	}
 	return nil
 }
 
-func (s *MQTTSignalSession) prepareTopic(ctx context.Context, topicSalt, sessionUid string) error {
-	return s.subscribe(ctx, topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid), 1)
-}
-
 func (s *MQTTSignalSession) subscribeClient(ctx context.Context, c mqtt.Client, index int, topic string, qos byte) bool {
 	token := c.Subscribe(topic, qos, func(_ mqtt.Client, msg mqtt.Message) {
-		s.dispatchMessage(msg.Topic(), index, string(msg.Payload()))
+		s.core.dispatchMessage(msg.Topic(), index, string(msg.Payload()))
 	})
 	ok := waitMQTTTokenContext(ctx, token) == nil
 	if ok {
 		s.markSubscribed(topic, index)
 	}
 	return ok
-}
-
-func (s *MQTTSignalSession) addWaiter(topic string, waiter *mqttSignalWaiter) func() {
-	s.mu.Lock()
-	if s.waiters[topic] == nil {
-		s.waiters[topic] = make(map[*mqttSignalWaiter]struct{})
-	}
-	s.waiters[topic][waiter] = struct{}{}
-	pending, hasPending := s.pending[topic]
-	delete(s.pending, topic)
-	s.mu.Unlock()
-
-	if hasPending {
-		s.deliverMessage(waiter, topic, pending.index, pending.data)
-	}
-
-	return func() {
-		s.mu.Lock()
-		if waiters := s.waiters[topic]; waiters != nil {
-			delete(waiters, waiter)
-			if len(waiters) == 0 {
-				delete(s.waiters, topic)
-			}
-		}
-		s.mu.Unlock()
-	}
-}
-
-func (s *MQTTSignalSession) dispatchMessage(topic string, index int, data string) {
-	s.mu.Lock()
-	waitersMap := s.waiters[topic]
-	waiters := make([]*mqttSignalWaiter, 0, len(waitersMap))
-	for waiter := range waitersMap {
-		waiters = append(waiters, waiter)
-	}
-	if len(waiters) == 0 {
-		if s.pending == nil {
-			s.pending = make(map[string]mqttSignalRecvPayload)
-		}
-		s.pending[topic] = mqttSignalRecvPayload{data: data, index: index}
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
-
-	for _, waiter := range waiters {
-		s.deliverMessage(waiter, topic, index, data)
-	}
-}
-
-func (s *MQTTSignalSession) deliverMessage(waiter *mqttSignalWaiter, topic string, index int, data string) {
-	if data == waiter.selfPayload {
-		return
-	}
-	if waiter.handler != nil {
-		ok, err := waiter.handler(data)
-		if err != nil {
-			select {
-			case waiter.errCh <- fmt.Errorf("handling message error from broker %d on topic %s: %w", index, topic, err):
-			default:
-			}
-			return
-		}
-		if !ok {
-			return
-		}
-	}
-	select {
-	case waiter.recvCh <- mqttSignalRecvPayload{data: data, index: index}:
-	default:
-	}
 }
 
 func publishAtLeastN(ctx context.Context, clients []mqttSignalClient, topic string, qos byte, payload string, minSuccess int, settleWindow time.Duration) int {
@@ -500,11 +434,11 @@ func publishAtLeastN(ctx context.Context, clients []mqttSignalClient, topic stri
 	}
 }
 
-func (s *MQTTSignalSession) publish(ctx context.Context, topic string, qos byte, payload string, minSuccess int, settleWindow time.Duration) int {
+func (s *MQTTSignalSession) publishTopic(ctx context.Context, topic string, qos byte, payload string, minSuccess int, settleWindow time.Duration) int {
 	return publishAtLeastN(ctx, s.clientsSnapshot(), topic, qos, payload, minSuccess, settleWindow)
 }
 
-func (s *MQTTSignalSession) publishPreferred(ctx context.Context, topic string, qos byte, payload string, preferredBrokerIndex int) int {
+func (s *MQTTSignalSession) publishTopicPreferred(ctx context.Context, topic string, qos byte, payload string, preferredBrokerIndex int) int {
 	if preferredBrokerIndex < 0 {
 		return 0
 	}
@@ -515,141 +449,11 @@ func (s *MQTTSignalSession) publishPreferred(ctx context.Context, topic string, 
 			preferredClients = append(preferredClients, client)
 		}
 	}
-	success := publishAtLeastN(ctx, preferredClients, topic, qos, payload, 1, mqttPreferredBrokerWindow)
+	success := publishAtLeastN(ctx, preferredClients, topic, qos, payload, 1, signalPublishPreferredWindow)
 	if success > 0 {
-		s.logger.Printf("published topic %s via preferred broker %s\n", topic, s.brokerName(preferredBrokerIndex))
+		s.core.logger.Printf("published topic %s via preferred broker %s\n", topic, s.brokerName(preferredBrokerIndex))
 	} else {
-		s.logger.Printf("preferred broker publish missed for topic %s via %s\n", topic, s.brokerName(preferredBrokerIndex))
+		s.core.logger.Printf("preferred broker publish missed for topic %s via %s\n", topic, s.brokerName(preferredBrokerIndex))
 	}
 	return success
-}
-
-func (s *MQTTSignalSession) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, keepAlive bool, err error) {
-	var qos byte = 1
-	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
-	parentCtx := ctx
-	if cause := context.Cause(parentCtx); cause != nil {
-		return "", -1, false, cause
-	}
-
-	exchangeCtx, cancel := context.WithTimeout(parentCtx, timeout)
-	defer cancel()
-
-	if exmode != exmodePublishOnly {
-		if err := s.subscribe(exchangeCtx, topic, qos); err != nil {
-			return "", -1, false, err
-		}
-	}
-	if cause := context.Cause(parentCtx); cause != nil {
-		return "", -1, false, cause
-	}
-	stopPublish := make(chan struct{})
-	var stopPublishOnce sync.Once
-	stopPublisher := func() {
-		stopPublishOnce.Do(func() {
-			close(stopPublish)
-		})
-	}
-
-	startBackgroundPublisher := func() {
-		go func() {
-			for _, delay := range mqttPublishBurstDelays {
-				timer := time.NewTimer(delay)
-				select {
-				case <-stopPublish:
-					timer.Stop()
-					return
-				case <-s.ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-					s.publish(s.ctx, topic, qos, sendData, 1, 0)
-				}
-			}
-
-			ticker := time.NewTicker(mqttPublishTickerInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopPublish:
-					return
-				case <-s.ctx.Done():
-					return
-				case <-ticker.C:
-					s.publish(s.ctx, topic, qos, sendData, 1, 0)
-				}
-			}
-		}()
-	}
-
-	stopPublisherAfter := func(delay time.Duration) {
-		go func() {
-			timer := time.NewTimer(delay)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-				stopPublisher()
-			case <-s.ctx.Done():
-				stopPublisher()
-			}
-		}()
-	}
-
-	var waiter *mqttSignalWaiter
-	var removeWaiter func()
-	if exmode != exmodePublishOnly {
-		waiter = &mqttSignalWaiter{
-			selfPayload: sendData,
-			handler:     messageHandler,
-			recvCh:      make(chan mqttSignalRecvPayload, 1),
-			errCh:       make(chan error, 1),
-		}
-		removeWaiter = s.addWaiter(topic, waiter)
-		defer removeWaiter()
-	}
-
-	switch exmode {
-	case EXMODE_waitOnly:
-	case exmodePublishOnly:
-		success := s.publishPreferred(exchangeCtx, topic, qos, sendData, preferredBrokerIndex)
-		if success == 0 {
-			success = s.publish(exchangeCtx, topic, qos, sendData, 1, mqttPublishSettleWindow)
-		}
-		if success == 0 {
-			return "", -1, false, fmt.Errorf("failed to publish MQTT reply")
-		}
-		startBackgroundPublisher()
-		stopPublisherAfter(mqttPublishKeepAlive)
-		return "", preferredBrokerIndex, true, nil
-	default:
-		s.publish(exchangeCtx, topic, qos, sendData, 1, 0)
-		startBackgroundPublisher()
-	}
-
-	select {
-	case r := <-waiter.recvCh:
-		if exmode != EXMODE_waitOnly {
-			s.publish(s.ctx, topic, qos, sendData, 1, 0)
-			stopPublisherAfter(mqttPublishKeepAlive)
-			keepAlive = true
-		} else {
-			stopPublisher()
-		}
-		return r.data, r.index, keepAlive, nil
-	case err := <-waiter.errCh:
-		stopPublisher()
-		return "", -1, false, err
-	case <-exchangeCtx.Done():
-		stopPublisher()
-		if cause := context.Cause(parentCtx); cause != nil {
-			return "", -1, false, cause
-		}
-		return "", -1, false, fmt.Errorf("timeout waiting for remote data exchange on topic %s (brokers=%d/%d subscribed=%d)", topic, len(s.clientsSnapshot()), len(s.brokers), s.subscribedCount(topic))
-	case <-s.ctx.Done():
-		stopPublisher()
-		if cause := context.Cause(parentCtx); cause != nil {
-			return "", -1, false, cause
-		}
-		return "", -1, false, fmt.Errorf("MQTT signal session closed")
-	}
 }

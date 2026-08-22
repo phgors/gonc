@@ -665,10 +665,10 @@ func runP2PAndLanActivePath(
 
 // ensureSignalingReady 会合形态的信令准备（mqtt-wait 等待 / mqtt-hello 打招呼），
 // 返回对端 salt（用于派生单对 topic）与信令会话。
-func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (string, *easyp2p.MQTTSignalSession, error) {
+func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (string, easyp2p.SignalingSession, error) {
 	var err error
 	var salt string
-	var signal *easyp2p.MQTTSignalSession
+	var signal easyp2p.SignalingSession
 
 	if opts.WaitRendezvous {
 		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
