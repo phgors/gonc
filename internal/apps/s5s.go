@@ -36,32 +36,37 @@ type AppS5SConfig struct {
 	UpstreamClient *ProxyClient
 }
 
-// AppS5SConfigByArgs 解析给定的 []string 参数，生成 AppS5SConfig
-func AppS5SConfigByArgs(logWriter io.Writer, args []string) (*AppS5SConfig, error) {
-	config := &AppS5SConfig{
-		Logger: misc.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
-	}
-
-	// 创建一个新的 FlagSet 实例
+// s5sFlagSet 注册 :s5s 旗标；解析与帮助输出共用同一组定义。
+func s5sFlagSet(logWriter io.Writer, config *AppS5SConfig, authString, localBind *string) *flag.FlagSet {
 	fs := flag.NewFlagSet("AppS5SConfig", flag.ContinueOnError)
 	fs.SetOutput(logWriter)
 
-	var authString string // 用于接收 -auth 的值
-	var localBind string
-	fs.StringVar(&authString, "auth", "", "Username and password for SOCKS5 authentication (format: user:pass)")
+	fs.StringVar(authString, "auth", "", "Username and password for SOCKS5 authentication (format: user:pass)")
 	fs.StringVar(&config.UpstreamProxy, "x", "", "Upstream proxy chain for TCP CONNECT only (URL format, comma-separated)")
 	fs.BoolVar(&config.EnableConnect, "c", true, "Allow SOCKS5 CONNECT command")
 	fs.BoolVar(&config.EnableBind, "b", false, "Allow SOCKS5 BIND command")
 	fs.BoolVar(&config.EnableUDP, "u", false, "Allow SOCKS5 UDP ASSOCIATE command")
 	fs.BoolVar(&config.EnableSocks5, "socks5", true, "Enable SOCKS5-PROXY")
 	fs.BoolVar(&config.EnableHTTP, "http", false, "Enable HTTP-PROXY")
-	fs.StringVar(&localBind, "local", "", "Set local bind address(es) for outbound connections, comma-separated (e.g. 10.0.0.12,2001:db8::1)")
+	fs.StringVar(localBind, "local", "", "Set local bind address(es) for outbound connections, comma-separated (e.g. 10.0.0.12,2001:db8::1)")
 	fs.StringVar(&config.ServerIP, "server-ip", "", "BIND/UDP ASSOCIATE uses this as server IP (format: ip)")
 
 	// 设置自定义的 Usage 函数
 	fs.Usage = func() {
 		App_s5s_usage_flagSet(fs)
 	}
+	return fs
+}
+
+// AppS5SConfigByArgs 解析给定的 []string 参数，生成 AppS5SConfig
+func AppS5SConfigByArgs(logWriter io.Writer, args []string) (*AppS5SConfig, error) {
+	config := &AppS5SConfig{
+		Logger: misc.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
+	}
+
+	var authString string // 用于接收 -auth 的值
+	var localBind string
+	fs := s5sFlagSet(logWriter, config, &authString, &localBind)
 
 	// 解析传入的 args 切片
 	err := fs.Parse(args)
@@ -127,6 +132,57 @@ func App_s5s_usage_flagSet(fs *flag.FlagSet) {
 	fs.PrintDefaults() // 打印所有定义的标志及其默认值和说明
 	fmt.Fprintln(fs.Output(), "\nExample:")
 	fmt.Fprintln(fs.Output(), "  :s5s -auth user:password")
+}
+
+// App_s5s_usage 独立帮助入口：经同一组旗标定义渲染（注册表 Usage 席位）。
+func App_s5s_usage(w io.Writer) {
+	var config AppS5SConfig
+	var authString, localBind string
+	fs := s5sFlagSet(w, &config, &authString, &localBind)
+	App_s5s_usage_flagSet(fs)
+}
+
+func App_s5c_usage(w io.Writer) {
+	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "   :s5c [-x <proxy>] <host> <port>")
+}
+
+// 两行注册：:s5s 与 :s5c 的预初始化、连接分发与帮助全部经注册表生效。
+func init() {
+	registerBuiltinApp(&BuiltinApp{
+		Name: ":s5s",
+		Configure: func(ncconfig *AppNetcatConfig, args []string) error {
+			config, err := AppS5SConfigByArgs(ncconfig.LogWriter, args)
+			if err != nil {
+				return err
+			}
+			config.AccessCtrl = ncconfig.accessControl
+			if config.UpstreamClient != nil && ncconfig.accessControl != nil {
+				ncconfig.Logger.Printf(":s5s -x enabled: outbound ACL checks the requested host and port; resolved-IP rules cannot be verified because DNS is handled by the upstream proxy.\n")
+			}
+			ncconfig.runAppConfig = config
+			return nil
+		},
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+			App_s5s_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5SConfig), statsIn, statsOut)
+		},
+		Usage: App_s5s_usage,
+	})
+	registerBuiltinApp(&BuiltinApp{
+		Name: ":s5c",
+		Configure: func(ncconfig *AppNetcatConfig, args []string) error {
+			config, err := AppS5CConfigByArgs(ncconfig.LogWriter, args)
+			if err != nil {
+				return err
+			}
+			ncconfig.runAppConfig = config
+			return nil
+		},
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+			App_s5c_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5CConfig), statsIn, statsOut)
+		},
+		Usage: App_s5c_usage,
+	})
 }
 
 // stats_in, stats_out是为了针对UDP代理时，对UDP的流量进行统计。因为参数1的conn已经纳入统计了

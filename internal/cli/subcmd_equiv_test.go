@@ -103,10 +103,10 @@ func TestSocks5ServerAuthWithSpacesSurvivesLegacyQuoting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse %v: %v", translated, err)
 	}
-	if got := derivedField(t, config, "app_s5s_Config", "Username"); got != user {
+	if got := derivedField(t, config, "runAppConfig", "Username"); got != user {
 		t.Errorf("Username: got %v want %v", got, user)
 	}
-	if got := derivedField(t, config, "app_s5s_Config", "Password"); got != pass {
+	if got := derivedField(t, config, "runAppConfig", "Password"); got != pass {
 		t.Errorf("Password: got %v want %v", got, pass)
 	}
 }

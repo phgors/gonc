@@ -47,11 +47,11 @@ type AppNetcatConfig struct {
 	tlsVerifyCert                      bool
 	keepAlive                          int
 
-	app_mux_args      string
-	app_mux_Config    *AppMuxConfig
-	app_s5s_args      string
-	app_s5s_Config    *AppS5SConfig
-	app_s5c_Config    *AppS5CConfig
+	// -e 的用户输入在 configureAppMode 解析一次后，经注册表落地为
+	// runApp/runAppArgs/runAppConfig，运行期不再回读字符串。
+	runApp            *BuiltinApp
+	runAppArgs        []string
+	runAppConfig      any
 	arg_proxyc_Config *ProxyClientConfig
 	arg_proxyc_Client *ProxyClient // 预构建的代理客户端（用于链式代理）
 	fallbackRelayMode bool
@@ -87,7 +87,7 @@ type AppNetcatConfig struct {
 	localbind            string
 	localbindIP          string
 	progressEnabled      bool
-	runCmd               string
+	runCmd               string // -e/-exec 的原始用户输入，仅解析一次
 	keepOpen             bool
 	useSTUN              bool
 	stunSrv              string
@@ -205,7 +205,7 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.kcpSEnabled, "kcps", false, "kcp server mode")
 	fs.StringVar(&config.localbind, "local", "", "ip:port")
 	fs.BoolVar(&config.progressEnabled, "progress", false, "show transfer progress")
-	fs.StringVar(&config.runCmd, "exec", "", "runs a built-in app (\":mux\", \":s5s\", ...) for each connection")
+	fs.StringVar(&config.runCmd, "exec", "", builtinAppFlagUsage())
 	fs.BoolVar(&config.keepOpen, "keep-open", false, "keep listening after client disconnects")
 	fs.BoolVar(&config.useSTUN, "stun", false, "use STUN to discover public IP")
 	fs.StringVar(&config.autoP2P, "p2p", "", "P2P session key (or @file). Auto try UDP/TCP via NAT traversal")
@@ -241,8 +241,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.keepOpen, "k", false, "alias for -keep-open")
 	fs.BoolVar(&config.appMuxListenMode, "socks5local", false, "(mux tunnel mode)local random port for remote socks5server")
 	fs.StringVar(&config.appMuxListenOn, "socks5local-port", "", "(mux tunnel mode)local listen port for remote socks5server")
-	fs.StringVar(&config.app_mux_args, ":mux", "-", "enable and config :mux for dynamic service")
-	fs.StringVar(&config.app_s5s_args, ":s5s", "-", "enable and config :s5s for dynamic service")
 	fs.BoolVar(&config.natchecker, "nat-checker", false, "detect NAT type and public IP")
 
 	//<----- Global flags
@@ -321,7 +319,7 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	// listen/dial 机制保留为内置应用（:s5s 等）与 SOCKS5 客户端（-x）的宿主。
 	// argv0 以 ":" 开头表示这是内置应用（如 :s5c）的嵌套配置解析，不受 CLI 面守卫约束。
 	if !strings.HasPrefix(argv0, ":") {
-		if config.listenMode && config.runCmd == "" && !isEnabledMuxMode(config) {
+		if config.listenMode && config.runApp == nil && !isEnabledMuxMode(config) {
 			return nil, fmt.Errorf("plain TCP/UDP listen is removed; pair -l with -e \"<builtin-app>\" or -mux")
 		}
 		if isPlainDial(config) {
@@ -466,7 +464,7 @@ func isLocalMuxMode(ncconfig *AppNetcatConfig) bool {
 // 既非 P2P 会话、非功能模块、非内置应用宿主，也没有代理（SOCKS5 客户端）。
 func isPlainDial(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.p2pSessionKey == "" && !ncconfig.listenMode &&
-		len(ncconfig.featureModulesRun) == 0 && !hasProxyConfig(ncconfig) && ncconfig.runCmd == ""
+		len(ncconfig.featureModulesRun) == 0 && !hasProxyConfig(ncconfig) && ncconfig.runApp == nil
 }
 
 func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
@@ -483,21 +481,24 @@ func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
 // configureAppMode 为内置应用程序设置命令参数
 func configureAppMode(ncconfig *AppNetcatConfig) error {
 	userSpecifiedRunCmd := ncconfig.runCmd != ""
+	// 应用形态旗标直接结构化选中注册表席位与子参数，不再拼命令串。
+	var appName string
+	var appArgs []string
 	appMode := false
 	if ncconfig.appMuxSocksMode {
-		ncconfig.runCmd = ":mux socks5"
+		appName, appArgs = ":mux", []string{"socks5"}
 		ncconfig.useMQTTWait = true
 		ncconfig.progressEnabled = true
 		ncconfig.keepOpen = true
 		appMode = true
 	} else if ncconfig.appMuxLinkAgent {
-		ncconfig.runCmd = ":mux linkagent"
+		appName, appArgs = ":mux", []string{"linkagent"}
 		ncconfig.useMQTTWait = true
 		ncconfig.progressEnabled = true
 		ncconfig.keepOpen = true
 		appMode = true
 	} else if ncconfig.runAppLink != "" {
-		ncconfig.runCmd = ":mux link " + ncconfig.runAppLink
+		appName, appArgs = ":mux", []string{"link", ncconfig.runAppLink}
 		ncconfig.useMQTTHello = true
 		ncconfig.keepOpen = true
 		appMode = true
@@ -505,27 +506,33 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 		if ncconfig.appMuxListenOn == "" {
 			ncconfig.appMuxListenOn = "0"
 		}
-		ncconfig.runCmd = fmt.Sprintf(":mux -l %s", ncconfig.appMuxListenOn)
+		appName, appArgs = ":mux", []string{"-l", ncconfig.appMuxListenOn}
 		ncconfig.useMQTTHello = true
 		ncconfig.keepOpen = true
 		appMode = true
 	}
 
 	if appMode && userSpecifiedRunCmd {
-		// appMode（-linkagent等） 需要替换runCmd， 如果本来用户配置了-e，则有冲突
+		// appMode（-linkagent等） 需要独占应用选择， 如果本来用户配置了-e，则有冲突
 		ncconfig.Logger.Printf("Error: App modes (-socks5server, -linkagent, etc.) cannot be used with -e \n")
 		return fmt.Errorf("app modes (-socks5server, -linkagent, etc.) cannot be used with -e")
 	}
 
 	var err error
-	if ncconfig.runCmd != "" {
-		err = preinitBuiltinAppConfig(ncconfig, ncconfig.runCmd)
-	} else {
-		if ncconfig.app_mux_args != "-" {
-			err = preinitBuiltinAppConfig(ncconfig, ":mux "+ncconfig.app_mux_args)
-		}
-		if err == nil && ncconfig.app_s5s_args != "-" {
-			err = preinitBuiltinAppConfig(ncconfig, ":s5s "+ncconfig.app_s5s_args)
+	switch {
+	case appMode:
+		err = selectBuiltinApp(ncconfig, appName, appArgs)
+	case ncconfig.runCmd != "":
+		// -e 的用户输入在此切分一次；此后全链路只流转注册表席位与结构化参数。
+		var args []string
+		args, err = misc.ParseCommandLine(ncconfig.runCmd)
+		switch {
+		case err != nil:
+			err = fmt.Errorf("error parsing command: %w", err)
+		case len(args) == 0:
+			err = fmt.Errorf("empty command")
+		default:
+			err = selectBuiltinApp(ncconfig, args[0], args[1:])
 		}
 	}
 	if err != nil {
@@ -1887,64 +1894,8 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 		ncconfig.Logger.Printf("-ss and (-plain -tls) cannot be used together\n")
 		return 1
 	}
-	if isEnabledMuxMode(ncconfig) && ncconfig.app_mux_args != "-" {
-		ncconfig.Logger.Printf("mux mode and -e \":mux\" cannot be used together\n")
-		return 1
-	}
+	// mux 模式与 :mux 的互斥由注册表中 :mux 席位的 Configure 统一裁决。
 	return 0
-}
-
-func preinitBuiltinAppConfig(ncconfig *AppNetcatConfig, commandline string) error {
-	args, err := misc.ParseCommandLine(commandline)
-	if err != nil {
-		return fmt.Errorf("error parsing command: %w", err)
-	}
-
-	if len(args) == 0 {
-		return fmt.Errorf("empty command")
-	}
-
-	var usage func(io.Writer)
-	builtinApp := args[0]
-	switch builtinApp {
-	case ":mux":
-		if isEnabledMuxMode(ncconfig) {
-			return fmt.Errorf("mux mode and -e \":mux\" cannot be used together")
-		}
-		ncconfig.app_mux_Config, err = AppMuxConfigByArgs(ncconfig.LogWriter, args[1:])
-		if err != nil {
-			usage = App_mux_usage
-		} else {
-			ncconfig.app_mux_Config.AccessCtrl = ncconfig.accessControl
-		}
-	case ":s5s":
-		ncconfig.app_s5s_Config, err = AppS5SConfigByArgs(ncconfig.LogWriter, args[1:])
-		if err == nil {
-			ncconfig.app_s5s_Config.AccessCtrl = ncconfig.accessControl
-			if ncconfig.app_s5s_Config.UpstreamClient != nil && ncconfig.accessControl != nil {
-				ncconfig.Logger.Printf(":s5s -x enabled: outbound ACL checks the requested host and port; resolved-IP rules cannot be verified because DNS is handled by the upstream proxy.\n")
-			}
-		}
-	case ":s5c":
-		ncconfig.app_s5c_Config, err = AppS5CConfigByArgs(ncconfig.LogWriter, args[1:])
-	default:
-		if strings.HasPrefix(builtinApp, ":") {
-			return fmt.Errorf("unknown built-in command: %s", builtinApp)
-		}
-		return fmt.Errorf("external command execution (-e %q) is removed; only built-in \":app\" commands are supported", builtinApp)
-	}
-
-	if err != nil {
-		if err != flag.ErrHelp {
-			msg := fmt.Sprintf("error init %s config: %v", builtinApp, err)
-			if usage != nil {
-				usage(ncconfig.LogWriter)
-			}
-			return fmt.Errorf("%s", msg)
-		}
-		return err
-	}
-	return nil
 }
 
 // 用于在数据传输时显示进度
@@ -2178,56 +2129,16 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		}
 	}
 
-	serviceCommand := strings.TrimSpace(ncconfig.runCmd)
-	if serviceCommand != "" {
+	if ncconfig.runApp != nil {
 		binaryInputMode = true
-		// 分割命令和参数（支持带空格的参数）
-		args, err := misc.ParseCommandLine(serviceCommand)
+		pipeConn, err := spawnBuiltinApp(ncconfig, nconn, stats_in, stats_out)
 		if err != nil {
-			ncconfig.Logger.Printf("Error parsing command: %v\n", err)
+			ncconfig.Logger.Printf("%v\n", err)
 			return 1
 		}
-
-		if len(args) == 0 {
-			ncconfig.Logger.Printf("Empty command\n")
-			return 1
-		}
-
-		builtinApp := args[0]
-		if builtinApp == ":mux" {
-			if ncconfig.app_mux_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			go App_mux_main_withconfig(pipeConn, ncconfig.app_mux_Config)
-		} else if builtinApp == ":s5s" {
-			if ncconfig.app_s5s_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			go App_s5s_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.app_s5s_Config, stats_in, stats_out)
-		} else if builtinApp == ":s5c" {
-			if ncconfig.app_s5c_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			go App_s5c_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.app_s5c_Config, stats_in, stats_out)
-		} else if strings.HasPrefix(builtinApp, ":") {
-			ncconfig.Logger.Printf("Invalid service command: %s\n", builtinApp)
-			return 1
-		}
+		input = pipeConn.In
+		output = pipeConn.Out
+		defer pipeConn.Close()
 	}
 
 	if ncconfig.framedStdio {

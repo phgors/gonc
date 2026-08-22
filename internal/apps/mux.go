@@ -26,9 +26,9 @@ import (
 const DefaultVarMuxKeepAliveTimeout = 30
 
 var (
-	VarmuxEngine             = "smux"
-	VarmuxLastListenAddress  = ""
-	VarMuxKeepAliveTimeout   = DefaultVarMuxKeepAliveTimeout
+	VarmuxEngine            = "smux"
+	VarmuxLastListenAddress = ""
+	VarMuxKeepAliveTimeout  = DefaultVarMuxKeepAliveTimeout
 )
 
 var GlobalPortRegistry sync.Map
@@ -185,6 +185,29 @@ func App_mux_usage(logWriter io.Writer) {
 	fmt.Fprintln(logWriter, "   :mux linkagent [-x <socks5-proxy>] [-dns <dns-server[:port]>]")
 	fmt.Fprintln(logWriter, "   :mux link <L-Config>;<R-Config> (e.g. mux link s5://127.0.0.1:8000;none)")
 	fmt.Fprintln(logWriter, "   :mux -l listen_port")
+}
+
+// 一行注册：:mux 的预初始化、连接分发与帮助全部经注册表生效。
+func init() {
+	registerBuiltinApp(&BuiltinApp{
+		Name: ":mux",
+		Configure: func(ncconfig *AppNetcatConfig, args []string) error {
+			if isEnabledMuxMode(ncconfig) {
+				return fmt.Errorf("mux mode and -e \":mux\" cannot be used together")
+			}
+			config, err := AppMuxConfigByArgs(ncconfig.LogWriter, args)
+			if err != nil {
+				return err
+			}
+			config.AccessCtrl = ncconfig.accessControl
+			ncconfig.runAppConfig = config
+			return nil
+		},
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+			App_mux_main_withconfig(pipeConn, ncconfig.runAppConfig.(*AppMuxConfig))
+		},
+		Usage: App_mux_usage,
+	})
 }
 
 func AppMuxConfigByArgs(logWriter io.Writer, args []string) (*AppMuxConfig, error) {

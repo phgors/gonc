@@ -26,9 +26,7 @@ var p2pNonBehaviorFields = map[string]bool{
 	"muxLocalListener":             true, // 运行期监听器
 	"sessionReady":                 true, // 运行期状态
 	"connConfig":                   true, // 随机证书；子字段单独断言
-	"app_mux_Config":               true, // 内嵌日志指针；子字段单独断言
-	"app_s5s_Config":               true,
-	"app_s5c_Config":               true,
+	"runAppConfig":                 true, // 内置应用配置（内嵌日志指针）；子字段单独断言
 	"arg_proxyc_Config":            true, // 内嵌日志指针；子字段单独断言
 	"accessControl":                true, // 内嵌日志指针；存在性由 -acl 旗标断言
 	"stunSrv":                      true, // 随机洗牌；集合比较
@@ -46,7 +44,8 @@ func stringSet(s string) map[string]bool {
 	return out
 }
 
-// derivedField 经反射读取 AppNetcatConfig 的私有字段（含一层指针解引用）。
+// derivedField 经反射读取 AppNetcatConfig 的私有字段（含接口与
+// 指针的逐层解引用；runAppConfig 以 any 存放各应用的专属配置）。
 func derivedField(t *testing.T, c *apps.AppNetcatConfig, name, sub string) any {
 	t.Helper()
 	v := reflect.ValueOf(c).Elem().FieldByName(name)
@@ -56,13 +55,21 @@ func derivedField(t *testing.T, c *apps.AppNetcatConfig, name, sub string) any {
 	if !v.CanInterface() {
 		v = reflect.NewAt(v.Type(), unsafe.Pointer(v.UnsafeAddr())).Elem()
 	}
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
 	if v.Kind() == reflect.Ptr {
 		if v.IsNil() {
 			return nil
 		}
 		sv := v.Elem().FieldByName(sub)
 		if !sv.IsValid() {
-			t.Fatalf("field %s.%s missing", name, sub)
+			// runAppConfig 按所选应用持有不同结构；探针字段不适配时两侧
+			// 对称返回 nil，不匹配的情形仍由 DeepEqual 暴露。
+			return nil
 		}
 		if !sv.CanInterface() {
 			sv = reflect.NewAt(sv.Type(), unsafe.Pointer(sv.UnsafeAddr())).Elem()
@@ -85,10 +92,10 @@ func assertDerivedBehavior(t *testing.T, newC, oldC *apps.AppNetcatConfig) {
 		{"arg_proxyc_Config", "Network"},
 		{"arg_proxyc_Config", "ServerHost"},
 		{"arg_proxyc_Config", "ServerPort"},
-		{"app_mux_Config", "Engine"},
-		{"app_mux_Config", "AppMode"},
-		{"app_mux_Config", "LinkLocalConf"},
-		{"app_mux_Config", "LinkRemoteConf"},
+		{"runAppConfig", "Engine"},
+		{"runAppConfig", "AppMode"},
+		{"runAppConfig", "LinkLocalConf"},
+		{"runAppConfig", "LinkRemoteConf"},
 	} {
 		nv := derivedField(t, newC, probe.field, probe.sub)
 		ov := derivedField(t, oldC, probe.field, probe.sub)
