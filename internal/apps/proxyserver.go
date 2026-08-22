@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/acl"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // handleSocks5Proxy 是 :s5s 的 SOCKS5 协议入口：握手 → 按命令分发

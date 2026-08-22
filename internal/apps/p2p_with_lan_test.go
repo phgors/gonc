@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
 )
 
 func TestSocks5ServerDoesNotEnableP2PWithLANMode(t *testing.T) {

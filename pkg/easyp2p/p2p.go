@@ -28,9 +28,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // DefaultPunchingShortTTL 是 UDP 打洞短 TTL 探测包的默认跳数上限
@@ -112,7 +111,7 @@ func p2pLogger(logWriter io.Writer) *log.Logger {
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
-	return termout.NewLog(logWriter, "[P2P] ", log.LstdFlags|log.Lmsgprefix)
+	return newLog(logWriter, "[P2P] ", log.LstdFlags|log.Lmsgprefix)
 }
 
 // p2pLogf 以 [P2P] 前缀打一行日志。
@@ -2404,7 +2403,7 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	clientID := MQTT_GenerateClientID(TopicDesc_Signal, sessionUid, 0)
-	logger := termout.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
+	logger := newLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Waiting for event on topic: %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
@@ -2585,7 +2584,7 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	clientID := MQTT_GenerateClientID(TopicDesc_Signal, sessionUid, 0)
-	logger := termout.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
+	logger := newLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Pushing Hello to topic %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 

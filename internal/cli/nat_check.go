@@ -6,8 +6,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/threatexpert/gonc/v3/internal/apps"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v4/internal/apps"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
 )
 
 // natCheckOptions 收集 nat-check 子命令的旗标值。

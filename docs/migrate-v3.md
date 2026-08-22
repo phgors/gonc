@@ -80,5 +80,5 @@ P2P 会话默认仍自动叠加 TLS（UDP 场景 KCP+DTLS），无需旗标。
 ## 安装
 
 ```
-go install github.com/threatexpert/gonc/v3/cmd/gonc@latest
+go install github.com/threatexpert/gonc/v4/cmd/gonc@latest
 ```

@@ -1,4 +1,4 @@
-module github.com/threatexpert/gonc/v3
+module github.com/threatexpert/gonc/v4
 
 go 1.25.0
 

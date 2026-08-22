@@ -12,9 +12,9 @@ import (
 	"net"
 	"strings"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // constructorArgv0 是构造会话的日志前缀名（与 CLI 入口一致）。

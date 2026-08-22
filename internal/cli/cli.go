@@ -16,9 +16,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/threatexpert/gonc/v3/internal/apps"
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/apps"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
 )
 
 // Execute 是 gonc 的总入口：全部参数交给 cobra 命令树。

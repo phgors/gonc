@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
 )
 
 // strPtr 便于在表驱动用例里给出非 nil 的清单指针。

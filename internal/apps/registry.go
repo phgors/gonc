@@ -8,9 +8,9 @@ package apps
 import (
 	"fmt"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // BuiltinApp 是注册表的一席。

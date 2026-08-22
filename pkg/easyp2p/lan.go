@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/termout"
 	"golang.org/x/net/ipv4"
 )
 
@@ -511,7 +510,7 @@ func lanDiscoverWithPortAllocator(
 	logWriter io.Writer,
 	allocate func() (int, error),
 ) (*LANDiscoverResult, error) {
-	logger := termout.NewLog(logWriter, "[LAN] ", log.LstdFlags|log.Lmsgprefix)
+	logger := newLog(logWriter, "[LAN] ", log.LstdFlags|log.Lmsgprefix)
 	key := lanDeriveKey(sessionKey)
 	sid := lanDeriveSessionID(sessionKey)
 	sf := newSelfFilter()

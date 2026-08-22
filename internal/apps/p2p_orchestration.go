@@ -20,10 +20,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // ─── 状态上报 sink ───

@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/threatexpert/gonc/v3/internal/apps"
+	"github.com/threatexpert/gonc/v4/internal/apps"
 )
 
 // newSocks5Command 构造 `gonc socks5` 命令组：server / client 双形态。

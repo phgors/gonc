@@ -3,7 +3,7 @@
 ## Go Install（推荐）
 
 ```bash
-go install github.com/threatexpert/gonc/v3/cmd/gonc@latest
+go install github.com/threatexpert/gonc/v4/cmd/gonc@latest
 $HOME/go/bin/gonc
 ```
 

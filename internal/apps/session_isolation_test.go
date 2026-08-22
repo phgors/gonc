@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 const (

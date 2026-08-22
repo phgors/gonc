@@ -21,11 +21,11 @@ import (
 	//_ "net/http/pprof"
 
 	"github.com/mdp/qrterminal/v3"
-	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/acl"
+	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // AppNetcatConfig 是一次会话的完整配置（原跨包可变全局量在去全局化后

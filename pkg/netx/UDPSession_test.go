@@ -10,7 +10,6 @@ import (
 	"time"
 
 	pkgerr "github.com/pkg/errors" // 引入 pkg/errors 来模拟错误包装
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 func TestUDP1toN(t *testing.T) {
@@ -25,7 +24,8 @@ func TestUDP1toN(t *testing.T) {
 	}
 	log.Printf("Shared UDPConn listening on %s", sharedUDPConn.LocalAddr().String())
 
-	logToStderr := termout.NewLog(os.Stderr, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
+	// 诊断日志走标准库（pkg 层禁引 internal，短时间戳格式属 termout 编排细节）
+	logToStderr := log.New(os.Stderr, "[UDPSession] ", log.Lmsgprefix|log.Lshortfile)
 	// 2. 使用这个共享的 UDPConn 初始化你的 UDPSessionDialer
 	dialer, err := NewUDPSessionDialer(sharedUDPConn, false, 1500, logToStderr)
 	if err != nil {

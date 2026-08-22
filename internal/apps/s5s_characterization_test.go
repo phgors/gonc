@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/acl"
 )
 
 func newS5STestConfig() *AppS5SConfig {

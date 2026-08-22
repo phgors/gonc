@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
+	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
 
 // Dialer 是代理客户端的拨号接口：DialTimeout 拨号，Listen 供 BIND 反向

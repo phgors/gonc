@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/threatexpert/gonc/v3/internal/cli"
+	"github.com/threatexpert/gonc/v4/internal/cli"
 )
 
 func main() {

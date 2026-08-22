@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
 )
 
 // ErrCandidateSuperseded 是竞速败者取消原因的哨兵，供 errors.Is 判定。

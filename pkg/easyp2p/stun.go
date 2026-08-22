@@ -11,8 +11,7 @@ import (
 	"time"
 
 	"github.com/pion/stun/v3"
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
 )
 
 // NetworksForStun 把用户给出的网络标识展开为按序探测的协议清单
@@ -115,7 +114,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			basedUDPConn = sharedUDPConn
 		}
 
-		logDiscard := termout.NewLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
+		logDiscard := newLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
 		UDPDialer, err = netx.NewUDPSessionDialer(basedUDPConn, false, 4096, logDiscard)
 		if err != nil {
 			return nil, err

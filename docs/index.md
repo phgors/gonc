@@ -37,7 +37,7 @@
 
     如果你已安装 Go 环境 (1.24+)：
     ```bash
-    go install github.com/threatexpert/gonc/v3/cmd/gonc@latest
+    go install github.com/threatexpert/gonc/v4/cmd/gonc@latest
     $HOME/go/bin/gonc
     ```
 

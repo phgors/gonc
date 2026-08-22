@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v4/pkg/netx"
 
 	"github.com/pion/dtls/v3"
 	"github.com/xtaci/kcp-go/v5"
