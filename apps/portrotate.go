@@ -109,7 +109,6 @@ func App_PortRotate_main_withconfig(controlConn net.Conn, nconnConfig *secure.Ne
 	if !config.ncconfigCopied {
 		config.ncconfig = *ncconfig
 		config.ncconfigCopied = true
-		config.ncconfig.remoteCall = ""
 		config.ncconfig.runCmd = ":mux"
 		config.ncconfig.goroutineConnectionCounter = 0
 		config.stats_in = misc.NewProgressStats()

@@ -84,9 +84,6 @@ func PrepareNetcatConfigWithOptions(ctx context.Context, logWriter io.Writer, ar
 	config.ctx = ctx
 	config.ConsoleMode = false
 	config.ProgressSink = options.ProgressSink
-	if config.daemon {
-		return nil, fmt.Errorf("daemon mode is not supported when embedded")
-	}
 	if options.P2PWithLANMode && config.useLAN {
 		return nil, fmt.Errorf("error preparing P2P with LAN mode: -lan selects LAN-only mode")
 	}

@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -65,8 +64,6 @@ type AppNetcatConfig struct {
 	fallbackRelayMode     bool
 	app_sh_args           string
 	app_sh_Config         *PtyShellConfig
-	app_nc_args           string
-	app_nc_Config         *AppNetcatConfig
 	app_tp_Config         *AppTPConfig
 	app_pr_args           string
 	app_pr_Config         *AppPortRotateConfig
@@ -82,10 +79,6 @@ type AppNetcatConfig struct {
 	proxyAddr            string
 	proxyAddr2           string
 	auth                 string
-	sendfile             string
-	sendsize             int64
-	speedTestDuration    time.Duration
-	writefile            string
 	tlsEnabled           bool
 	tlsServerMode        bool
 	tls10_forced         bool
@@ -110,10 +103,8 @@ type AppNetcatConfig struct {
 	kcpSEnabled          bool
 	localbind            string
 	localbindIP          string
-	remoteAddr           string
 	progressEnabled      bool
 	runCmd               string
-	remoteCall           string
 	keepOpen             bool
 	enablePty            bool
 	useSTUN              bool
@@ -155,8 +146,6 @@ type AppNetcatConfig struct {
 	muxLocalPort         string
 	muxLocalListener     net.Listener
 	dialreadTimeout      int
-	scanOnly             bool
-	daemon               bool
 	outputLogFile        string
 }
 
@@ -200,72 +189,6 @@ func AppExitCode(err error) (int, bool) {
 	return 0, false
 }
 
-func parseBinarySize(value string) (int64, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0, fmt.Errorf("size cannot be empty")
-	}
-
-	digitEnd := 0
-	for digitEnd < len(value) && value[digitEnd] >= '0' && value[digitEnd] <= '9' {
-		digitEnd++
-	}
-	if digitEnd == 0 {
-		return 0, fmt.Errorf("invalid size %q", value)
-	}
-
-	units := map[string]uint64{
-		"":    1,
-		"B":   1,
-		"K":   1 << 10,
-		"KB":  1 << 10,
-		"KIB": 1 << 10,
-		"M":   1 << 20,
-		"MB":  1 << 20,
-		"MIB": 1 << 20,
-		"G":   1 << 30,
-		"GB":  1 << 30,
-		"GIB": 1 << 30,
-		"T":   1 << 40,
-		"TB":  1 << 40,
-		"TIB": 1 << 40,
-	}
-	multiplier, ok := units[strings.ToUpper(value[digitEnd:])]
-	if !ok {
-		return 0, fmt.Errorf("invalid size unit in %q", value)
-	}
-
-	amount, err := strconv.ParseUint(value[:digitEnd], 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid size %q: %w", value, err)
-	}
-	const maxInt64 = uint64(^uint64(0) >> 1)
-	if amount > maxInt64/multiplier {
-		return 0, fmt.Errorf("size %q overflows int64", value)
-	}
-	return int64(amount * multiplier), nil
-}
-
-type binarySizeValue struct {
-	target *int64
-}
-
-func (v binarySizeValue) String() string {
-	if v.target == nil {
-		return "0"
-	}
-	return strconv.FormatInt(*v.target, 10)
-}
-
-func (v binarySizeValue) Set(value string) error {
-	size, err := parseBinarySize(value)
-	if err != nil {
-		return err
-	}
-	*v.target = size
-	return nil
-}
-
 // AppNetcatConfigByArgs 解析给定的 []string 参数，生成 AppNetcatConfig
 func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*AppNetcatConfig, error) {
 	var swriter *misc.SwitchableWriter
@@ -292,10 +215,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.StringVar(&config.proxyAddr, "x", "", "proxy_address. Classic: \"[options: -tls -psk] ip:port\"; URL: \"socks5://[user:pass@]host:port[?psk=key]\"; Chain: \"socks5://host1:port,https://host2:port\"")
 	fs.StringVar(&config.proxyAddr2, "x2", "", "Proxy address (same format as -x). Only used if P2P connection fails.")
 	fs.StringVar(&config.auth, "auth", "", "user:password for proxy")
-	fs.StringVar(&config.sendfile, "send", "", "path to file to send (optional)")
-	fs.Var(binarySizeValue{target: &config.sendsize}, "sendsize", "size of file to send; supports binary units such as 100M or 1GiB")
-	fs.DurationVar(&config.speedTestDuration, "speedtest", 0, "run throughput test for a duration such as 10s, 5m, or 1h (0 disables speed test)")
-	fs.StringVar(&config.writefile, "write", "", "write to file")
 	fs.BoolVar(&config.tlsEnabled, "tls", false, "Enable TLS connection")
 	fs.BoolVar(&config.tlsServerMode, "tlsserver", false, "force as TLS server while connecting")
 	fs.BoolVar(&config.tls10_forced, "tls10", false, "force negotiation to specify TLS version")
@@ -319,10 +238,8 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.kcpEnabled, "kcp", false, "use UDP+KCP protocol, -u can be omitted")
 	fs.BoolVar(&config.kcpSEnabled, "kcps", false, "kcp server mode")
 	fs.StringVar(&config.localbind, "local", "", "ip:port")
-	fs.StringVar(&config.remoteAddr, "remote", "", "host:port address to connect to; do not need to provide final <host> <port> arguments if this is set")
 	fs.BoolVar(&config.progressEnabled, "progress", false, "show transfer progress")
-	fs.StringVar(&config.runCmd, "exec", "", "runs a command for each connection")
-	fs.StringVar(&config.remoteCall, "call", "", "send a string with LF for each connection")
+	fs.StringVar(&config.runCmd, "exec", "", "runs a built-in app (\":mux\", \":s5s\", ...) for each connection")
 	fs.BoolVar(&config.keepOpen, "keep-open", false, "keep listening after client disconnects")
 	fs.BoolVar(&config.enablePty, "pty", false, "put the terminal into raw mode")
 	fs.BoolVar(&config.useSTUN, "stun", false, "use STUN to discover public IP")
@@ -359,8 +276,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.muxEnabled, "mux", false, "Enable multiplexing protocol. Server mux mode")
 	fs.StringVar(&config.muxLocalPort, "mux-l", "", "Client mux mode: local listen port or '-' for stdin/stdout")
 	fs.IntVar(&config.dialreadTimeout, "w", 0, "timeout in seconds for dialing or idle reads (0 = disabled)")
-	fs.BoolVar(&config.scanOnly, "z", false, "connection test mode (establish connection only, no data transfer")
-	fs.BoolVar(&config.daemon, "daemon", false, "run in background (daemon mode)")
 	fs.StringVar(&config.outputLogFile, "log", "", "output log to file")
 
 	fs.StringVar(&config.runCmd, "e", "", "alias for -exec")
@@ -372,7 +287,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.StringVar(&config.app_mux_args, ":mux", "-", "enable and config :mux for dynamic service")
 	fs.StringVar(&config.app_s5s_args, ":s5s", "-", "enable and config :s5s for dynamic service")
 	fs.StringVar(&config.app_sh_args, ":sh", "-", "enable and config :sh for dynamic service")
-	fs.StringVar(&config.app_nc_args, ":nc", "-", "enable and config :nc for dynamic service")
 	fs.StringVar(&config.app_pr_args, ":pr", "-", "enable and config :pr for dynamic service")
 	fs.StringVar(&config.app_br_args, ":br", "-", "enable and config :br for dynamic service")
 	fs.StringVar(&config.app_httpserver_args, ":httpserver", "-", "enable and config :httpserver for dynamic service")
@@ -409,18 +323,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	err := fs.Parse(args)
 	if err != nil {
 		return nil, err // 解析错误直接返回
-	}
-	if config.speedTestDuration < 0 {
-		return nil, fmt.Errorf("-speedtest cannot be negative")
-	}
-	if config.speedTestDuration > 0 {
-		config.progressEnabled = true
-		if config.sendfile == "" {
-			config.sendfile = "/dev/urandom"
-		}
-		if config.writefile == "" {
-			config.writefile = "/dev/null"
-		}
 	}
 	config.Args = fs.Args()
 	if config.verbose {
@@ -476,6 +378,18 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	config.host = host
 	config.port = port
 	config.p2pSessionKey = P2PSessionKey
+
+	// plain-nc CLI 面已裁剪：裸直连与裸监听不再是入口；
+	// listen/dial 机制保留为内置应用（:s5s 等）与 SOCKS5 客户端（-x）的宿主。
+	// argv0 以 ":" 开头表示这是内置应用（如 :s5c）的嵌套配置解析，不受 CLI 面守卫约束。
+	if !strings.HasPrefix(argv0, ":") {
+		if config.listenMode && config.runCmd == "" && !isEnabledMuxMode(config) {
+			return nil, fmt.Errorf("plain TCP/UDP listen is removed; pair -l with -e \"<builtin-app>\" or -mux")
+		}
+		if isPlainDial(config) {
+			return nil, fmt.Errorf("direct connect is removed; use -p2p <key> or -x <proxy> <host> <port>")
+		}
+	}
 
 	// 5. 配置TLS、DNS、会话协商参数等
 	if config.tlsSNI == "" {
@@ -576,12 +490,6 @@ func App_Netcat_main(console *misc.ConsoleIO, args []string) int {
 	}
 	config.ConsoleMode = true
 	ensureSignalHandler()
-	if config.daemon {
-		if err := daemonize(config); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to daemonize: %v\n", err)
-			return 1
-		}
-	}
 
 	return App_Netcat_main_withconfig(console, config)
 }
@@ -637,15 +545,8 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	} else {
 		if config.listenMode {
 			return runListenMode(console, config, config.network, config.host, config.port)
-		} else {
-			startPort, endPort, isRange := parsePortRange(config.port)
-			if isRange {
-				// 进入并发扫描模式
-				concurrency := 50
-				return runScanMode(console, config, startPort, endPort, concurrency)
-			}
-			return runDialMode(console, config, config.network, config.host, config.port)
 		}
+		return runDialMode(console, config, config.network, config.host, config.port)
 	}
 }
 
@@ -702,6 +603,13 @@ func isLocalMuxMode(ncconfig *AppNetcatConfig) bool {
 	return isEnabledMuxMode(ncconfig) && ncconfig.muxLocalPort != ""
 }
 
+// isPlainDial 判断是否为已裁剪的裸直连形态：
+// 既非 P2P 会话、非功能模块、非内置应用宿主，也没有代理（SOCKS5 客户端）。
+func isPlainDial(ncconfig *AppNetcatConfig) bool {
+	return ncconfig.p2pSessionKey == "" && !ncconfig.listenMode &&
+		len(ncconfig.featureModulesRun) == 0 && !hasProxyConfig(ncconfig) && ncconfig.runCmd == ""
+}
+
 func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
 	if ncconfig.runAppFileServ != "" ||
 		ncconfig.runAppFileGet != "" ||
@@ -724,8 +632,7 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 		rootPaths := []string{ncconfig.runAppFileServ}
 		if len(ncconfig.Args) > 0 {
 			if ncconfig.autoP2P != "" || //P2P模式
-				(ncconfig.listenMode && ncconfig.localbind != "") || //监听模式，但使用了-local而不是使用多余参数作为监听地址
-				(!ncconfig.listenMode && ncconfig.remoteAddr != "") { //dial模式，但使用了-remote而不是使用多余参数作为dial目的地址
+				(ncconfig.listenMode && ncconfig.localbind != "") { //监听模式，但使用了-local而不是使用多余参数作为监听地址
 				rootPaths = append(rootPaths, ncconfig.Args...)
 				ncconfig.Args = nil
 			}
@@ -786,19 +693,7 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 		return fmt.Errorf("app modes (-httpserver, -linkagent, etc.) cannot be used with -e")
 	}
 
-	if ncconfig.portRotate {
-		if strings.HasPrefix(ncconfig.runCmd, ":mux ") {
-			ncconfig.remoteCall = ":pr"
-			if ncconfig.app_pr_args == "-" {
-				ncconfig.app_pr_args = ""
-			}
-			ncconfig.app_mux_args = strings.TrimPrefix(ncconfig.runCmd, ":mux ")
-			ncconfig.runCmd = ":service"
-		} else {
-			ncconfig.Logger.Printf("-portrate and -e \":mux ...\"(socks5server/httpserver/linkagent) must be used together\n")
-			return fmt.Errorf("-portrate and -e \":mux ...\"(socks5server/httpserver/linkagent) must be used together")
-		}
-	} else if ncconfig.kcpBridgeMode {
+	if ncconfig.kcpBridgeMode {
 		if !strings.HasPrefix(ncconfig.runCmd, ":mux ") {
 			ncconfig.Logger.Printf("-kcpbr and -e \":mux ...\"(socks5server/httpserver/linkagent) must be used together\n")
 			return fmt.Errorf("-kcpbr and -e \":mux ...\"(socks5server/httpserver/linkagent) must be used together")
@@ -806,7 +701,7 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 	}
 
 	var err error
-	if ncconfig.runCmd != "" && ncconfig.runCmd != ":service" {
+	if ncconfig.runCmd != "" {
 		err = preinitBuiltinAppConfig(ncconfig, ncconfig.runCmd)
 	} else {
 		if ncconfig.app_mux_args != "-" {
@@ -817,9 +712,6 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 		}
 		if err == nil && ncconfig.app_sh_args != "-" {
 			err = preinitBuiltinAppConfig(ncconfig, ":sh "+ncconfig.app_sh_args)
-		}
-		if err == nil && ncconfig.app_nc_args != "-" {
-			err = preinitBuiltinAppConfig(ncconfig, ":nc "+ncconfig.app_nc_args)
 		}
 		if err == nil && ncconfig.app_pr_args != "-" {
 			err = preinitBuiltinAppConfig(ncconfig, ":pr "+ncconfig.app_pr_args)
@@ -986,11 +878,6 @@ func determineNetworkAndAddress(ncconfig *AppNetcatConfig) (network, host, port,
 			host, port, err = net.SplitHostPort(ncconfig.localbind)
 			if err != nil {
 				return network, "", "", "", fmt.Errorf("invalid local address %q: %v", ncconfig.localbind, err)
-			}
-		} else if !ncconfig.listenMode && ncconfig.remoteAddr != "" {
-			host, port, err = net.SplitHostPort(ncconfig.remoteAddr)
-			if err != nil {
-				return network, "", "", "", fmt.Errorf("invalid remote address %q: %v", ncconfig.remoteAddr, err)
 			}
 		} else if ncconfig.autoP2P != "" {
 			ncconfig.listenMode = false
@@ -1826,54 +1713,6 @@ func startTCPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	}
 }
 
-// parsePortRange 解析端口字符串。
-// 返回值: (起始端口, 结束端口, 是否是范围格式)
-func parsePortRange(portStr string) (int, int, bool) {
-	if !strings.Contains(portStr, "-") {
-		return 0, 0, false
-	}
-
-	parts := strings.Split(portStr, "-")
-	if len(parts) != 2 {
-		return 0, 0, false
-	}
-
-	start, err1 := strconv.Atoi(parts[0])
-	end, err2 := strconv.Atoi(parts[1])
-
-	// 简单的校验：必须是数字，且 start <= end
-	if err1 != nil || err2 != nil || start > end {
-		return 0, 0, false
-	}
-
-	return start, end, true
-}
-
-func runScanMode(console net.Conn, ncconfig *AppNetcatConfig, start, end, limit int) int {
-	var wg sync.WaitGroup
-	// 使用带缓冲的 channel 作为信号量，控制最大并发数
-	sem := make(chan struct{}, limit)
-
-	for port := start; port <= end; port++ {
-		// 1. 获取令牌：如果信道满了，这里会阻塞，直到有协程释放
-		sem <- struct{}{}
-		wg.Add(1)
-
-		go func(p int) {
-			defer wg.Done()
-			defer func() { <-sem }() // 3. 释放令牌
-
-			// 将 int 转为 string
-			portStr := strconv.Itoa(p)
-
-			runDialMode(console, ncconfig, ncconfig.network, ncconfig.host, portStr)
-		}(port)
-	}
-
-	wg.Wait()
-	return 0
-}
-
 // runDialMode 在主动连接模式下启动客户端
 func runDialMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, port string) int {
 	var conn net.Conn
@@ -2493,32 +2332,26 @@ func usage_full(argv0 string, fs *flag.FlagSet) {
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":mux", "Stream-multiplexing proxy")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5s", "SOCKS5 server")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5c", "SOCKS5 client")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":nc", "netcat")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":sh", "pseudo-terminal shell")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":tp", "transparent proxy")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":httpserver", "HTTP file server")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":service", "dynamic service mode, clients can use -call to invoke the above configured and enabled services.")
 	fmt.Fprintln(fs.Output(), "")
 	fmt.Fprintln(fs.Output(), "To get help for a built-in command, run:")
-	fmt.Fprintf(fs.Output(), "  %s -e \":sh -h\"\n", argv0)
+	fmt.Fprintf(fs.Output(), "  %s -e \":s5s -h\" -l 1080\n", argv0)
 }
 
 func usage_less(logWriter io.Writer, argv0 string) {
 	fmt.Fprintln(logWriter, "go-netcat "+VERSION)
 	fmt.Fprintln(logWriter, "Usage:")
-	fmt.Fprintln(logWriter, "   ", argv0, "[-x socks5_ip:port] [-auth user:pass] [-send path] [-tls] [-l] [-u] target_host target_port")
+	fmt.Fprintln(logWriter, "   ", argv0, "[-x socks5_ip:port] [-auth user:pass] [-tls] [-e \":app\" -l | -mux -l] [-u] target_host target_port")
 	fmt.Fprintln(logWriter, "         [-p2p sessionKey]")
-	fmt.Fprintln(logWriter, "         [-e \":builtin-command [args]\" or \"external-command [args]\"]")
+	fmt.Fprintln(logWriter, "         [-e \":builtin-command [args]\"]")
 	fmt.Fprintln(logWriter, "         [-h] for full help")
 }
 
 func conflictCheck(ncconfig *AppNetcatConfig) int {
 	if ncconfig.useMQTTWait && ncconfig.useMQTTHello {
 		ncconfig.Logger.Printf("-mqtt-wait and -mqtt-hello cannot be used together\n")
-		return 1
-	}
-	if ncconfig.sendfile != "" && ncconfig.runCmd != "" {
-		ncconfig.Logger.Printf("-send and -exec cannot be used together\n")
 		return 1
 	}
 	if ncconfig.enablePty && ncconfig.enableCRLF {
@@ -2533,8 +2366,8 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 		ncconfig.Logger.Printf("http proxy and udp cannot be used together\n")
 		return 1
 	}
-	if ncconfig.listenMode && (ncconfig.remoteAddr != "" || ncconfig.autoP2P != "") {
-		ncconfig.Logger.Printf("-l and (-remote -p2p) cannot be used together\n")
+	if ncconfig.listenMode && ncconfig.autoP2P != "" {
+		ncconfig.Logger.Printf("-l and -p2p cannot be used together\n")
 		return 1
 	}
 	if ncconfig.presharedKey != "" && (ncconfig.tlsRSACertEnabled || (ncconfig.sslCertFile != "" && ncconfig.sslKeyFile != "") || ncconfig.autoPSK) {
@@ -2577,8 +2410,8 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 		ncconfig.Logger.Printf("(-ssl-cert -ssl-key) and (-p2p -p2p-tcp) cannot be used together\n")
 		return 1
 	}
-	if ncconfig.kcpBridgeMode && ncconfig.portRotate {
-		ncconfig.Logger.Printf("-kcpbr and -port-rotate cannot be used together\n")
+	if ncconfig.portRotate {
+		ncconfig.Logger.Printf("-port-rotate is removed and no longer has any effect\n")
 		return 1
 	}
 	if ncconfig.kcpBridgeMode && ncconfig.autoP2P == "" {
@@ -2637,8 +2470,6 @@ func preinitBuiltinAppConfig(ncconfig *AppNetcatConfig, commandline string) erro
 		}
 	case ":s5c":
 		ncconfig.app_s5c_Config, err = AppS5CConfigByArgs(ncconfig.LogWriter, args[1:])
-	case ":nc":
-		ncconfig.app_nc_Config, err = AppNetcatConfigByArgs(ncconfig.LogWriter, ":nc", args[1:])
 	case ":sh":
 		ncconfig.app_sh_Config, err = PtyShellConfigByArgs(ncconfig.LogWriter, args[1:])
 	case ":tp":
@@ -2649,12 +2480,11 @@ func preinitBuiltinAppConfig(ncconfig *AppNetcatConfig, commandline string) erro
 		ncconfig.app_br_Config, err = AppBridgeConfigByArgs(ncconfig.LogWriter, args[1:])
 	case ":httpserver":
 		ncconfig.app_httpserver_Config, err = AppHttpServerConfigByArgs(ncconfig.LogWriter, args[1:])
-	case ":service":
 	default:
 		if strings.HasPrefix(builtinApp, ":") {
 			return fmt.Errorf("unknown built-in command: %s", builtinApp)
 		}
-		return nil // not a built-in app, let caller handle it
+		return fmt.Errorf("external command execution (-e %q) is removed; only built-in \":app\" commands are supported", builtinApp)
 	}
 
 	if err != nil {
@@ -2671,7 +2501,7 @@ func preinitBuiltinAppConfig(ncconfig *AppNetcatConfig, commandline string) erro
 }
 
 // 用于在数据传输时显示进度
-func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, blocksize int, bufferedReader bool, stats *misc.ProgressStats, maxBytes int64, readIdleTimeout int) error {
+func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, blocksize int, bufferedReader bool, stats *misc.ProgressStats, readIdleTimeout int) error {
 	bufsize := blocksize
 	if bufsize < 32*1024 {
 		bufsize = 32 * 1024 // reader 缓冲区更大，提高吞吐
@@ -2685,7 +2515,6 @@ func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, b
 	buf := make([]byte, blocksize)
 	var n int
 	var err, err1 error
-	var totalWritten int64
 
 	for {
 		if ncconfig.ctx != nil {
@@ -2718,17 +2547,6 @@ func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, b
 			break
 		}
 
-		// 判断是否超过最大传输限制
-		if maxBytes > 0 {
-			remaining := maxBytes - totalWritten
-			if remaining <= 0 {
-				break // 达到限制
-			}
-			if int64(n) > remaining {
-				n = int(remaining)
-			}
-		}
-
 		_, err = dst.Write(buf[:n])
 		if err != nil {
 			//ncconfig.Logger.Printf("Write error: %v\n", err)
@@ -2739,7 +2557,6 @@ func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, b
 		if stats != nil {
 			stats.Update(int64(n))
 		}
-		totalWritten += int64(n)
 
 		if err1 == io.EOF {
 			break
@@ -2791,7 +2608,6 @@ func copyCharDeviceWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io
 
 func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationConfig, error) {
 	config := secure.NewNegotiationConfig()
-	config.DisableGracefulClose = ncconfig.speedTestDuration > 0
 
 	config.InsecureSkipVerify = !ncconfig.tlsVerifyCert
 	config.KeepAlive = ncconfig.keepAlive
@@ -2901,11 +2717,7 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	// 默认使用标准输入输出
 	var input io.ReadCloser = console
 	var output io.WriteCloser = console
-	var cmdErrorPipe io.ReadCloser
 	var binaryInputMode = false
-	var cmd *exec.Cmd
-	var err error
-	var maxSendBytes int64
 	var bufsize int = 32 * 1024
 	var blocksize int = bufsize
 
@@ -2913,75 +2725,13 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		binaryInputMode = true
 	}
 	if nconn.IsUDP && !nconn.WithKCP { // KCP内部已经做了分片处理
-		//源如果是stdio或文件流，应该限制每次拷贝形成的udp包的大小
-		if ncconfig.ConsoleMode || ncconfig.sendfile != "" {
+		//源如果是stdio，应该限制每次拷贝形成的udp包的大小
+		if ncconfig.ConsoleMode {
 			blocksize = nconn.Config.UdpOutputBlockSize
-		}
-	}
-	if ncconfig.sendfile != "" {
-		var file io.ReadCloser
-		if ncconfig.sendfile == "/dev/zero" || ncconfig.sendfile == "/dev/urandom" {
-			file, err = misc.NewPseudoDevice(ncconfig.sendfile)
-		} else {
-			file, err = os.Open(ncconfig.sendfile)
-		}
-		if err != nil {
-			ncconfig.Logger.Printf("Error opening file: %v\n", err)
-			return 1
-		}
-		defer file.Close()
-		input = file
-		binaryInputMode = true
-		maxSendBytes = ncconfig.sendsize
-	}
-
-	if ncconfig.writefile != "" {
-		var file *os.File
-		var writePath string
-		if ncconfig.writefile == "/dev/null" {
-			// 判断操作系统
-			if runtime.GOOS == "windows" {
-				writePath = "NUL"
-			} else {
-				writePath = "/dev/null"
-			}
-		} else {
-			writePath = ncconfig.writefile
-		}
-		file, err = os.Create(writePath)
-		if err != nil {
-			ncconfig.Logger.Printf("Error opening file for writing: %v\n", err)
-			return 1
-		}
-		defer file.Close()
-		output = file
-	}
-
-	if ncconfig.remoteCall != "" {
-		_, err = nconn.Write([]byte(ncconfig.remoteCall + "\n"))
-		if err != nil {
-			ncconfig.Logger.Printf("Error Sending: %v\n", err)
-			return 1
 		}
 	}
 
 	serviceCommand := strings.TrimSpace(ncconfig.runCmd)
-	if serviceCommand == ":service" {
-		nconn.SetDeadline(time.Now().Add(15 * time.Second))
-		line, err := netx.ReadString(nconn, '\n', 1024)
-		if err != nil {
-			ncconfig.Logger.Printf("Error ReadString: %v\n", err)
-			return 1
-		}
-		nconn.SetDeadline(time.Time{})
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, ":") {
-			ncconfig.Logger.Printf("Invalid service command: %s\n", line)
-			return 1
-		}
-		serviceCommand = line
-	}
-
 	if serviceCommand != "" {
 		binaryInputMode = true
 		// 分割命令和参数（支持带空格的参数）
@@ -3027,20 +2777,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 			output = pipeConn.Out
 			defer pipeConn.Close()
 			go App_s5c_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.app_s5c_Config, stats_in, stats_out)
-		} else if builtinApp == ":nc" {
-			if ncconfig.app_nc_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			if strings.Contains(ncconfig.app_nc_Config.network, "udp") {
-				//udp的端口转发，避免截断数据包，也不应该会粘包（pipeConn内部是net.Pipe()，它无内置缓冲区）
-				blocksize = bufsize
-			}
-			go App_Netcat_main_withconfig(pipeConn, ncconfig.app_nc_Config)
 		} else if builtinApp == ":sh" {
 			if ncconfig.app_sh_Config == nil {
 				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
@@ -3094,38 +2830,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		} else if strings.HasPrefix(builtinApp, ":") {
 			ncconfig.Logger.Printf("Invalid service command: %s\n", builtinApp)
 			return 1
-		} else {
-			// 创建命令
-			cmd = exec.Command(args[0], args[1:]...)
-
-			// 创建管道
-			stdinPipe, err := cmd.StdinPipe()
-			if err != nil {
-				ncconfig.Logger.Printf("Error creating stdin pipe: %v\n", err)
-				return 1
-			}
-
-			stdoutPipe, err := cmd.StdoutPipe()
-			if err != nil {
-				ncconfig.Logger.Printf("Error creating stdout pipe: %v\n", err)
-				return 1
-			}
-
-			cmdErrorPipe, err = cmd.StderrPipe()
-			if err != nil {
-				ncconfig.Logger.Printf("Error creating stderr pipe: %v\n", err)
-				return 1
-			}
-
-			input = stdoutPipe
-			output = stdinPipe
-
-			// 启动命令
-			if err := cmd.Start(); err != nil {
-				ncconfig.Logger.Printf("Command start error: %v\n", err)
-				return 1
-			}
-			//ncconfig.Logger.Printf("PID:%d child created.\n", cmd.Process.Pid)
 		}
 	}
 
@@ -3157,12 +2861,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	inExited := make(chan struct{})  //
 	outExited := make(chan struct{}) //
 	wg.Add(2)
-	var speedTestTimer *time.Timer
-	var speedTestTimeout <-chan time.Time
-	if ncconfig.speedTestDuration > 0 {
-		speedTestTimer = time.NewTimer(ncconfig.speedTestDuration)
-		speedTestTimeout = speedTestTimer.C
-	}
 
 	go func() {
 		defer wg.Done()
@@ -3177,12 +2875,12 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 					return
 				}
 				defer term.Restore(int(os.Stdin.Fd()), ncconfig.term_oldstat)
-				copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0, 0)
+				copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0)
 			} else {
 				copyCharDeviceWithProgress(ncconfig, nconn, input, stats_out)
 			}
 		} else {
-			copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, maxSendBytes, 0)
+			copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0)
 		}
 
 		time.Sleep(1 * time.Second)
@@ -3195,36 +2893,22 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		defer wg.Done()
 		defer close(inExited)
 
-		copyWithProgress(ncconfig, outputWriter, nconn, bufsize, !nconn.IsUDP, stats_in, 0, ncconfig.dialreadTimeout)
+		copyWithProgress(ncconfig, outputWriter, nconn, bufsize, !nconn.IsUDP, stats_in, ncconfig.dialreadTimeout)
 		time.Sleep(1 * time.Second)
 		//ncconfig.Logger.Printf("PID:%d (%s) conn-read routine completed.\n", os.Getpid(), nconn.RemoteAddr().String())
 	}()
-
-	if cmdErrorPipe != nil {
-		go func() {
-			io.Copy(ncconfig.LogWriter, cmdErrorPipe)
-			//ncconfig.Logger.Printf("PID:%d (%s) ErrorPipe routine completed.\n", os.Getpid(), nconn.RemoteAddr().String())
-		}()
-	}
 
 	go func() {
 		wg.Wait()
 		close(done)
 	}()
 
-	speedTestExpired := false
-	// 等第一个 goroutine 退出，或等待测速时间到达。
+	// 等第一个 goroutine 退出。
 	select {
 	case <-inExited:
 		close(abort)
 	case <-outExited:
 		//
-	case <-speedTestTimeout:
-		speedTestExpired = true
-		nconn.Close()
-	}
-	if speedTestTimer != nil {
-		speedTestTimer.Stop()
 	}
 	select {
 	case <-abort:
@@ -3240,15 +2924,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	nconn.Close()
 	if ncconfig.term_oldstat != nil {
 		term.Restore(int(os.Stdin.Fd()), ncconfig.term_oldstat)
-	}
-	// 如果使用了命令，等待命令结束
-	if cmd != nil {
-		//ncconfig.Logger.Printf("PID:%d killing cmd process...\n", os.Getpid())
-		cmd.Process.Kill()
-		cmd.Wait()
-	}
-	if speedTestExpired {
-		ncconfig.Logger.Printf("Speed test completed after %s\n", ncconfig.speedTestDuration)
 	}
 	//ncconfig.Logger.Printf("PID:%d (%s) connection done.\n", os.Getpid(), nconn.RemoteAddr().String())
 	return 0
@@ -3279,11 +2954,6 @@ func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.N
 		return 1
 	}
 
-	if ncconfig.scanOnly {
-		nconn.Close()
-		return 0
-	}
-
 	if isEnabledMuxMode(ncconfig) {
 		return handleMuxConnection(console, ncconfig, nconn, stats_in, stats_out)
 	}
@@ -3292,11 +2962,6 @@ func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.N
 }
 
 func handleP2PConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in *misc.ProgressStats, stats_out *misc.ProgressStats) int {
-	if ncconfig.scanOnly {
-		nconn.Close()
-		return 0
-	}
-
 	ctrlPayload := easyp2p.HelloPayloadFromString(nconn.MQTTHelloCtrlPayload)
 
 	muxVal, _ := ctrlPayload.GetControlValue("mux")

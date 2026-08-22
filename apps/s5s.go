@@ -265,14 +265,6 @@ func App_s5c_main_withconfig(connL net.Conn, keyingMaterial [32]byte, ncconfig *
 	}
 	defer nconnR.Close()
 
-	if ncconfig.remoteCall != "" {
-		_, err = nconnR.Write([]byte(ncconfig.remoteCall + "\n"))
-		if err != nil {
-			ncconfig.Logger.Printf("Error Sending: %v\n", err)
-			return 1
-		}
-	}
-
 	if ncconfig.framedStdio {
 		connL = netx.NewFramedConn(connL, connL)
 		defer connL.Close()

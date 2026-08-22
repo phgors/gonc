@@ -32,7 +32,7 @@ func TestAppNetcatConfigByArgsReturnsErrorsInsteadOfExiting(t *testing.T) {
 		},
 		{
 			name:    "TLS cert file",
-			args:    []string{"-tls", "-ssl-cert", missing, "-ssl-key", missing, "-l", "127.0.0.1", "0"},
+			args:    []string{"-tls", "-ssl-cert", missing, "-ssl-key", missing, "-e", ":s5s", "-l", "127.0.0.1", "0"},
 			wantErr: "certificate",
 		},
 	}
