@@ -24,11 +24,11 @@ func TestSocks5ServerLegacyArgs(t *testing.T) {
 		{"server ip", []string{"1080", "--server-ip", "1.2.3.4"},
 			[]string{"-e", ":s5s -server-ip 1.2.3.4", "-k", "-l", "1080"}},
 		{"tls psk", []string{"1080", "--tls", "--psk", "Str0ngK3yA"},
-			[]string{"-e", ":s5s", "-k", "-l", "1080", "-tls", "-psk", "Str0ngK3yA"}},
-		{"kcp", []string{"1080", "--kcp"}, []string{"-e", ":s5s", "-k", "-l", "1080", "-kcp"}},
-		{"acl", []string{"1080", "--acl", "acl.txt"}, []string{"-e", ":s5s", "-k", "-l", "1080", "-acl", "acl.txt"}},
+			[]string{"-e", ":s5s", "-k", "-l", "-tls", "-psk", "Str0ngK3yA", "1080"}},
+		{"kcp", []string{"1080", "--kcp"}, []string{"-e", ":s5s", "-k", "-l", "-kcp", "1080"}},
+		{"acl", []string{"1080", "--acl", "acl.txt"}, []string{"-e", ":s5s", "-k", "-l", "-acl", "acl.txt", "1080"}},
 		{"combo", []string{"1080", "--auth", "u:p123456", "--udp", "--tls", "--psk", "Str0ngK3yA"},
-			[]string{"-e", ":s5s -auth u:p123456 -u", "-k", "-l", "1080", "-tls", "-psk", "Str0ngK3yA"}},
+			[]string{"-e", ":s5s -auth u:p123456 -u", "-k", "-l", "-tls", "-psk", "Str0ngK3yA", "1080"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestP2PLegacyArgsCore 验证 p2p 子命令参数到旧 flag 入口的翻译。
+// TestP2PLegacyArgsCore 验证 p2p 子命令参数到配置管线参数的翻译。
 func TestP2PLegacyArgsCore(t *testing.T) {
 	tests := []struct {
 		name string

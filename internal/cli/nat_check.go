@@ -35,7 +35,7 @@ func newNatCheckFlagSet(o *natCheckOptions) *pflag.FlagSet {
 	return fs
 }
 
-// legacyArgs 从已绑定的旗标选项构造旧 flag 入口的等价参数。
+// legacyArgs 从已绑定的旗标选项构造配置管线的等价参数。
 func (o *natCheckOptions) legacyArgs(fs *pflag.FlagSet) []string {
 	out := []string{"-nat-checker"}
 	if fs.Changed("stun") {
@@ -56,7 +56,7 @@ func (o *natCheckOptions) legacyArgs(fs *pflag.FlagSet) []string {
 	return out
 }
 
-// NatCheckLegacyArgs 把 nat-check 子命令参数翻译为旧 flag 入口的等价参数。
+// NatCheckLegacyArgs 把 nat-check 子命令参数翻译为配置管线的等价参数。
 func NatCheckLegacyArgs(args []string) ([]string, error) {
 	var o natCheckOptions
 	fs := newNatCheckFlagSet(&o)

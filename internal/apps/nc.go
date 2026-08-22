@@ -32,10 +32,6 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/secure"
 )
 
-var (
-	VERSION = "v2.6.9"
-)
-
 type AppNetcatConfig struct {
 	ConsoleMode                bool
 	Logger                     *log.Logger
@@ -265,12 +261,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.IntVar(&VarMuxKeepAliveTimeout, "mux-timeout", VarMuxKeepAliveTimeout, "mux keepalive timeout seconds (0 means no timeout)")
 	//----->
 
-	fs.Usage = func() {
-		usage_full(argv0, fs)
-	}
-
-	args = reorderNetcatArgs(args)
-
 	// 解析传入的 args 切片
 	// 注意：我们假设 args 已经不包含程序名 (os.Args[0])，所以直接传入
 	err := fs.Parse(args)
@@ -316,11 +306,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 		return nil, fmt.Errorf("conflicting options")
 	}
 
-	if fs.NFlag() == 0 && fs.NArg() == 0 {
-		usage_less(logWriter, argv0)
-		return nil, &AppExitError{Code: 1}
-	}
-
 	// 4. 从参数和标志确定网络类型、地址和P2P会话密钥
 	network, host, port, P2PSessionKey, err := determineNetworkAndAddress(config)
 	if err != nil && len(config.featureModulesRun) == 0 {
@@ -361,91 +346,7 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	return config, nil
 }
 
-// reorderNetcatArgs 对参数列表进行“清洗”和重排
-// 目的：让标准库 flag 能解析所有的 -flag，将非 flag 参数（IP, Port, -l 的值）统一赶到最后
-func reorderNetcatArgs(args []string) []string {
-	var keepArgs []string // 放在前面，供 flag.Parse 解析
-	var tailArgs []string // 挪到最后，作为剩余参数
-
-	// 标记是否已经遇到过第一个 flag
-	// 用途：用于判断出现在开头的参数是否需要移动
-	firstFlagFound := false
-
-	i := 0
-	for i < len(args) {
-		arg := args[i]
-		isFlag := strings.HasPrefix(arg, "-")
-
-		// ------------------------------------------------------
-		// 逻辑 1: 处理开头的非 Flag 参数 (如: gonc 127.0.0.1 -e cmd)
-		// ------------------------------------------------------
-		// 如果还没遇到过 flag，且当前参数不是 flag，说明这是开头的 args，先存入 tail
-		if !firstFlagFound && !isFlag {
-			tailArgs = append(tailArgs, arg)
-			i++
-			continue
-		}
-
-		// 一旦遇到了 flag (以 - 开头)，改变状态
-		if isFlag {
-			firstFlagFound = true
-		}
-
-		// ------------------------------------------------------
-		// 逻辑 2: 处理 -l 或 --l 及其参数
-		// ------------------------------------------------------
-		if arg == "-l" || arg == "--l" {
-			// 向后看一位 (Lookahead)
-			// 如果后面还有参数，且该参数 **不是** 以 "-" 开头
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				// 判定为：-l 携带了参数 (如 -l 2222)
-				// 将 -l 和它的参数都挪到 tailArgs
-				tailArgs = append(tailArgs, arg)
-				i++
-
-				// 贪婪匹配：继续吃掉后续的非 flag 参数 (IP, Port)
-				for i < len(args) {
-					nextArg := args[i]
-					if strings.HasPrefix(nextArg, "-") {
-						break // 遇到下一个 flag，停止移动
-					}
-					tailArgs = append(tailArgs, nextArg)
-					i++
-				}
-				continue // 完成本次处理，进入下一轮
-			}
-		}
-
-		// ------------------------------------------------------
-		// 逻辑 3: 普通参数 (正常的 flag 或 flag 的值)
-		// ------------------------------------------------------
-		// 直接保留在原位
-		keepArgs = append(keepArgs, arg)
-		i++
-	}
-
-	// 将被移动的参数拼接到最后
-	return append(keepArgs, tailArgs...)
-}
-
-func App_Netcat_main(console *misc.ConsoleIO, args []string) int {
-	misc.EnableVirtualTerminal()
-	config, err := AppNetcatConfigByArgs(os.Stderr, "gonc", args)
-	if err != nil {
-		if code, ok := AppExitCode(err); ok {
-			return code
-		}
-		if errors.Is(err, flag.ErrHelp) {
-			return 1
-		}
-		fmt.Fprintf(os.Stderr, "Error parsing gonc args: %v\n", err)
-		return 1
-	}
-	return RunParsed(console, config)
-}
-
-// RunParsed 以预解析的配置运行主执行管线，供 cobra 子命令等新入口复用：
-// 与 App_Netcat_main 共享同一执行路径，保证新旧入口行为一致。
+// RunParsed 以解析好的配置运行主执行管线，是 cobra 子命令的执行路径。
 func RunParsed(console *misc.ConsoleIO, config *AppNetcatConfig) int {
 	config.ConsoleMode = true
 	ensureSignalHandler()
@@ -1919,27 +1820,6 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 			}
 		}
 	}()
-}
-
-func usage_full(argv0 string, fs *flag.FlagSet) {
-	usage_less(fs.Output(), argv0)
-	fs.PrintDefaults()
-	fmt.Fprintln(fs.Output(), "Built-in commands for -e option:")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":mux", "Stream-multiplexing proxy")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5s", "SOCKS5 server")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5c", "SOCKS5 client")
-	fmt.Fprintln(fs.Output(), "")
-	fmt.Fprintln(fs.Output(), "To get help for a built-in command, run:")
-	fmt.Fprintf(fs.Output(), "  %s -e \":s5s -h\" -l 1080\n", argv0)
-}
-
-func usage_less(logWriter io.Writer, argv0 string) {
-	fmt.Fprintln(logWriter, "go-netcat "+VERSION)
-	fmt.Fprintln(logWriter, "Usage:")
-	fmt.Fprintln(logWriter, "   ", argv0, "[-x socks5_ip:port] [-auth user:pass] [-tls] [-e \":app\" -l | -mux -l] [-u] target_host target_port")
-	fmt.Fprintln(logWriter, "         [-p2p sessionKey]")
-	fmt.Fprintln(logWriter, "         [-e \":builtin-command [args]\"]")
-	fmt.Fprintln(logWriter, "         [-h] for full help")
 }
 
 func conflictCheck(ncconfig *AppNetcatConfig) int {

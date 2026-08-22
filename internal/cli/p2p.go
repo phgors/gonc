@@ -95,8 +95,8 @@ func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	return fs
 }
 
-// P2PLegacyArgs 把 p2p 子命令参数（不含子命令名）翻译为旧 flag 入口的等价参数。
-// 扩张阶段的等价性契约：同一路径（apps.AppNetcatConfigByArgs）保证行为一致。
+// P2PLegacyArgs 把 p2p 子命令参数（不含子命令名）翻译为配置构造管线
+// （apps.AppNetcatConfigByArgs）的参数。
 func P2PLegacyArgs(args []string) ([]string, error) {
 	var o p2pOptions
 	fs := newP2PFlagSet(&o)
@@ -124,7 +124,7 @@ func (o *p2pOptions) legacyArgs(fs *pflag.FlagSet, sessionKey string) []string {
 		}
 	}
 	// 带非空默认值的列表旗标：只在用户显式设置时传递（含显式置空），
-	// 与旧入口"未给即用默认列表"的语义一致。
+	// 与"未给即用默认列表"的语义一致。
 	addChanged := func(name, flag string) {
 		if fs.Changed(name) {
 			out = append(out, flag, fs.Lookup(name).Value.String())

@@ -18,6 +18,12 @@ func newSocks5Command() *cobra.Command {
 server 在本地监听并对外提供 SOCKS5/HTTP 代理服务；
 client 经指定的 SOCKS5 代理出网连接目标。
 隧道内 SOCKS5（链路隧道）请用 gonc p2p --link。`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
+			}
+			return cmd.Help()
+		},
 	}
 	cmd.AddCommand(newSocks5ServerCommand())
 	cmd.AddCommand(newSocks5ClientCommand())
@@ -72,7 +78,7 @@ func newSocks5ServerFlagSet(o *socks5ServerOptions) *pflag.FlagSet {
 	return fs
 }
 
-// quoteLegacyValue 按旧入口的命令行切分语法（misc.ParseCommandLine：
+// quoteLegacyValue 按配置管线的命令行切分语法（misc.ParseCommandLine：
 // 空白分隔、双引号包裹、反斜杠转义）引用值，使含空格/引号的值完整穿过。
 func quoteLegacyValue(v string) string {
 	if !strings.ContainsAny(v, " 	\"\\") {
@@ -117,14 +123,14 @@ func (o *socks5ServerOptions) s5sArgs() string {
 	return strings.Join(parts, " ")
 }
 
-// legacyArgs 从已绑定的旗标选项构造旧 flag 入口的等价参数：
+// legacyArgs 从已绑定的旗标选项构造配置管线的等价参数：
 // `-e ":s5s …" -k -l <port>` 监听宿主旗标加传输层旗标。
 func (o *socks5ServerOptions) legacyArgs(port string) []string {
 	runApp := ":s5s"
 	if s := o.s5sArgs(); s != "" {
 		runApp = ":s5s " + s
 	}
-	out := []string{"-e", runApp, "-k", "-l", port}
+	out := []string{"-e", runApp, "-k", "-l"}
 	if o.tls {
 		out = append(out, "-tls")
 	}
@@ -137,10 +143,11 @@ func (o *socks5ServerOptions) legacyArgs(port string) []string {
 	if o.acl != "" {
 		out = append(out, "-acl", o.acl)
 	}
-	return out
+	// -l 是布尔旗标，端口作为末位位置参数（determineNetworkAndAddress 归位为监听端口）。
+	return append(out, port)
 }
 
-// Socks5ServerLegacyArgs 把 server 子命令参数（含旗标）翻译为旧 flag 入口的等价参数。
+// Socks5ServerLegacyArgs 把 server 子命令参数（含旗标）翻译为配置管线的等价参数。
 func Socks5ServerLegacyArgs(args []string) ([]string, error) {
 	var o socks5ServerOptions
 	fs := newSocks5ServerFlagSet(&o)
@@ -204,7 +211,7 @@ func newSocks5ClientFlagSet(o *socks5ClientOptions) *pflag.FlagSet {
 	return fs
 }
 
-// legacyArgs 从已绑定的旗标选项构造旧 flag 入口的等价参数：
+// legacyArgs 从已绑定的旗标选项构造配置管线的等价参数：
 // `-x <proxy> [传输层旗标] <target-host> <target-port>`。
 func (o *socks5ClientOptions) legacyArgs(host, port string) []string {
 	out := []string{"-x", o.proxy}
@@ -220,7 +227,7 @@ func (o *socks5ClientOptions) legacyArgs(host, port string) []string {
 	return append(out, host, port)
 }
 
-// Socks5ClientLegacyArgs 把 client 子命令参数（含旗标）翻译为旧 flag 入口的等价参数。
+// Socks5ClientLegacyArgs 把 client 子命令参数（含旗标）翻译为配置管线的等价参数。
 func Socks5ClientLegacyArgs(args []string) ([]string, error) {
 	var o socks5ClientOptions
 	fs := newSocks5ClientFlagSet(&o)

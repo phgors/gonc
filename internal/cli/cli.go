@@ -1,8 +1,8 @@
 // Package cli 承载 gonc 的 cobra 子命令树。
 //
-// 扩张阶段（07-08 号票）：旧 flag 入口与子命令并存——
-// 首个参数是已知子命令时走 cobra，否则原样交给旧入口；
-// 收缩阶段（09 号票）删除旧入口后，本分派退化为纯 cobra。
+// 收缩阶段（09 号票）后：旧 flag 入口与 netcat 参数重排层已退役，
+// cobra 子命令树（p2p / socks5 server|client / nat-check）是唯一 CLI 面；
+// 子命令旗标翻译为内部配置构造管线（apps.AppNetcatConfigByArgs）的参数。
 package cli
 
 import (
@@ -16,28 +16,23 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/misc"
 )
 
-// Execute 是 gonc 的总入口：子命令走 cobra 命令树，其余参数走旧 flag 入口。
+// Execute 是 gonc 的总入口：全部参数交给 cobra 命令树。
 func Execute(args []string) int {
 	misc.EnableVirtualTerminal()
 
-	if len(args) > 0 && isSubcommand(args[0]) {
-		root := NewRootCommand()
-		root.SetArgs(args)
-		// 错误信息与用法由本函数统一呈现，避免 cobra 重复输出。
-		root.SilenceUsage = true
-		root.SilenceErrors = true
-		if err := root.Execute(); err != nil {
-			if code, ok := apps.AppExitCode(err); ok {
-				return code
-			}
-			fmt.Fprintf(root.ErrOrStderr(), "Error: %v\n", err)
-			return 1
+	root := NewRootCommand()
+	root.SetArgs(args)
+	// 错误信息与用法由本函数统一呈现，避免 cobra 重复输出。
+	root.SilenceUsage = true
+	root.SilenceErrors = true
+	if err := root.Execute(); err != nil {
+		if code, ok := apps.AppExitCode(err); ok {
+			return code
 		}
-		return 0
+		fmt.Fprintf(root.ErrOrStderr(), "Error: %v\n", err)
+		return 1
 	}
-
-	// 扩张阶段：旧 flag 入口不受影响（09 号票退役）。
-	return apps.App_Netcat_main(&misc.ConsoleIO{}, args)
+	return 0
 }
 
 // runViaLegacyArgs 是子命令共用的执行路径：翻译为旧旗标后经同一解析与执行管线。
@@ -50,16 +45,8 @@ func runViaLegacyArgs(cmd *cobra.Command, legacy []string) error {
 	return &apps.AppExitError{Code: apps.RunParsed(console, config)}
 }
 
-func isSubcommand(first string) bool {
-	switch first {
-	case "p2p", "socks5", "nat-check":
-		return true
-	}
-	return false
-}
-
 // NewRootCommand 构造 gonc 根命令。根命令本身不定义旗标；
-// 无子命令参数时打印帮助并提示旧入口仍可用（扩张阶段）。
+// 无子命令参数时打印帮助。
 func NewRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "gonc",
@@ -71,10 +58,8 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newP2PCommand())
 	root.AddCommand(newSocks5Command())
 	root.AddCommand(newNatCheckCommand())
+	// 根命令不接受位置参数（cobra 的 legacyArgs 已先行拒绝），仅打印帮助。
 	root.RunE = func(cmd *cobra.Command, args []string) error {
-		if len(args) > 0 {
-			return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
-		}
 		return cmd.Help()
 	}
 	return root

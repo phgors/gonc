@@ -131,14 +131,14 @@ func assertConfigsEquivalent(t *testing.T, newC, oldC *apps.AppNetcatConfig) {
 	assertDerivedBehavior(t, newC, oldC)
 }
 
-// TestP2PSubcommandEquivalentToLegacy 双跑验证扩张阶段承诺：
+// TestP2PSubcommandEquivalentToLegacy 双跑验证等价性：
 // `gonc p2p` 新入口翻译后经同一解析管线产出的配置，与旧等价旗标
 // 直接解析的配置在全部 P2P 行为字段上一致。
 func TestP2PSubcommandEquivalentToLegacy(t *testing.T) {
 	cases := []struct {
 		name string
 		new_ []string // `gonc p2p` 之后的参数
-		old  []string // 旧 flag 入口的等价参数
+		old  []string // 配置管线的等价参数
 	}{
 		{"plain session", []string{"Str0ngK3yA"}, []string{"-p2p", "Str0ngK3yA"}},
 		{"lan discovery", []string{"Str0ngK3yA", "--lan"}, []string{"-p2p", "Str0ngK3yA", "-lan"}},
