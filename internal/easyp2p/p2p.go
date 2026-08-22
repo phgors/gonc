@@ -1115,66 +1115,20 @@ func generateRandomPorts(count int) []int {
 }
 
 func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext, round int, relayConn *RelayPacketConn, logWriter io.Writer) (net.Conn, bool, bool, error) {
-	var isClient bool
-	var count = 10
-	var err error
-	const (
-		RPP_TIMEOUT = 7
-	)
+	isClient := SelectRole(p2pInfo, sessCtx)
+	settings := SessionSettingsFromContext(ctx)
+
+	plan := planUDPAttempt(p2pInfo, isClient, round, sessCtx.LocalPublicIPv4Count, settings.PunchingShortTTL)
+	route := plan.Route
+	remoteAddr := route.RemoteAddr
+	randomSrcPort, randomDstPort := plan.Ports.RandomSrc, plan.Ports.RandomDst
+	ttl := plan.TTL
+	count := plan.PingCount
+	udpLANProbeAddr := plan.LANProbe
+	relayMode := plan.RelayMode
 	punchPayload := []byte(deriveKeyForPayload(sessionUid, true))
 
 	p2pLogf(logWriter, "=== Trying P2P Connection ===\n")
-	settings := SessionSettingsFromContext(ctx)
-
-	isClient = SelectRole(p2pInfo, sessCtx)
-
-	// 选择最佳目标地址（内网优先）
-	sameNAT, similarLAN := CompareP2PAddresses(p2pInfo)
-	remoteAddr := p2pInfo.RemoteNAT // 默认公网
-	routeReason := "different network"
-	inSameLAN := false
-	if sameNAT && similarLAN {
-		remoteAddr = p2pInfo.RemoteLAN // 同内网
-		routeReason = "same LAN"
-		inSameLAN = true
-	}
-	// [新增] UDP LAN probe：非同LAN判定时，如果是第一轮且双方都有私有LAN地址，也尝试向对端LAN地址发包
-	udpLANProbeAddr := ""
-	if !inSameLAN && shouldTryLANProbe(inSameLAN, round, p2pInfo) {
-		udpLANProbeAddr = p2pInfo.RemoteLAN
-	}
-
-	ttl := 64
-	randomSrcPort := false
-	randomDstPort := false
-	if !inSameLAN {
-		if p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType != "easy" {
-			randomDstPort = true
-		} else if p2pInfo.LocalNATType != "easy" && p2pInfo.RemoteNATType == "easy" {
-			randomSrcPort = true
-		} else if p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType == "easy" {
-			//
-		} else {
-			if isClient {
-				randomDstPort = true
-			} else {
-				randomSrcPort = true
-			}
-		}
-	}
-	if isClient {
-		//只有先发包的，适合用小ttl值。
-		ttl = settings.PunchingShortTTL
-		//多出口IP的环境，可能网络稍微复杂，nat的位置可能在更远的跳数
-		if ttl == DefaultPunchingShortTTL && strings.HasSuffix(p2pInfo.Network, "4") && sessCtx.LocalPublicIPv4Count > 1 {
-			ttl = 10
-		}
-	}
-	if !inSameLAN && (p2pInfo.LocalNATType != "easy" || p2pInfo.RemoteNATType != "easy") {
-		count = 4 + RPP_TIMEOUT*2
-	} else {
-		count = 8
-	}
 
 	localAddr, err := net.ResolveUDPAddr(network, p2pInfo.LocalLAN)
 	if err != nil {
@@ -1193,46 +1147,36 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	recvChan := make(chan bool)
 	errChan := make(chan error)
 
-	var uconn net.PacketConn
-	var isSharedUDPConn, relayMode bool
+	// state 显式化写协程（重建 socket）与结果汇聚（读取连接/forceRebind）之间共享的尝试状态
+	var state udpPunchState
+	var isSharedUDPConn bool
 	if relayConn != nil && p2pInfo.LocalNATType == "relay" {
 		//本端用了relay的conn对象
-		uconn = relayConn
+		state.setConn(relayConn)
 		isSharedUDPConn = true
 	} else {
-		uconn, err = net.ListenUDP(network, localAddr)
+		uconn, err := net.ListenUDP(network, localAddr)
 		if err != nil {
 			return nil, false, false, fmt.Errorf("error binding UDP address: %v", err)
 		}
+		state.setConn(uconn)
 	}
 
-	if p2pInfo.LocalNATType == "relay" || p2pInfo.RemoteNATType == "relay" {
-		//任意一端有relay，ttl还原正常值，也不采用生日悖论打洞
-		relayMode = true
-		ttl = 64
-		randomSrcPort = false
-		randomDstPort = false
-	}
-
-	buconn := netx.NewBoundUDPConn(uconn, "", isSharedUDPConn)
+	buconn := netx.NewBoundUDPConn(state.conn(), "", isSharedUDPConn)
 	buconn.SetSupportRebuild(true)
 	var pickOnce sync.Once
-	var forceRebind bool
 
-	netx.SetUDPTTL(uconn, ttl)
+	netx.SetUDPTTL(state.conn(), ttl)
 
 	//端口监听准备好了，开始P2P
 
-	if round > 0 {
-		err = Mqtt_P2P_Round_Sync(ctx, sessionUid, sessCtx, isClient, round, 25*time.Second, logWriter)
-		if err != nil {
-			return nil, false, relayMode, WrapUnRetryable(fmt.Errorf("failed to sync P2P round: %w", err))
-		}
+	if err := syncPunchRound(ctx, sessionUid, sessCtx, isClient, round, logWriter); err != nil {
+		return nil, false, relayMode, err
 	}
 
 	// 打印详细连接信息
 	p2pInfoPrint(logWriter, p2pInfo)
-	p2pLogf(logWriter, "  - %-14s: %s (reason: %s)\n", "Best Route", remoteAddr, routeReason)
+	p2pLogf(logWriter, "  - %-14s: %s (reason: %s)\n", "Best Route", remoteAddr, route.Reason)
 	if isClient {
 		p2pLogf(logWriter, "  - %-14s: sending PING every 1s (start immediately)\n", "Client Mode")
 	} else {
@@ -1268,7 +1212,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				stopPunching()
 				pickOnce.Do(func() {
 					buconn.SetRemoteAddr(buconn.GetLastPacketRemoteAddr())
-					netx.SetUDPTTL(uconn, 64)
+					netx.SetUDPTTL(state.conn(), 64)
 					buconn.Write(punchPayload) //类似TCP三次握手收到SYN+ACK后，发送个ACK
 					if err := netx.WaitContext(ctxRound, 250*time.Millisecond); err != nil {
 						return
@@ -1286,6 +1230,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 	// 写协程：按角色发包，类似TCP三次握手发送 SYN
 	go func() {
+		uconn := state.conn()
 		// 用于收集换源端口时建立的临时连接，以便写协程退出时统一销毁
 		var pingConns []*net.UDPConn
 		defer func() {
@@ -1313,7 +1258,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 							//无法重建socket，标志forceRebind，后续用dial+reuseport，本地地址用全零的方式重建
 							stopPunching()
 							pickOnce.Do(func() {
-								forceRebind = true
+								state.requestForceRebind()
 								buconn.SetRemoteAddr(remoteUDPAddr.String())
 								select {
 								case recvChan <- true:
@@ -1322,6 +1267,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 							})
 							return true
 						} else {
+							state.setConn(uconnR)
 							uconn = uconnR
 							_, err = uconn.WriteTo(punchPayload, remoteUDPAddr)
 							if err == nil {
@@ -1630,11 +1576,11 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 						}
 					}
 					if randomSrcPort {
-						sendRSPPing(RPP_TIMEOUT * time.Second)
+						sendRSPPing(udpRPPTimeout * time.Second)
 					} else if randomDstPort {
 						sendRDPPing()
 						//大批量发的话，多等等，等回复，如果有回复立刻终止，否则持续大量，即使这批打洞成功，却被下批打爆NAT的映射表
-						if err := netx.WaitContext(ctxStopPunching, time.Duration(RPP_TIMEOUT/2)*time.Second); err != nil {
+						if err := netx.WaitContext(ctxStopPunching, time.Duration(udpRPPTimeout/2)*time.Second); err != nil {
 							return
 						}
 					} else if p2pInfo.LocalNATType != "relay" && p2pInfo.RemoteNATType == "relay" {
@@ -1666,7 +1612,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		}
 		buconn.Close()
 		if isSharedUDPConn {
-			uconnBrandnew, err = newConnFromPacketConn(uconn, addrPair.Remote.String())
+			uconnBrandnew, err = newConnFromPacketConn(state.conn(), addrPair.Remote.String())
 		} else {
 			uconnBrandnew, err = CreateUDPConnFromAddr(addrPair.Local, addrPair.Remote, false)
 		}
@@ -1687,13 +1633,13 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		} else {
 			p2pLogf(logWriter, "P2P(UDP) connection established!\n")
 		}
-		laddr := uconn.LocalAddr()
+		laddr := state.conn().LocalAddr()
 		raddr := buconn.RemoteAddr()
 		buconn.Close()
 		if isSharedUDPConn {
-			uconnBrandnew, err = newConnFromPacketConn(uconn, raddr.String())
+			uconnBrandnew, err = newConnFromPacketConn(state.conn(), raddr.String())
 		} else {
-			uconnBrandnew, err = CreateUDPConnFromAddr(laddr, raddr, forceRebind)
+			uconnBrandnew, err = CreateUDPConnFromAddr(laddr, raddr, state.shouldForceRebind())
 		}
 		if err != nil {
 			errFin = fmt.Errorf("error binding UDP address: %v", err)
@@ -1713,12 +1659,12 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	}
 	cancel()
 	stopPunching()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if uconnBrandnew != nil {
-			_ = uconnBrandnew.Close()
-			uconnBrandnew = nil
+	if errFin == nil {
+		var handOverErr error
+		uconnBrandnew, handOverErr = handOverConn(ctx, uconnBrandnew)
+		if handOverErr != nil {
+			errFin = handOverErr
 		}
-		errFin = ctxErr
 	}
 	if errFin != nil {
 		return nil, false, relayMode, fmt.Errorf("P2P UDP hole punching failed: %w", errFin)
@@ -1876,7 +1822,6 @@ func tcpTraversalTimeout(round int, inSameLAN, lanProbeOnly bool) time.Duration 
 }
 
 func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext, round int, logWriter io.Writer) (net.Conn, bool, error) {
-	var isClient bool
 	var err error
 	const (
 		MaxWorkers = 800 // 控制并发量，避免过多文件描述符
@@ -1888,41 +1833,16 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	}
 	settings := SessionSettingsFromContext(ctx)
 
-	isClient = SelectRole(p2pInfo, sessCtx)
-
-	// Choose best target address (prioritize LAN)
-	sameNAT, similarLAN := CompareP2PAddresses(p2pInfo)
-	remoteAddr := p2pInfo.RemoteNAT
-	routeReason := "different network"
-	inSameLAN := false
-	if sameNAT && similarLAN {
-		remoteAddr = p2pInfo.RemoteLAN // same LAN
-		routeReason = "same LAN"
-		inSameLAN = true
-	}
-
-	// [新增] 判断是否启用 LAN 直连探测
-	lanProbeEnabled := shouldTryLANProbe(inSameLAN, round, p2pInfo) || p2pInfo.LANProbeOnly
-	activeDialDelay := tcpActiveDialDelay(isClient, inSameLAN, p2pInfo.LANProbeOnly)
-	unsynchronizedSameLAN := round == 0 && inSameLAN
-
-	randomSrcPort := false
-	randomDstPort := false
-	if !inSameLAN {
-		if p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType != "easy" {
-			randomDstPort = true
-		} else if p2pInfo.LocalNATType != "easy" && p2pInfo.RemoteNATType == "easy" {
-			randomSrcPort = true
-		} else if p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType == "easy" {
-			//
-		} else {
-			if isClient {
-				randomDstPort = true
-			} else {
-				randomSrcPort = true
-			}
-		}
-	}
+	isClient := SelectRole(p2pInfo, sessCtx)
+	plan := planTCPAttempt(p2pInfo, isClient, round)
+	route := plan.Route
+	remoteAddr := route.RemoteAddr
+	inSameLAN := route.InSameLAN
+	lanProbeEnabled := plan.LANProbeEnabled
+	activeDialDelay := plan.ActiveDialDelay
+	unsynchronizedSameLAN := plan.UnsynchronizedSameLAN
+	randomSrcPort, randomDstPort := plan.Ports.RandomSrc, plan.Ports.RandomDst
+	sameNAT, similarLAN := route.SameNAT, route.SimilarLAN
 
 	// Resolve addresses
 	localAddr, err := net.ResolveTCPAddr(network, p2pInfo.LocalLAN)
@@ -1974,8 +1894,8 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		p2pInfo.RemoteNAT = remoteAddr
 	}
 
-	timeoutMax := tcpTraversalTimeout(round, inSameLAN, p2pInfo.LANProbeOnly)
-	timeoutPerconn := 6
+	timeoutMax := plan.TimeoutMax
+	timeoutPerconn := int(plan.PerConnTimeout.Seconds())
 	// Setup context and channels
 	parentCtx := ctx
 	attemptCtx, cancelAttempts := context.WithCancel(parentCtx)
@@ -2006,11 +1926,8 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	defer listener.Close()
 	//端口监听准备好了，开始P2P
 
-	if round > 0 {
-		err = Mqtt_P2P_Round_Sync(attemptCtx, sessionUid, sessCtx, isClient, round, 25*time.Second, logWriter)
-		if err != nil {
-			return nil, false, WrapUnRetryable(fmt.Errorf("failed to sync P2P round: %w", err))
-		}
+	if err := syncPunchRound(attemptCtx, sessionUid, sessCtx, isClient, round, logWriter); err != nil {
+		return nil, false, err
 	}
 
 	// Print connection info
@@ -2023,7 +1940,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			p2pLogf(logWriter, "  - %-14s: enabled\n", "LAN Probe")
 		}
 	}
-	p2pLogf(logWriter, "  - %-14s: %s (reason: %s)\n", "Best Route", remoteAddr, routeReason)
+	p2pLogf(logWriter, "  - %-14s: %s (reason: %s)\n", "Best Route", remoteAddr, route.Reason)
 	if isClient {
 		p2pLogf(logWriter, "  - %-14s: connect start immediately\n", "Active Mode")
 	} else if activeDialDelay == 0 {
@@ -2363,11 +2280,10 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	select {
 	case connInfo := <-connChan:
 		cancelAttempts()
-		if err := parentCtx.Err(); err != nil {
-			_ = connInfo.Conn.Close()
+		conn, err := handOverConn(parentCtx, connInfo.Conn)
+		if err != nil {
 			return nil, false, err
 		}
-		conn := connInfo.Conn    // 获取实际的连接对象
 		connType := connInfo.Tag // 获取连接类型描述
 		p2pLogf(logWriter, "P2P(TCP) connection established (%s)!\n", connType)
 		return conn, isClient, nil
