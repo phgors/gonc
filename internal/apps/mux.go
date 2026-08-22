@@ -361,8 +361,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session *mux.Session, ln net.List
 			}
 			return
 		}
-		streamWithCloseWrite := stream
-		defer streamWithCloseWrite.Close()
+		defer stream.Close()
 
 		// s5://：由 socks5.ServeProxyOnTunnel 与本地应用完成 SOCKS5 握手
 		var proxyHeader []byte
@@ -373,7 +372,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session *mux.Session, ln net.List
 			}
 		}
 
-		socks5.ServeProxyOnTunnel(&s5config, c, keyingMaterial, streamWithCloseWrite, proxyHeader)
+		socks5.ServeProxyOnTunnel(&s5config, c, keyingMaterial, stream, proxyHeader)
 	}
 
 	for {

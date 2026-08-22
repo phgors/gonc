@@ -49,8 +49,10 @@ type NegotiationConfig struct {
 	ReadIdleTimeoutSecond     int               // 协商阶段读超时（0 用默认 20s）
 	DisableGracefulClose      bool              // 帧层不发送 EOF 优雅关闭帧
 	// LayerOrder 是 UDP 路径的叠加顺序：空值维持 v3 默认（安全层在下、
-	// KCP 叠在其上，即 KCP-over-DTLS/dss）；LayerOrderKCPUnderTLS 则先建
-	// KCP 会话再在其上做 TLS 握手（要求 KcpWithUDP 且 SecureLayer 为 tls 族）。
+	// KCP 叠在其上，即 KCP-over-DTLS/dss，此时 KcpEncryption 的派生值是
+	// keyingMaterial 终值）；LayerOrderKCPUnderTLS 则先建 KCP 会话再在其
+	// 上做 TLS 握手（要求 KcpWithUDP 且 SecureLayer 为 tls 族，此时 TLS
+	// 导出材料成功后覆盖 KcpEncryption 派生值作为终值）。
 	LayerOrder string
 	// DeriveAlgorithm 是 PSK 证书互验的派生算法：空值/“ECDSA” 维持 v3
 	// 默认（DeriveECDSAPrivateKey）；“RSA” 用 DeriveRSAPrivateKey 派生
@@ -169,14 +171,17 @@ func (nconn *NegotiatedConn) AddOnClose(callback func()) {
 	nconn.closeMu.Unlock()
 }
 
+// Read 从顶层连接读取数据。
 func (nconn *NegotiatedConn) Read(b []byte) (int, error) {
 	return nconn.TopLayer.Read(b)
 }
 
+// Write 向顶层连接写入数据。
 func (nconn *NegotiatedConn) Write(b []byte) (int, error) {
 	return nconn.TopLayer.Write(b)
 }
 
+// CloseWrite 结束本端写入（顶层连接支持时透传）。
 func (nconn *NegotiatedConn) CloseWrite() error {
 	if cw, ok := nconn.TopLayer.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
@@ -184,22 +189,27 @@ func (nconn *NegotiatedConn) CloseWrite() error {
 	return nconn.TopLayer.Close()
 }
 
+// LocalAddr 返回底层原始连接的本地地址。
 func (nconn *NegotiatedConn) LocalAddr() net.Addr {
 	return nconn.TopLayer.LocalAddr()
 }
 
+// RemoteAddr 返回底层原始连接的对端地址。
 func (nconn *NegotiatedConn) RemoteAddr() net.Addr {
 	return nconn.TopLayer.RemoteAddr()
 }
 
+// SetDeadline 设置读写整体截止时间。
 func (nconn *NegotiatedConn) SetDeadline(t time.Time) error {
 	return nconn.TopLayer.SetDeadline(t)
 }
 
+// SetReadDeadline 设置读截止时间。
 func (nconn *NegotiatedConn) SetReadDeadline(t time.Time) error {
 	return nconn.TopLayer.SetReadDeadline(t)
 }
 
+// SetWriteDeadline 设置写截止时间。
 func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
 	return nconn.TopLayer.SetWriteDeadline(t)
 }

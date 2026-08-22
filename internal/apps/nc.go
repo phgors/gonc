@@ -1416,9 +1416,8 @@ func runMuxLocalListener(ncconfig *AppNetcatConfig, session *mux.Session, doneCh
 			ncconfig.Logger.Println("mux Open failed:", err)
 			return
 		}
-		streamWithCloseWrite := stream
-		defer streamWithCloseWrite.Close()
-		handler(c, streamWithCloseWrite)
+		defer stream.Close()
+		handler(c, stream)
 	}
 
 	for {

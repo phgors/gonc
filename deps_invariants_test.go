@@ -56,18 +56,21 @@ func TestPkgClosureExcludesInternal(t *testing.T) {
 	}
 }
 
-// TestPkgDirectEdgesFollowAllowlist 验证 pkg 间直接 import 只落在白名单内。
+// TestPkgDirectEdgesFollowAllowlist 验证 pkg 间直接 import（含各包测试
+// 代码的 TestImports/XTestImports）只落在白名单内。
 func TestPkgDirectEdgesFollowAllowlist(t *testing.T) {
-	out, err := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{join .Imports \" \"}}", "./pkg/...").Output()
+	out, err := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{join .Imports \" \"}}\t{{join .TestImports \" \"}}\t{{join .XTestImports \" \"}}", "./pkg/...").Output()
 	if err != nil {
 		t.Fatalf("go list ./pkg/... 失败: %v", err)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		fields := strings.SplitN(line, "\t", 2)
-		if len(fields) != 2 {
-			t.Fatalf("go list 输出格式异常: %q", line)
+		fields := strings.Split(line, "\t")
+		// go list 可能省略空尾字段，补齐到固定四段
+		for len(fields) < 4 {
+			fields = append(fields, "")
 		}
-		pkg, imports := fields[0], strings.Fields(fields[1])
+		pkg := fields[0]
+		imports := append(append(strings.Fields(fields[1]), strings.Fields(fields[2])...), strings.Fields(fields[3])...)
 		allowed, listed := allowedPkgEdges[pkg]
 		if !listed {
 			t.Errorf("pkg 包 %s 未登记依赖白名单（请同步更新 deps_invariants_test.go）", pkg)
@@ -85,7 +88,8 @@ func TestPkgDirectEdgesFollowAllowlist(t *testing.T) {
 			}
 		}
 		if goncFreePkgs[pkg] {
-			for _, imp := range imports {
+			// 第三方限制只约束包本体（测试依赖允许引入错误注入等辅助库）
+			for _, imp := range strings.Fields(fields[1]) {
 				if strings.HasPrefix(imp, "github.com/") || strings.HasPrefix(imp, "gopkg.in/") {
 					t.Errorf("%s 仅允许标准库与 golang.org/x/*，发现第三方 %s", pkg, imp)
 				}

@@ -821,6 +821,12 @@ func handleHTTPRequestViaTunnel(config *Socks5uConfig, clientConn net.Conn, req 
 	return nil
 }
 
+// handleUDPAssociateViaTunnel 隧道挂法的 UDP ASSOCIATE。
+// 上游是本地 SOCKS5 客户端（clientConn）与 mux 隧道流；下游是对端
+// handleRemoteUDPAssociate；不变量：本地 UDP 中继口只接受客户端 IP 的
+// 包，帧格式恒为 [2 字节长度][SOCKS5 UDP 头+载荷]，keyingMaterial 非零
+// 时中继口套一层加密。
+//
 // handleUDPAssociateViaTunnel 处理 UDP ASSOCIATE 命令并通过隧道转发
 func handleUDPAssociateViaTunnel(config *Socks5uConfig, clientConn net.Conn, keyingMaterial [32]byte, tunnelStream net.Conn, targetHost string, targetPort int) error {
 	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
@@ -917,6 +923,10 @@ func handleUDPAssociateViaTunnel(config *Socks5uConfig, clientConn net.Conn, key
 	return nil
 }
 
+// handleLocalUDPToTunnel 本地 UDP 中继泵。
+// 上游是本地 SOCKS5 客户端的 UDP 包；下游是隧道流；不变量：双 goroutine
+// 任一退出即取消另一侧（ctx 收口），客户端实际 UDP 地址只在首包捕获一次。
+//
 // handleLocalUDPToTunnel 是运行在本地客户端
 // 负责将本地 SOCKS5 客户端的 UDP 数据包封装并通过 tunnelStream 发送给远端
 // 并接收远端封装的 UDP 响应，解封装后发回给客户端。
@@ -1480,6 +1490,11 @@ func handleRemoteTCPConnect(config *Socks5uConfig, tunnelStream net.Conn, target
 	config.Logger.Printf("TCP relay for %s ended.", targetAddr)
 }
 
+// handleRemoteUDPViaUpstream 上游 SOCKS5 模式的远端 UDP 中继。
+// 上游是隧道流（SOCKS5 UDP 帧）；下游是上游代理或 DNS TCP 旁路；
+// 不变量：dnsOnly 模式只放行 53 端口（非 53 立即关流），并发写隧道流
+// 必须经 writeToStream 互斥。
+//
 // handleRemoteUDPViaUpstream 在 upstream SOCKS5 模式下处理远端 UDP 中继。
 // 若 upstream 不支持 UDP 但配置了 DNSForwardAddr，则进入 dnsOnly 模式：
 // 只允许 port 53 流量（via TCP DNS），收到非 53 包立即关闭 session。
@@ -1741,6 +1756,11 @@ func handleRemoteUDPViaUpstream(config *Socks5uConfig, tunnelStream net.Conn) {
 	wg.Wait()
 }
 
+// handleRemoteUDPAssociate 直连形态的远端 UDP 中继。
+// 上游是隧道流（SOCKS5 UDP 帧）；下游是目标 UDP 端点；不变量：回程帧
+// 的源地址必须是原始目标（客户端 DNS 栈据此匹配响应），无上游配置时
+// 才走本 handler。
+//
 // handleRemoteUDPAssociate 是运行在远程的
 // 它只创建一个 UDP socket (remoteLocalUDPConn)，
 // 所有从 tunnelStream 接收的 SOCKS5 UDP 数据报都通过这个 socket 发送出去，
@@ -2101,7 +2121,7 @@ func (c *Socks5Client) socks5Handshake(conn net.Conn) error {
 	return nil
 }
 
-// sendSocks5RequestHeader 构建并发送 SOCKS5 请求头
+// SendSocks5RequestHeader 构建并发送 SOCKS5 请求头
 func SendSocks5RequestHeader(conn net.Conn, cmd byte, host string, port int) ([]byte, error) {
 	addrBytes, atyp, err := parseHostPortToSocksAddr(host)
 	if err != nil {
@@ -2176,7 +2196,6 @@ func ReadSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
 		}
 		bndIP = net.ParseIP(string(resp[offset+1 : offset+1+domainLen])) // 按 IP 解析，失败则视为域名
 		// if bndIP == nil {
-		// 	log.Printf("Warning: SOCKS5 server returned domain for BND.ADDR: %s. Proceeding with best effort.", string(resp[offset+1:offset+1+domainLen]))
 		// }
 		offset += 1 + domainLen
 
@@ -2353,7 +2372,6 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 			wrapper.Close() // 当 TCP 控制连接关闭时，关闭整个 UDP 客户端关联
 		}()
 
-		//config.Logger.Printf("Successfully established SOCKS5 UDP proxy for %s. Using local UDP socket: %s", address, wrapper.LocalAddr())
 		return wrapper, nil
 
 	default:
@@ -2440,10 +2458,12 @@ type Socks5BindConn struct {
 	fakeRemoteAddr *net.TCPAddr // BIND 返回的地址
 }
 
+// LocalAddr 返回 BIND 请求宣告的监听地址。
 func (b *Socks5BindConn) LocalAddr() net.Addr {
 	return b.fakeLocalAddr
 }
 
+// RemoteAddr 返回 BIND 请求宣告的监听地址（对端尚未连入）。
 func (b *Socks5BindConn) RemoteAddr() net.Addr {
 	return b.fakeRemoteAddr
 }
@@ -2646,7 +2666,6 @@ func (pc *Socks5UDPPacketConn) ReadFrom(b []byte) (n int, addr net.Addr, err err
 	}
 	if dataLen > len(b) {
 		n = copy(b, respBuf[dataOffset:dataOffset+len(b)])
-		//log.Printf("Warning: UDP response truncated. Packet size: %d, Buffer size: %d", dataLen, len(b))
 	} else {
 		n = copy(b, respBuf[dataOffset:nResp])
 	}
@@ -2744,7 +2763,7 @@ func (pc *Socks5UDPPacketConn) LocalAddr() net.Addr {
 	return nil
 }
 
-// SetDeadline, SetReadDeadline, SetWriteDeadline 直接代理到下层连接
+// SetDeadline 设置读写整体截止时间（代理到本地 UDP 中继连接）。
 func (pc *Socks5UDPPacketConn) SetDeadline(t time.Time) error {
 	if pc.localUDPConn != nil {
 		return pc.localUDPConn.SetDeadline(t)
@@ -2752,6 +2771,7 @@ func (pc *Socks5UDPPacketConn) SetDeadline(t time.Time) error {
 	return net.ErrClosed
 }
 
+// SetReadDeadline 设置读截止时间（代理到本地 UDP 中继连接）。
 func (pc *Socks5UDPPacketConn) SetReadDeadline(t time.Time) error {
 	if pc.localUDPConn != nil {
 		return pc.localUDPConn.SetReadDeadline(t)
@@ -2759,6 +2779,7 @@ func (pc *Socks5UDPPacketConn) SetReadDeadline(t time.Time) error {
 	return net.ErrClosed
 }
 
+// SetWriteDeadline 设置写截止时间（代理到本地 UDP 中继连接）。
 func (pc *Socks5UDPPacketConn) SetWriteDeadline(t time.Time) error {
 	if pc.localUDPConn != nil {
 		return pc.localUDPConn.SetWriteDeadline(t)

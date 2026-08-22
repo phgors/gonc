@@ -7,6 +7,7 @@
 **Status:** done
 
 - [x] pkg/socks5：编解码（握手/请求解析 CONNECT·BIND·UDP ASSOCIATE/响应，ATYP IPv4+IPv6）+ 三 handler 原语（直连与隧道两种挂法）+ UDP 中继帧 + SOCKS5/HTTP 首字节分流（ServeProxyOnTunnel）+ pp 剥离（pp.go + PROXY v2 构造/解析）+ HTTP 代理握手（HandleHTTPProxyHandShake/DelHopHeaders 单一来源）
+  - 评审补记：UDP 的**直连**挂法 handler（handleDirectUDPAssociate）因与 termout.ProgressStats 流量统计深度耦合留 internal/apps（ADR-0006 明文 termout 属编排层）；CONNECT/BIND 的直连与隧道挂法、UDP 的隧道挂法均已迁出。
 - [x] 链式上游 client 族迁入（proxyclient.go：ProxyClient/HttpConnectClient/Socks5Client/CreateSocks5UDPClient/ParseProxyURL/链式解析/SplitProxyChain）；BindManager/DNSForwardHook 经 Socks5uConfig 注入（globalBindManager 与 forwardDNSOverTCP 留 apps 胶水文件 socks5apps.go）；依赖 termout 的 ByCommandline/ByArgs 留 apps（proxyclient_apps.go）
 - [x] internal/apps 改调 pkg/socks5，socks5 全部既有测试原地回归全绿（s5c/s5s/mux_tunnel 特征化测试）；netx 新增 IsExpectedNetClose/BidirectionalCopy 收口共享拷贝语义
 - [x] handler 原语不出现对 AppNetcatConfig/包级全局的依赖（deps_invariants_test.go 闭包断言编译期+测试期验证；白名单补 socks5→secure 边，源于链式上游协商）

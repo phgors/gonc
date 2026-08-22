@@ -256,11 +256,6 @@ func GenerateRSACertificate(sni string) (*tls.Certificate, error) {
 		return nil, err
 	}
 
-	// // 生成 RSA 密钥对
-	// privateKey, err := rsa.GenerateKey(rand.Reader, 1024)
-	// if err != nil {
-	// 	return nil, err
-	// }
 	// 直接使用 CA 证书的私钥，而不生成新的私钥
 	privateKey := caKey
 
