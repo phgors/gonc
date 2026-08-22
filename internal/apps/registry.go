@@ -23,6 +23,7 @@ type BuiltinApp struct {
 	Spawn func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats)
 }
 
+// builtinApps 内置应用注册表；各应用文件 init 时经 registerBuiltinApp 挂入。
 var builtinApps []*BuiltinApp
 
 // registerBuiltinApp 挂入一席内置应用；由各应用文件在 init 中调用。
@@ -30,6 +31,7 @@ func registerBuiltinApp(app *BuiltinApp) {
 	builtinApps = append(builtinApps, app)
 }
 
+// lookupBuiltinApp 按名取席位（如 ":mux"）；未注册返回 nil。
 func lookupBuiltinApp(name string) *BuiltinApp {
 	for _, app := range builtinApps {
 		if app.Name == name {

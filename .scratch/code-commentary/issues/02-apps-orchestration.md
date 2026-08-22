@@ -4,10 +4,12 @@
 
 **Blocked by:** 无（与 01 无硬依赖，按序实施）
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 模块头 L1 扩写，导出标识符 godoc 补齐
-- [ ] p2p_orchestration 复杂函数 L3 三行头
-- [ ] go build ./... + go test ./... 全绿
+- [x] 模块头 L1 扩写，导出标识符 godoc 补齐
+- [x] p2p_orchestration 复杂函数 L3 三行头
+- [x] go build ./... + go test ./... 全绿
 
 ## Comments
+
+基线好于摸底预估：constructors.go（ADR-0005 新写）与 signal/strx 已覆盖良好，未动。实际工作量在 p2p_orchestration.go——dialP2P 补 L3 三行头（信令→密码决策→中继→穿透→协商全链路与"中继连接必关"不变量）、六个函数补 godoc、一条英文存量注释翻译归一；registry.go 补 builtinApps/lookupBuiltinApp 两处。

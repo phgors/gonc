@@ -33,7 +33,7 @@ type P2PStatusSink func(sessionID, status, network, mode, peer string)
 
 // P2PStatusReport 状态上报的 JSON 载荷。
 type P2PStatusReport struct {
-	Topic     string `json:"topic"`     // report session id; legacy field name
+	Topic     string `json:"topic"`     // 上报会话 ID（沿用旧字段名 topic）
 	Status    string `json:"status"`    // wait / connecting / negotiating / connected / disconnected / error
 	Network   string `json:"network"`   // tcp / udp
 	Mode      string `json:"mode"`      // p2p / relay
@@ -90,6 +90,8 @@ func newP2PReportSink(reportURL string, logger *log.Logger) P2PStatusSink {
 	}
 }
 
+// newP2PReportSessionID 生成状态上报的会话标识：随机串优先，
+// 熵源失败退回时间戳+PID 组合。
 func newP2PReportSessionID() string {
 	sessID, err := secure.GenerateSecureRandomString(10)
 	if err == nil {
@@ -139,16 +141,19 @@ type P2PSessionOptions struct {
 	MarkSessionReady func()
 }
 
+// kcpTransportEnabled 报告是否启用 KCP 传输（仅 UDP 承载时有意义）。
 func (o *P2PSessionOptions) kcpTransportEnabled() bool {
 	return o.UDPTransport && o.KCPEnabled
 }
 
+// reportStatus 经 sink 上报状态（sink 为 nil 时丢弃）。
 func (o *P2PSessionOptions) reportStatus(sessionID, status, network, mode, peer string) {
 	if o.StatusSink != nil {
 		o.StatusSink(sessionID, status, network, mode, peer)
 	}
 }
 
+// progressView 组装进度显示所需的宿主运行态视图。
 func (o *P2PSessionOptions) progressView() progressDisplayView {
 	return progressDisplayView{
 		LogWriter: o.LogWriter,
@@ -231,7 +236,8 @@ func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *termout.Progre
 	}
 }
 
-// runP2PSession 建立和维护P2P连接的逻辑
+// runP2PSession 建立并维护常规 P2P 会话：keep-open 常驻形态失败后 10 秒
+// 重试；会合/被动 LAN 形态下连接以 goroutine 交付，断开后自动回到拨号循环。
 func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	statsIn := termout.NewProgressStats()
 	statsOut := termout.NewProgressStats()
@@ -406,6 +412,8 @@ func runP2PSessionAndLanPassive(console net.Conn, opts *P2PSessionOptions) int {
 
 // ─── 与 LAN 并发竞速：主动形态 ───
 
+// runP2PSessionAndLanActive 主动形态：公网与 LAN 路径逐轮竞速，首条验证
+// 连接胜出后同步持有并交付；keep-open 时断开 2 秒后进入下一轮。
 func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
 	statsIn := termout.NewProgressStats()
 	statsOut := termout.NewProgressStats()
@@ -489,6 +497,8 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 	return salt, signal, nil
 }
 
+// reportP2PDialError 上报拨号失败：竞速被取代（ErrCandidateSuperseded）
+// 属正常落败，静默透传不上报。
 func reportP2PDialError(opts *P2PSessionOptions, ctx context.Context, reportSessionID string, err error) error {
 	if errors.Is(err, easyp2p.ErrCandidateSuperseded) || errors.Is(context.Cause(ctx), easyp2p.ErrCandidateSuperseded) {
 		return easyp2p.ErrCandidateSuperseded
@@ -497,9 +507,18 @@ func reportP2PDialError(opts *P2PSessionOptions, ctx context.Context, reportSess
 	return err
 }
 
+// dialP2P 完成一次完整的 P2P 拨号：信令会合 → 密码套件决策 → 中继准备 →
+// 地址交换与穿透（或 LAN 发现直连）→ 安全协商。
+//
+// 上游: runP2PSession · raceDial（并发竞速的公网/LAN 路径都收束于此）
+// 下游: easyp2p.MqttWaitSession/MQTTHelloSession → Easy_P2P_LAN[_Passive] /
+//       Easy_P2P_MPWithOptions → p2pSecureNegotiation → secure.DoNegotiationContext
+// 不变量: 成功返回的连接已叠加密码层、挂好断开上报与 hello 载荷；
+//       失败或穿透成功后未选用的中继连接必须关闭
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
-	//使用其他客户端push过来的salt，构建一个仅和对端单独共享的topic，避免P2P交换地址时有多个端点在一起错乱发生
+	// 使用对端 push 过来的 salt 构建仅与对端单独共享的 topic，
+	// 避免地址交换时多个端点在同一名义主题下相互错乱。
 
 	topicSalt, mqttSignalSession, err := ensureSignalingReady(opts, reportSessionID)
 	if err != nil {
@@ -568,7 +587,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 			}
 		}
 
-		//sessionKey+topicSalt组合成和对端单独共享的mqtt topic
+		// sessionKey+topicSalt 组成仅与对端共享的 MQTT topic。
 		p2pOptions.Bind = opts.LocalBind
 		p2pOptions.RelayConn = relayConn
 		p2pOptions.LogWriter = opts.LogWriter
@@ -683,6 +702,8 @@ func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo
 	return secure.DoNegotiationContext(opts.Ctx, &config, conn, opts.Logger)
 }
 
+// dialP2PMultipath 多路径拨号入口：未启用多路径时直落 dialP2P。
+// 多路径形态（UDP/TCP/IPv6 多会话按速择优以规避 QoS）尚未实现。
 func dialP2PMultipath(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	if !opts.MultiPath {
 		return dialP2P(opts)
