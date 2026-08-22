@@ -4,10 +4,10 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] SOCKS5 服务端 CONNECT 握手、鉴权成功/失败、ACL 拒绝路径有特征化测试
-- [ ] SOCKS5 UDP ASSOCIATE 与 DNS-over-TCP 转发有特征化测试
-- [ ] 隧道内 SOCKS5（多路复用流上的 SOCKS5 会话）有端到端内存测试
-- [ ] 全部测试不依赖真实网络/真实代理/真实 broker
-- [ ] `go test ./...` 全绿，作为后续每张裁剪票的对照基线
+- [x] SOCKS5 服务端 CONNECT 握手、鉴权成功/失败、ACL 拒绝路径有特征化测试
+- [x] SOCKS5 UDP ASSOCIATE 与 DNS-over-TCP 转发有特征化测试
+- [x] 隧道内 SOCKS5（多路复用流上的 SOCKS5 会话）有端到端内存测试
+- [x] 全部测试不依赖真实网络/真实代理/真实 broker
+- [x] `go test ./...` 全绿，作为后续每张裁剪票的对照基线
