@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] LayerOrder=kcp-under-tls：UDP 打洞连接上 KCP 会话→TLS1.2+ 握手→yamux 载荷回环测试
-- [ ] RSA2048 口令派生 + PSK 互验测试（同口令互认、异口令拒绝）
-- [ ] CipherSuites 白名单生效测试（协商结果落在允许集内）
-- [ ] 默认组合回归：v3 行为逐字节不变（dtls/dss + KCP 上叠路径测试全绿）
+- [x] LayerOrder=kcp-under-tls：UDP 打洞连接上 KCP 会话→TLS1.2+ 握手→yamux 载荷回环测试（根级 kcp_under_tls_test.go，ConnStack 顺序断言 kcp 在 tls 之下；NegotiationConfig.LayerOrder 空值默认 v3 行为，非法值显式报错）
+- [x] RSA2048 口令派生 + PSK 互验测试（DeriveRSAPrivateKey HMAC-SHA256 计数器流满宽候选保证 |p-q| 与 2048 位模数；GenerateRSAPSKCertificate；DeriveAlgorithm 旋钮选 ECDSA/RSA；同口令互认、异口令拒绝、同口令两次派生一致均有测试）
+- [x] CipherSuites 白名单生效测试（协商结果落在允许集内；ModernCipherSuiteIDs 显式 AEAD 枚举——Go 1.25 tls.CipherSuites() 含 ECDHE-CBC 不能直接透传）
+- [x] 默认组合回归：v3 行为不变（既有 dtls/dss + KCP 上叠路径测试全绿 + TestDefaultDeriveAlgorithmStaysECDSA）

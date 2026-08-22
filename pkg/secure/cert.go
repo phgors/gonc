@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"reflect"
@@ -77,10 +78,82 @@ func DeriveECDSAPrivateKey(psk string) (*ecdsa.PrivateKey, error) {
 	return priv, nil
 }
 
+// DeriveRSAPrivateKey 从预共享密钥（PSK）确定性派生 RSA 2048 私钥：
+// HMAC-SHA256 以不同标签为两个素数生成候选种子，候选固定最高两比特
+// 保证模数恰为 2048 位，自候选起线性搜索素数并与 e=65537 互素
+// （与 DeriveECDSAPrivateKey 同构的确定性派生）。
+func DeriveRSAPrivateKey(psk string) (*rsa.PrivateKey, error) {
+	p, err := deriveRSAPrime(psk, "rsa-psk-derive-p")
+	if err != nil {
+		return nil, err
+	}
+	q, err := deriveRSAPrime(psk, "rsa-psk-derive-q")
+	if err != nil {
+		return nil, err
+	}
+	priv := &rsa.PrivateKey{
+		PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537},
+		Primes:    []*big.Int{p, q},
+	}
+	// D = e^-1 mod λ(N)，λ = lcm(p-1, q-1)；素数搜索已保证 e 与 p-1/q-1 互素
+	e := big.NewInt(65537)
+	p1 := new(big.Int).Sub(p, big.NewInt(1))
+	q1 := new(big.Int).Sub(q, big.NewInt(1))
+	lambda := new(big.Int).Mul(p1, q1)
+	lambda.Div(lambda, new(big.Int).GCD(nil, nil, p1, q1))
+	priv.D = new(big.Int).ModInverse(e, lambda)
+	if priv.D == nil {
+		return nil, errors.New("derived RSA primes not invertible with e=65537")
+	}
+	if err := priv.Validate(); err != nil {
+		return nil, fmt.Errorf("derived RSA key invalid: %w", err)
+	}
+	priv.Precompute()
+	return priv, nil
+}
+
+// deriveRSAPrime 从 PSK 派生一个 1024 位素数：HMAC-SHA256 计数器模式
+// 流生成满宽候选（保证 p、q 中段差异充分，满足 |p-q| 下限），置最高
+// 两比特（保证 N=p*q 为 2048 位）与最低比特（奇数），逐 +2 搜索直到
+// 通过素性检测且与公钥指数互素。
+func deriveRSAPrime(psk, label string) (*big.Int, error) {
+	buf := make([]byte, 0, 128)
+	for counter := uint32(0); len(buf) < 128; counter++ {
+		h := hmac.New(sha256.New, []byte(psk))
+		h.Write([]byte(label))
+		h.Write([]byte{byte(counter >> 24), byte(counter >> 16), byte(counter >> 8), byte(counter)})
+		buf = append(buf, h.Sum(nil)...)
+	}
+	candidate := new(big.Int).SetBytes(buf)
+	candidate.SetBit(candidate, 1023, 1)
+	candidate.SetBit(candidate, 1022, 1)
+	candidate.SetBit(candidate, 0, 1)
+
+	e := big.NewInt(65537)
+	gcd := new(big.Int)
+	pMinus1 := new(big.Int)
+	for {
+		if candidate.ProbablyPrime(20) {
+			pMinus1.Sub(candidate, big.NewInt(1))
+			if gcd.GCD(nil, nil, e, pMinus1).Int64() == 1 {
+				return candidate, nil
+			}
+		}
+		candidate.Add(candidate, big.NewInt(2))
+	}
+}
+
 // VerifyPeerCertificateByPSK 构造 TLS/DTLS 的对端证书校验函数：用 PSK
 // 派生出期望的 ECDSA 公钥，与对端证书公钥比对——一致即证明对端持有
 // 同一 PSK（防中间人）。
 func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
+	return VerifyPeerCertificateByPSKWithAlgorithm(psk, "")
+}
+
+// VerifyPeerCertificateByPSKWithAlgorithm 是 VerifyPeerCertificateByPSK 的
+// 算法可选版：algorithm 为空或 "ECDSA" 走 v3 默认的 ECDSA 派生比对，
+// "RSA" 走 RSA 2048 派生比对（配合 DeriveRSAPrivateKey 生成的证书）。
+func VerifyPeerCertificateByPSKWithAlgorithm(psk, algorithm string) func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 	return func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 		if len(rawCerts) == 0 {
 			return errors.New("no server certificate provided")
@@ -92,17 +165,34 @@ func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChai
 			return err
 		}
 
-		// 根据 PSK 派生 ECDSA 私钥
-		priv, err := DeriveECDSAPrivateKey(psk)
-		if err != nil {
-			return err
-		}
+		switch algorithm {
+		case "", "ECDSA":
+			// 根据 PSK 派生 ECDSA 私钥
+			priv, err := DeriveECDSAPrivateKey(psk)
+			if err != nil {
+				return err
+			}
 
-		expectedPub := &priv.PublicKey
+			expectedPub := &priv.PublicKey
 
-		// 对比公钥是否一致（即服务端是基于这个 PSK 派生出来的）
-		if !reflect.DeepEqual(serverCert.PublicKey, expectedPub) {
-			return errors.New("PSK identity mismatch: invalid server certificate or possible MITM")
+			// 对比公钥是否一致（即服务端是基于这个 PSK 派生出来的）
+			if !reflect.DeepEqual(serverCert.PublicKey, expectedPub) {
+				return errors.New("PSK identity mismatch: invalid server certificate or possible MITM")
+			}
+		case "RSA":
+			priv, err := DeriveRSAPrivateKey(psk)
+			if err != nil {
+				return err
+			}
+			serverPub, ok := serverCert.PublicKey.(*rsa.PublicKey)
+			if !ok {
+				return errors.New("PSK identity mismatch: peer certificate is not RSA")
+			}
+			if serverPub.N.Cmp(priv.N) != 0 || serverPub.E != priv.E {
+				return errors.New("PSK identity mismatch: invalid server certificate or possible MITM")
+			}
+		default:
+			return fmt.Errorf("unsupported PSK derive algorithm: %s", algorithm)
 		}
 
 		return nil
@@ -331,6 +421,72 @@ func GenerateECDSACertificate(sni, psk string) (*tls.Certificate, error) {
 		return nil, err
 	}
 
+	return &certificate, nil
+}
+
+// GenerateRSAPSKCertificate 以 PSK 派生的 RSA 2048 密钥自签 CA 与服务端
+// 证书（leaf 复用 CA 私钥），返回可直接用于 TLS 的证书对；psk 为空时
+// 退化为随机密钥。与 GenerateECDSACertificate(sni, psk) 同构。
+func GenerateRSAPSKCertificate(sni, psk string) (*tls.Certificate, error) {
+	var privateKey *rsa.PrivateKey
+	var err error
+	if psk != "" {
+		privateKey, err = DeriveRSAPrivateKey(psk)
+	} else {
+		privateKey, err = rsa.GenerateKey(rand.Reader, 2048)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// 自签 CA（与 leaf 复用同一密钥，镜像 GenerateECDSACertificate 结构）
+	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	caSerial, err := rand.Int(rand.Reader, serialNumberLimit)
+	if err != nil {
+		return nil, err
+	}
+	caTemplate := x509.Certificate{
+		SerialNumber:          caSerial,
+		Subject:               pkix.Name{CommonName: "Root CA"},
+		NotBefore:             time.Now().AddDate(-1, 0, 0),
+		NotAfter:              time.Now().AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, &caTemplate, &caTemplate, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		return nil, err
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return nil, err
+	}
+
+	leafSerial, err := rand.Int(rand.Reader, serialNumberLimit)
+	if err != nil {
+		return nil, err
+	}
+	leafTemplate := x509.Certificate{
+		SerialNumber: leafSerial,
+		Subject:      pkix.Name{CommonName: sni},
+		NotBefore:    time.Now().AddDate(-1, 0, 0),
+		NotAfter:     time.Now().AddDate(1, 0, 0),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{sni},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, &leafTemplate, caCert, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		return nil, err
+	}
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})
+	certificate, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, err
+	}
 	return &certificate, nil
 }
 

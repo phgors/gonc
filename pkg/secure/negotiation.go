@@ -48,7 +48,22 @@ type NegotiationConfig struct {
 	UDPIdleTimeoutSecond      int               // 裸 UDP 包装的空闲超时
 	ReadIdleTimeoutSecond     int               // 协商阶段读超时（0 用默认 20s）
 	DisableGracefulClose      bool              // 帧层不发送 EOF 优雅关闭帧
+	// LayerOrder 是 UDP 路径的叠加顺序：空值维持 v3 默认（安全层在下、
+	// KCP 叠在其上，即 KCP-over-DTLS/dss）；LayerOrderKCPUnderTLS 则先建
+	// KCP 会话再在其上做 TLS 握手（要求 KcpWithUDP 且 SecureLayer 为 tls 族）。
+	LayerOrder string
+	// DeriveAlgorithm 是 PSK 证书互验的派生算法：空值/“ECDSA” 维持 v3
+	// 默认（DeriveECDSAPrivateKey）；“RSA” 用 DeriveRSAPrivateKey 派生
+	// RSA 2048（证书须配套 GenerateRSAPSKCertificate 生成）。
+	DeriveAlgorithm string
+	// CipherSuites 是 TLS 套件白名单（透传 crypto/tls）：空值维持 v3 全量
+	// 套件；非空时仅允许清单内套件协商（建议取 ModernCipherSuiteIDs）。
+	CipherSuites []uint16
 }
+
+// LayerOrderKCPUnderTLS 表示 UDP 路径先建 KCP 会话、再在其上做 TLS 握手
+// 的叠加顺序（与默认的安全层在下、KCP 在上互补）。
+const LayerOrderKCPUnderTLS = "kcp-under-tls"
 
 // 协商旋钮的默认值常量：原跨包可变全局量降级而来，构造时快照进
 // NegotiationConfig，每会话各自持有一份、互不渗透。
@@ -239,7 +254,52 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	ctxTimeout, cancelTimeout := context.WithTimeout(ctx, time.Duration(timeout_sec)*time.Second)
 	defer cancelTimeout()
 	var keyingMaterial [32]byte
+
+	// LayerOrder 合法性前置校验：kcp-under-tls 仅在 UDP+KCP+tls 族下可用
+	kcpUnderTLS := nconn.IsUDP && cfg.KcpWithUDP && cfg.LayerOrder == LayerOrderKCPUnderTLS
+	switch cfg.LayerOrder {
+	case "":
+	case LayerOrderKCPUnderTLS:
+		if !kcpUnderTLS || !strings.HasPrefix(cfg.SecureLayer, "tls") {
+			return nil, fmt.Errorf("LayerOrder %q requires UDP + KcpWithUDP + tls SecureLayer", cfg.LayerOrder)
+		}
+	default:
+		return nil, fmt.Errorf("unknown LayerOrder: %q", cfg.LayerOrder)
+	}
 	switch {
+	case kcpUnderTLS:
+		// KCP 会话先建（doKCP 已为 tls 预留 MTU），TLS 握手压在其上
+		kcp_handshake_timeout_sec := 30
+		if cfg.ReadIdleTimeoutSecond > 0 {
+			kcp_handshake_timeout_sec = cfg.ReadIdleTimeoutSecond
+		}
+		sess_kcp, err := doKCP(ctx, cfg, nconn.ConnLayers[0], time.Duration(kcp_handshake_timeout_sec)*time.Second, logger)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				err = ctxErr
+			}
+			return nil, fmt.Errorf("failed to establish KCP session: %w", err)
+		}
+		if cfg.KcpEncryption {
+			k, err := DerivePSK(cfg.Key)
+			if err != nil {
+				return nil, fmt.Errorf("failed to derive key for keyingMaterial: %w", err)
+			}
+			copy(keyingMaterial[:], k)
+		}
+		nconn.ConnLayers = append([]net.Conn{sess_kcp}, nconn.ConnLayers...)
+		nconn.WithKCP = true
+		connStack = append(connStack, "kcp")
+
+		conn_tls, err := doTLS(ctxTimeout, cfg, nconn.ConnLayers[0], &keyingMaterial, logger)
+		if err != nil {
+			if ctxErr := ctxTimeout.Err(); ctxErr != nil {
+				err = ctxErr
+			}
+			return nil, fmt.Errorf("failed to establish TLS connection: %w", err)
+		}
+		nconn.ConnLayers = append([]net.Conn{conn_tls}, nconn.ConnLayers...)
+		connStack = append(connStack, cfg.SecureLayer)
 	case strings.HasPrefix(cfg.SecureLayer, "tls"):
 		conn_tls, err := doTLS(ctxTimeout, cfg, nconn.ConnLayers[0], &keyingMaterial, logger)
 		if err != nil {
@@ -294,7 +354,7 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	}
 
 	if nconn.IsUDP {
-		if cfg.KcpWithUDP {
+		if cfg.KcpWithUDP && !kcpUnderTLS {
 			kcp_handshake_timeout_sec := 30
 			if cfg.ReadIdleTimeoutSecond > 0 {
 				kcp_handshake_timeout_sec = cfg.ReadIdleTimeoutSecond
@@ -364,6 +424,27 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	return nconn, nil
 }
 
+// modernCipherSuiteIDs 是 AEAD 白名单（ECDHE AES-GCM、ChaCha20-Poly1305
+// 与 TLS 1.3 套件）。Go 1.25 的 tls.CipherSuites() 含 ECDHE-CBC 套件，
+// 不能直接透传，故显式枚举。
+var modernCipherSuiteIDs = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_AES_128_GCM_SHA256,
+	tls.TLS_AES_256_GCM_SHA384,
+	tls.TLS_CHACHA20_POLY1305_SHA256,
+}
+
+// ModernCipherSuiteIDs 返回现代 TLS 套件白名单（仅 AEAD：AES-GCM 与
+// ChaCha20-Poly1305），可直接填入 NegotiationConfig.CipherSuites。
+func ModernCipherSuiteIDs() []uint16 {
+	return append([]uint16(nil), modernCipherSuiteIDs...)
+}
+
 // doTLS 执行 TLS 握手（角色按 IsClient）：开放全量套件、版本由
 // SecureLayer 收窄（tls10…tls13）；PSK 形态叠加证书互验；成功后导出
 // 32 字节 keying material。
@@ -389,6 +470,10 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 		MaxVersion:               tls.VersionTLS13, // 最大支持 TLSv1.3
 		PreferServerCipherSuites: true,             // 优先使用服务器的密码套件
 	}
+	// 套件白名单旋钮：非空时透传 crypto/tls（覆盖全量默认）
+	if len(config.CipherSuites) > 0 {
+		tlsConfig.CipherSuites = config.CipherSuites
+	}
 	if config.SecureLayer == "tls10" {
 		tlsConfig.MinVersion = tls.VersionTLS10
 		tlsConfig.MaxVersion = tls.VersionTLS10
@@ -413,7 +498,7 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 		tlsConfig.Certificates = config.Certs
 		if config.Key != "" && config.KeyType == "PSK" {
 			tlsConfig.ClientAuth = tls.RequireAnyClientCert
-			tlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			tlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSKWithAlgorithm(config.Key, config.DeriveAlgorithm)
 			logger.Printf("%sPerforming TLS-S handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming TLS-S handshake...\n", config.Label)
@@ -423,7 +508,7 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 		tlsConfig.ServerName = config.TlsSNI
 		if config.Key != "" && config.KeyType == "PSK" {
 			tlsConfig.Certificates = certs
-			tlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			tlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSKWithAlgorithm(config.Key, config.DeriveAlgorithm)
 			logger.Printf("%sPerforming TLS-C handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming TLS-C handshake...\n", config.Label)
@@ -491,7 +576,7 @@ func doDTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, store
 		dtlsConfig.Certificates = config.Certs
 		if config.Key != "" && config.KeyType == "PSK" {
 			dtlsConfig.ClientAuth = dtls.RequireAnyClientCert
-			dtlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			dtlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSKWithAlgorithm(config.Key, config.DeriveAlgorithm)
 			logger.Printf("%sPerforming DTLS-S handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming DTLS-S handshake...\n", config.Label)
@@ -501,7 +586,7 @@ func doDTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, store
 		dtlsConfig.ServerName = config.TlsSNI
 		if config.Key != "" && config.KeyType == "PSK" {
 			dtlsConfig.Certificates = config.Certs
-			dtlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			dtlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSKWithAlgorithm(config.Key, config.DeriveAlgorithm)
 			logger.Printf("%sPerforming DTLS-C handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming DTLS-C handshake...\n", config.Label)
