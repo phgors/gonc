@@ -307,7 +307,7 @@ func findLocalHTTPEndpoint(message string) string {
 }
 
 func findLocalSOCKS5Endpoint(message string) string {
-	const marker = "[link-x] Listening on "
+	const marker = "[link-s5] Listening on "
 	markerStart := strings.Index(message, marker)
 	if markerStart < 0 {
 		return ""

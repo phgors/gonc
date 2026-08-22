@@ -27,7 +27,7 @@ func TestAppNetcatConfigByArgsReturnsErrorsInsteadOfExiting(t *testing.T) {
 		},
 		{
 			name:    "app mode conflicts with exec",
-			args:    []string{"-p2p", strongKey, "-httpserver", ".", "-e", ":sh"},
+			args:    []string{"-p2p", strongKey, "-httpserver", ".", "-e", ":s5s"},
 			wantErr: "cannot be used with -e",
 		},
 		{

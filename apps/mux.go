@@ -189,7 +189,7 @@ func App_mux_usage(logWriter io.Writer) {
 	fmt.Fprintln(logWriter, "Usage:")
 	fmt.Fprintln(logWriter, "   :mux socks5")
 	fmt.Fprintln(logWriter, "   :mux linkagent [-x <socks5-proxy>] [-dns <dns-server[:port]>]")
-	fmt.Fprintln(logWriter, "   :mux link <L-Config>;<R-Config> (e.g. mux link x://127.0.0.1:8000;none)")
+	fmt.Fprintln(logWriter, "   :mux link <L-Config>;<R-Config> (e.g. mux link s5://127.0.0.1:8000;none)")
 	fmt.Fprintln(logWriter, "   :mux httpserver <rootDir1> <rootDir2>... (serve multiple dirs with virtual paths)")
 	fmt.Fprintln(logWriter, "   :mux httpclient <saveDir> <remotePath>")
 	fmt.Fprintln(logWriter, "   :mux -l listen_port")
@@ -320,8 +320,8 @@ func normalizeLinkConf(conf string) (string, error) {
 
 	// 判断是否全部为数字
 	if _, err := strconv.Atoi(conf); err == nil {
-		// 是纯端口号
-		conf = fmt.Sprintf("x://0.0.0.0:%s?tproxy=1", conf)
+		// 是纯端口号，等价于 0.0.0.0 上的本地 SOCKS5 监听
+		conf = fmt.Sprintf("s5://0.0.0.0:%s", conf)
 	}
 
 	_, _, _, err := parseLinkConfig(conf) //校验
@@ -432,12 +432,11 @@ func parseLinkConfig(conf string) (string, string, url.Values, error) {
 		}
 	}
 
-	// "x" -> socks5/dynamic
-	// "f" -> forward
+	// "s5" -> 本地 SOCKS5 监听
 	// "raw" -> raw bridge (internal use)
 	// "none" -> no operation (but might carry params)
-	if baseScheme != "x" && baseScheme != "f" && baseScheme != "raw" && baseScheme != "none" {
-		return "", "", nil, fmt.Errorf("unknown scheme '%s', use x:// or f://", baseScheme)
+	if baseScheme != "s5" && baseScheme != "raw" && baseScheme != "none" {
+		return "", "", nil, fmt.Errorf("unknown scheme '%s', use s5:// or raw://", baseScheme)
 	}
 
 	user := u.User.Username()
@@ -457,17 +456,11 @@ func parseLinkConfig(conf string) (string, string, url.Values, error) {
 // linkRuntimeConfig 保存预处理后的运行参数
 // 这里的字段是从 url.Values 解析出来的，用于 runLinkListener 直接使用
 type linkRuntimeConfig struct {
-	UseTLS              bool
-	NtConfig            *secure.NegotiationConfig
-	UseTProxy           bool
-	TProxyAllowPublicIP bool
-	Username            string
-	Password            string
-	TargetHost          string
-	TargetPort          int
-	ForwardTarget       string
-	ForwardProto        string // "tcp"(默认), "udp", "all"
-	ProxyProto          string // "" 关闭；"v2" 在 stream OK 后注入 PROXY v2 头给对端透传到目标业务
+	UseTLS     bool
+	NtConfig   *secure.NegotiationConfig
+	Username   string
+	Password   string
+	ProxyProto string // "" 关闭；"v2" 在 stream OK 后注入 PROXY v2 头给对端透传到目标业务
 }
 
 // setupLinkRuntimeConfig 负责在 Accept 之前完成所有配置分析、TLS加载和参数校验
@@ -515,49 +508,10 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 
 	// 2. Scheme 特定配置分析
 	switch scheme {
-	case "x":
-		if params.Get("tproxy") == "1" {
-			cfg.UseTProxy = true
-		}
-		switch params.Get("allow") {
-		case "any", "domain":
-			cfg.TProxyAllowPublicIP = true
-		case "private":
-			cfg.TProxyAllowPublicIP = false
-		}
+	case "s5":
 		cfg.Username = params.Get("_user")
 		cfg.Password = params.Get("_password")
-
-		muxcfg.Logger.Printf("[link-x] Listening on %s (TProxy=%v)\n", ln.Addr().String(), cfg.UseTProxy)
-		if cfg.UseTProxy {
-			donotUsePublicMagicDNS, targetIpPref := IsValidABC0IP(MagicDNServer)
-			if donotUsePublicMagicDNS {
-				muxcfg.Logger.Printf("   TProxy Format: 127.1.13.61:%s -> %s.1:3389\n", actualListenPort, targetIpPref)
-			} else {
-				muxcfg.Logger.Printf("   TProxy Format: 10.0.0.1-3389.%s:%s -> 10.0.0.1:3389\n", MagicDNServer, actualListenPort)
-			}
-		}
-	case "f":
-		cfg.ForwardTarget = params.Get("to")
-		if cfg.ForwardTarget == "" {
-			return nil, fmt.Errorf("missing 'to' parameter for forward mode (f://)")
-		}
-		var pStr string
-		cfg.TargetHost, pStr, err = net.SplitHostPort(cfg.ForwardTarget)
-		if err != nil {
-			return nil, fmt.Errorf("invalid target address '%s': %v", cfg.ForwardTarget, err)
-		}
-		cfg.TargetPort, _ = strconv.Atoi(pStr)
-		cfg.ForwardProto = params.Get("proto")
-		if cfg.ForwardProto == "" {
-			cfg.ForwardProto = "tcp"
-		}
-		switch cfg.ForwardProto {
-		case "tcp", "udp", "all":
-		default:
-			return nil, fmt.Errorf("invalid proto '%s', use tcp/udp/all", cfg.ForwardProto)
-		}
-		muxcfg.Logger.Printf("[link-f] Listening on %s -> Forward to %s (proto=%s)\n", ln.Addr().String(), cfg.ForwardTarget, cfg.ForwardProto)
+		muxcfg.Logger.Printf("[link-s5] Listening on %s\n", ln.Addr().String())
 	case "raw":
 		muxcfg.Logger.Printf("[listen] Listening on %s\n", ln.Addr().String())
 		if params.Get("mode") == "httpserver" {
@@ -586,31 +540,13 @@ func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Liste
 		ln.Close()
 	}()
 
-	// 启动 UDP 转发（f:// 模式，proto=udp 或 proto=all）
-	if scheme == "f" && (rtConfig.ForwardProto == "udp" || rtConfig.ForwardProto == "all") {
-		go startUDPForward(muxcfg, session, ln.Addr().String(), rtConfig.TargetHost, rtConfig.TargetPort, doneChan)
-	}
-
-	// 如果是纯 UDP 模式，不需要 TCP accept 循环
-	if scheme == "f" && rtConfig.ForwardProto == "udp" {
-		<-doneChan
-		return nil
-	}
-
-	// 启动 UDP 透明代理（与 TCP 监听并行）
-	if scheme == "x" && rtConfig.UseTProxy {
-		_, portStr, _ := net.SplitHostPort(ln.Addr().String())
-		listenPort, _ := strconv.Atoi(portStr)
-		go startUDPTProxy(muxcfg, session, listenPort, rtConfig.TProxyAllowPublicIP, doneChan)
-	}
-
-	handleConn := func(c net.Conn, magicIP string) {
+	handleConn := func(c net.Conn) {
 		// tls处理
 		var keyingMaterial [32]byte
 		if rtConfig.UseTLS {
 			nconn, err := secure.DoNegotiation(rtConfig.NtConfig, c, io.Discard)
 			if err != nil {
-				muxcfg.Logger.Println("[link-x] TLS negotiation failed:", err)
+				muxcfg.Logger.Println("[link-s5] TLS negotiation failed:", err)
 				c.Close()
 				return
 			}
@@ -635,24 +571,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Liste
 			return
 		}
 
-		cmd := ""
-		tHost := rtConfig.TargetHost
-		tPort := rtConfig.TargetPort
-
-		if scheme == "f" {
-			cmd = "T-CONNECT"
-		} else {
-			// x://
-			if rtConfig.UseTProxy && magicIP != "" {
-				cmd = "T-CONNECT"
-				tHost, tPort, err = DNSLookupMagicIP(magicIP, rtConfig.TProxyAllowPublicIP)
-				if err != nil {
-					muxcfg.Logger.Println("MagicIP lookup failed:", err)
-					return
-				}
-			}
-		}
-
+		// s5://：由 ServeProxyOnTunnel 与本地应用完成 SOCKS5 握手
 		var proxyHeader []byte
 		if rtConfig.ProxyProto == "v2" {
 			proxyHeader = BuildProxyV2HeaderFromConns(c)
@@ -661,7 +580,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Liste
 			}
 		}
 
-		ServeProxyOnTunnel(&s5config, c, keyingMaterial, streamWithCloseWrite, cmd, tHost, tPort, proxyHeader)
+		ServeProxyOnTunnel(&s5config, c, keyingMaterial, streamWithCloseWrite, proxyHeader)
 	}
 
 	for {
@@ -678,21 +597,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Liste
 			}
 		}
 
-		// 透明代理 IP 过滤 (逻辑保留)
-		localMagicTargetIP := ""
-		if scheme == "x" && rtConfig.UseTProxy {
-			rhost, _, err := net.SplitHostPort(conn.RemoteAddr().String())
-			if err != nil || !strings.HasPrefix(rhost, "127.") {
-				conn.Close()
-				continue // Only accept 127.x
-			}
-			lhost, _, _ := net.SplitHostPort(conn.LocalAddr().String())
-			if lhost != "127.0.0.1" {
-				localMagicTargetIP = lhost
-			}
-		}
-
-		go handleConn(conn, localMagicTargetIP)
+		go handleConn(conn)
 	}
 }
 
@@ -778,8 +683,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 	}()
 
 	if lScheme != "none" {
-		enableTProxy := (lScheme == "x" && lParams.Get("tproxy") == "1")
-		ln, err := prepareLocalListener(lHost, enableTProxy)
+		ln, err := prepareLocalListener(lHost)
 		if err != nil {
 			return fmt.Errorf("local bind failed: %v", err)
 		}
@@ -838,15 +742,13 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 	// ============================================
 	if peerModeStr == "linkagent" {
 		// 构造虚拟配置：
-		// L = x://port?tproxy=1 (如果不含冒号) 或 x://port
-		// R = none
+		// L = s5://port（本地 SOCKS5 监听），R = none
 		lConf := ""
 		if !strings.Contains(cfg.Port, ":") {
-			// 隐式 TProxy，IP 需要是 0.0.0.0
-			lConf = fmt.Sprintf("x://0.0.0.0:%s?tproxy=1", cfg.Port)
+			lConf = fmt.Sprintf("s5://0.0.0.0:%s", cfg.Port)
 		} else {
-			// 标准地址，如果是 x:// 模式，用户 -l :8080 实际上就是 x://:8080
-			lConf = fmt.Sprintf("x://%s", cfg.Port)
+			// 标准地址，用户 -l :8080 实际上就是 s5://:8080
+			lConf = fmt.Sprintf("s5://%s", cfg.Port)
 		}
 		rConf := "none"
 
@@ -874,14 +776,9 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 
 	var scheme string
 	params := make(url.Values)
-	useTProxy := false
 
 	if strings.HasPrefix(peerModeStr, "socks5") {
-		scheme = "x"
-		if !strings.Contains(cfg.Port, ":") {
-			useTProxy = true
-			params.Set("tproxy", "1")
-		}
+		scheme = "s5"
 	} else {
 		scheme = "raw"
 		if peerModeStr == "httpserver" {
@@ -889,7 +786,7 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 		}
 	}
 
-	ln, err := prepareLocalListener(cfg.Port, useTProxy)
+	ln, err := prepareLocalListener(cfg.Port)
 	if err != nil {
 		return fmt.Errorf("local listen failed: %v", err)
 	}
@@ -990,8 +887,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 		// -------------------------------------------------------------
 
 		// 3.1 绑定端口
-		enableTProxy := (rScheme == "x" && rParams.Get("tproxy") == "1")
-		ln, err = prepareLocalListener(rHost, enableTProxy)
+		ln, err = prepareLocalListener(rHost)
 		if err != nil {
 			cfg.SessionConn.Write([]byte(fmt.Sprintf("ERROR: bind failed: %v\n", err)))
 			return err
@@ -1145,7 +1041,7 @@ func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session interface{}, loc
 }
 
 // prepareLocalListener 负责绑定本地端口
-func prepareLocalListener(listenAddrConf string, enableTProxy bool) (net.Listener, error) {
+func prepareLocalListener(listenAddrConf string) (net.Listener, error) {
 	network := "tcp"
 	laddr := listenAddrConf
 
@@ -1168,17 +1064,8 @@ func prepareLocalListener(listenAddrConf string, enableTProxy bool) (net.Listene
 		}
 	}
 
-	if enableTProxy {
-		if host != "" && host != "0.0.0.0" {
-			return nil, fmt.Errorf("tproxy mode requires bind address 0.0.0.0, but got '%s'", host)
-		}
-		if host == "" {
-			host = "0.0.0.0"
-		}
-	} else {
-		if host == "" && noColons {
-			host = "127.0.0.1"
-		}
+	if host == "" && noColons {
+		host = "127.0.0.1"
 	}
 
 	laddr = net.JoinHostPort(host, port)

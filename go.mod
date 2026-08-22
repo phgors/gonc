@@ -3,7 +3,6 @@ module github.com/threatexpert/gonc/v2
 go 1.25.0
 
 require (
-	github.com/creack/pty v1.1.24
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/hashicorp/yamux v0.1.2
 	github.com/klauspost/compress v1.19.0
@@ -11,7 +10,6 @@ require (
 	github.com/pion/dtls/v3 v3.1.5
 	github.com/pion/stun/v3 v3.1.6
 	github.com/pkg/errors v0.9.1
-	github.com/threatexpert/go-winpty v1.0.3
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0
 	github.com/xtaci/kcp-go/v5 v5.6.72
 	github.com/xtaci/smux v1.5.57
@@ -19,7 +17,6 @@ require (
 	golang.org/x/crypto v0.53.0
 	golang.org/x/net v0.56.0
 	golang.org/x/sys v0.46.0
-	golang.org/x/term v0.44.0
 )
 
 require (
@@ -46,6 +43,7 @@ require (
 	golang.org/x/mobile v0.0.0-20260611195102-4dd8f1dbf5d2 // indirect
 	golang.org/x/mod v0.37.0 // indirect
 	golang.org/x/sync v0.21.0 // indirect
+	golang.org/x/term v0.44.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 	golang.org/x/tools v0.46.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect

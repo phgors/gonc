@@ -14,17 +14,17 @@ func TestFindLocalSOCKS5Endpoint(t *testing.T) {
 	}{
 		{
 			name:    "unspecified IPv4 maps to loopback",
-			message: "20260626 [:mux] [link-x] Listening on 0.0.0.0:8888 (TProxy=true)",
+			message: "20260626 [:mux] [link-s5] Listening on 0.0.0.0:8888",
 			want:    "socks5://127.0.0.1:8888",
 		},
 		{
 			name:    "specific IPv4 is preserved",
-			message: "20260626 [:mux] [link-x] Listening on 192.168.1.10:8888 (TProxy=true)",
+			message: "20260626 [:mux] [link-s5] Listening on 192.168.1.10:8888",
 			want:    "socks5://192.168.1.10:8888",
 		},
 		{
 			name:    "unspecified IPv6 maps to loopback",
-			message: "20260626 [:mux] [link-x] Listening on [::]:8888 (TProxy=false)",
+			message: "20260626 [:mux] [link-s5] Listening on [::]:8888",
 			want:    "socks5://[::1]:8888",
 		},
 		{
@@ -46,7 +46,7 @@ func TestTunnelReadyWaitsForLocalServiceStarted(t *testing.T) {
 	cb := &recordingCallback{}
 	writer := &callbackWriter{cb: cb, side: "tunnel"}
 
-	if _, err := writer.Write([]byte("[link-x] Listening on 0.0.0.0:8888 (TProxy=true)")); err != nil {
+	if _, err := writer.Write([]byte("[link-s5] Listening on 0.0.0.0:8888")); err != nil {
 		t.Fatal(err)
 	}
 	if cb.ready != "" {
@@ -65,7 +65,7 @@ func TestTunnelReadyCanFireAfterReconnect(t *testing.T) {
 	cb := &recordingCallback{}
 	writer := &callbackWriter{cb: cb, side: "tunnel"}
 
-	if _, err := writer.Write([]byte("[link-x] Listening on 127.0.0.1:8888 (TProxy=false)")); err != nil {
+	if _, err := writer.Write([]byte("[link-s5] Listening on 127.0.0.1:8888")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := writer.Write([]byte("[link] Local service started.")); err != nil {
@@ -82,7 +82,7 @@ func TestTunnelReadyCanFireAfterReconnect(t *testing.T) {
 		t.Fatalf("duplicate Local service started fired Ready count=%d, want 1", cb.readyCount)
 	}
 
-	if _, err := writer.Write([]byte("[link-x] Listening on 127.0.0.1:9999 (TProxy=false)")); err != nil {
+	if _, err := writer.Write([]byte("[link-s5] Listening on 127.0.0.1:9999")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := writer.Write([]byte("[link] Local service started.")); err != nil {

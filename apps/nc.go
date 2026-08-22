@@ -31,7 +31,6 @@ import (
 	"github.com/threatexpert/gonc/v2/misc"
 	"github.com/threatexpert/gonc/v2/netx"
 	"github.com/threatexpert/gonc/v2/secure"
-	"golang.org/x/term"
 )
 
 var (
@@ -62,9 +61,6 @@ type AppNetcatConfig struct {
 	arg_proxyc_Config     *ProxyClientConfig
 	arg_proxyc_Client     *ProxyClient // 预构建的代理客户端（用于链式代理）
 	fallbackRelayMode     bool
-	app_sh_args           string
-	app_sh_Config         *PtyShellConfig
-	app_tp_Config         *AppTPConfig
 	app_pr_args           string
 	app_pr_Config         *AppPortRotateConfig
 	app_br_args           string
@@ -73,7 +69,6 @@ type AppNetcatConfig struct {
 	app_httpserver_Config *AppHttpServerConfig
 
 	accessControl *acl.ACL
-	term_oldstat  *term.State
 
 	proxyProt            string
 	proxyAddr            string
@@ -106,7 +101,6 @@ type AppNetcatConfig struct {
 	progressEnabled      bool
 	runCmd               string
 	keepOpen             bool
-	enablePty            bool
 	useSTUN              bool
 	stunSrv              string
 	mqttServers          string
@@ -241,7 +235,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.progressEnabled, "progress", false, "show transfer progress")
 	fs.StringVar(&config.runCmd, "exec", "", "runs a built-in app (\":mux\", \":s5s\", ...) for each connection")
 	fs.BoolVar(&config.keepOpen, "keep-open", false, "keep listening after client disconnects")
-	fs.BoolVar(&config.enablePty, "pty", false, "put the terminal into raw mode")
 	fs.BoolVar(&config.useSTUN, "stun", false, "use STUN to discover public IP")
 	fs.StringVar(&config.autoP2P, "p2p", "", "P2P session key (or @file). Auto try UDP/TCP via NAT traversal")
 	fs.StringVar(&config.p2pReportURL, "p2p-report-url", "", "API for reporting P2P status")
@@ -286,7 +279,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.appMuxListenMode, "browser", false, "alias for -httplocal")
 	fs.StringVar(&config.app_mux_args, ":mux", "-", "enable and config :mux for dynamic service")
 	fs.StringVar(&config.app_s5s_args, ":s5s", "-", "enable and config :s5s for dynamic service")
-	fs.StringVar(&config.app_sh_args, ":sh", "-", "enable and config :sh for dynamic service")
 	fs.StringVar(&config.app_pr_args, ":pr", "-", "enable and config :pr for dynamic service")
 	fs.StringVar(&config.app_br_args, ":br", "-", "enable and config :br for dynamic service")
 	fs.StringVar(&config.app_httpserver_args, ":httpserver", "-", "enable and config :httpserver for dynamic service")
@@ -296,7 +288,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	//<----- Global flags
 	fs.StringVar(&config.stunSrv, "stunsrv", strings.Join(easyp2p.STUNServers, ","), "STUN server list, comma-separated (e.g. stun1,stun2) or '@<file>' or 'URL<http:// or https://>' with one server per line")
 	fs.StringVar(&config.mqttServers, "mqttsrv", strings.Join(easyp2p.MQTTBrokerServers, ","), "MQTT servers")
-	fs.StringVar(&MagicDNServer, "magicdns", MagicDNServer, "MagicDNServer")
 	disableCompress := fs.Bool("no-compress", false, "disable compression for http download")
 	VarhttpDownloadNoCompress = disableCompress
 	fs.StringVar(&easyp2p.TopicExchange, "mqtt-nat-topic", easyp2p.TopicExchange, "")
@@ -521,7 +512,7 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	}
 
 	if isLocalMuxMode(config) && config.muxLocalListener == nil && config.muxLocalPort != "-" {
-		ln, err := prepareLocalListener(config.muxLocalPort, false)
+		ln, err := prepareLocalListener(config.muxLocalPort)
 		if err != nil {
 			config.Logger.Printf("Error starting local mux listener on %s: %v\n", config.muxLocalPort, err)
 			return 1
@@ -709,9 +700,6 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 		}
 		if err == nil && ncconfig.app_s5s_args != "-" {
 			err = preinitBuiltinAppConfig(ncconfig, ":s5s "+ncconfig.app_s5s_args)
-		}
-		if err == nil && ncconfig.app_sh_args != "-" {
-			err = preinitBuiltinAppConfig(ncconfig, ":sh "+ncconfig.app_sh_args)
 		}
 		if err == nil && ncconfig.app_pr_args != "-" {
 			err = preinitBuiltinAppConfig(ncconfig, ":pr "+ncconfig.app_pr_args)
@@ -2332,8 +2320,6 @@ func usage_full(argv0 string, fs *flag.FlagSet) {
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":mux", "Stream-multiplexing proxy")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5s", "SOCKS5 server")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5c", "SOCKS5 client")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":sh", "pseudo-terminal shell")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":tp", "transparent proxy")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":httpserver", "HTTP file server")
 	fmt.Fprintln(fs.Output(), "")
 	fmt.Fprintln(fs.Output(), "To get help for a built-in command, run:")
@@ -2352,10 +2338,6 @@ func usage_less(logWriter io.Writer, argv0 string) {
 func conflictCheck(ncconfig *AppNetcatConfig) int {
 	if ncconfig.useMQTTWait && ncconfig.useMQTTHello {
 		ncconfig.Logger.Printf("-mqtt-wait and -mqtt-hello cannot be used together\n")
-		return 1
-	}
-	if ncconfig.enablePty && ncconfig.enableCRLF {
-		ncconfig.Logger.Printf("-pty and -C cannot be used together\n")
 		return 1
 	}
 	if ncconfig.proxyAddr != "" && ncconfig.useSTUN {
@@ -2470,10 +2452,6 @@ func preinitBuiltinAppConfig(ncconfig *AppNetcatConfig, commandline string) erro
 		}
 	case ":s5c":
 		ncconfig.app_s5c_Config, err = AppS5CConfigByArgs(ncconfig.LogWriter, args[1:])
-	case ":sh":
-		ncconfig.app_sh_Config, err = PtyShellConfigByArgs(ncconfig.LogWriter, args[1:])
-	case ":tp":
-		ncconfig.app_tp_Config, err = AppTPConfigByArgs(ncconfig.LogWriter, args[1:])
 	case ":pr":
 		ncconfig.app_pr_Config, err = AppPortRotateConfigByArgs(ncconfig.LogWriter, args[1:])
 	case ":br":
@@ -2777,26 +2755,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 			output = pipeConn.Out
 			defer pipeConn.Close()
 			go App_s5c_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.app_s5c_Config, stats_in, stats_out)
-		} else if builtinApp == ":sh" {
-			if ncconfig.app_sh_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			go App_shell_main_withconfig(pipeConn, ncconfig.app_sh_Config)
-		} else if builtinApp == ":tp" {
-			if ncconfig.app_tp_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			go App_tp_main_withconfig(pipeConn, ncconfig.app_tp_Config)
 		} else if builtinApp == ":pr" {
 			if ncconfig.app_pr_Config == nil {
 				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
@@ -2846,18 +2804,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	abort := make(chan struct{})
 	connWriter := io.Writer(nconn)
 	outputWriter := io.Writer(output)
-	resizeStop := make(chan struct{})
-	var resizeStopOnce sync.Once
-	var resizeStartOnce sync.Once
-	if ncconfig.enablePty {
-		lockedConnWriter := &lockedWriter{w: nconn}
-		connWriter = lockedConnWriter
-		outputWriter = newPtyshCapsOutputWriter(output, func(sid []byte) {
-			resizeStartOnce.Do(func() {
-				go startPtyshResizeSender(resizeStop, lockedConnWriter, sid, ncconfig.Logger)
-			})
-		})
-	}
 	inExited := make(chan struct{})  //
 	outExited := make(chan struct{}) //
 	wg.Add(2)
@@ -2868,23 +2814,12 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 
 		info, err := os.Stdin.Stat()
 		if err == nil && info.Mode()&os.ModeCharDevice != 0 && !binaryInputMode {
-			if ncconfig.enablePty {
-				ncconfig.term_oldstat, err = term.MakeRaw(int(os.Stdin.Fd()))
-				if err != nil {
-					ncconfig.Logger.Printf("MakeRaw error: %v\n", err)
-					return
-				}
-				defer term.Restore(int(os.Stdin.Fd()), ncconfig.term_oldstat)
-				copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0)
-			} else {
-				copyCharDeviceWithProgress(ncconfig, nconn, input, stats_out)
-			}
+			copyCharDeviceWithProgress(ncconfig, nconn, input, stats_out)
 		} else {
 			copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0)
 		}
 
 		time.Sleep(1 * time.Second)
-		resizeStopOnce.Do(func() { close(resizeStop) })
 		nconn.CloseWrite()
 		//ncconfig.Logger.Printf("PID:%d (%s) conn-write routine completed.\n", os.Getpid(), nconn.RemoteAddr().String())
 	}()
@@ -2920,11 +2855,7 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	}
 
 	//ncconfig.Logger.Printf("PID:%d (%s) closing nconn...\n", os.Getpid(), nconn.RemoteAddr().String())
-	resizeStopOnce.Do(func() { close(resizeStop) })
 	nconn.Close()
-	if ncconfig.term_oldstat != nil {
-		term.Restore(int(os.Stdin.Fd()), ncconfig.term_oldstat)
-	}
 	//ncconfig.Logger.Printf("PID:%d (%s) connection done.\n", os.Getpid(), nconn.RemoteAddr().String())
 	return 0
 }
@@ -3017,7 +2948,7 @@ func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.C
 	if isLocalMuxMode(ncconfig) {
 		isClient = true
 		if ncconfig.muxLocalListener == nil && ncconfig.muxLocalPort != "-" {
-			ln, err := prepareLocalListener(ncconfig.muxLocalPort, false)
+			ln, err := prepareLocalListener(ncconfig.muxLocalPort)
 			if err != nil {
 				ncconfig.Logger.Printf("Error starting local mux listener on %s: %v\n", ncconfig.muxLocalPort, err)
 				return 1

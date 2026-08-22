@@ -1,6 +1,6 @@
 package apps
 
-// 链路隧道（:mux link x://...;none ↔ :mux linkagent）内 SOCKS5 的端到端特征化测试。
+// 链路隧道（:mux link s5://...;none ↔ :mux linkagent）内 SOCKS5 的端到端特征化测试。
 // 两侧 mux 会话运行在同一对 net.Pipe 上，入口监听与目标 echo 均为回环地址，
 // 不依赖真实网络/真实代理/真实 broker。
 
@@ -81,7 +81,7 @@ func awaitTCPReady(t *testing.T, addr string) {
 
 func TestMuxTunnel_Socks5ConnectRoundtrip(t *testing.T) {
 	echoAddr := startTCPEcho(t)
-	entryAddr := startLinkTunnelOverPipe(t, "x://127.0.0.1:%d", nil)
+	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", nil)
 
 	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
@@ -100,7 +100,7 @@ func TestMuxTunnel_Socks5Auth(t *testing.T) {
 	echoAddr := startTCPEcho(t)
 
 	t.Run("correct credentials", func(t *testing.T) {
-		entryAddr := startLinkTunnelOverPipe(t, "x://carol:s3cret@127.0.0.1:%d", nil)
+		entryAddr := startLinkTunnelOverPipe(t, "s5://carol:s3cret@127.0.0.1:%d", nil)
 		pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "carol", "s3cret"))
 		if err != nil {
 			t.Fatalf("NewProxyClient: %v", err)
@@ -115,7 +115,7 @@ func TestMuxTunnel_Socks5Auth(t *testing.T) {
 	})
 
 	t.Run("wrong credentials", func(t *testing.T) {
-		entryAddr := startLinkTunnelOverPipe(t, "x://carol:s3cret@127.0.0.1:%d", nil)
+		entryAddr := startLinkTunnelOverPipe(t, "s5://carol:s3cret@127.0.0.1:%d", nil)
 		pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "carol", "nope"))
 		if err != nil {
 			t.Fatalf("NewProxyClient: %v", err)
@@ -129,7 +129,7 @@ func TestMuxTunnel_Socks5Auth(t *testing.T) {
 
 func TestMuxTunnel_ConnectFailurePropagatesToClient(t *testing.T) {
 	closedPort := reserveLoopbackPort(t)
-	entryAddr := startLinkTunnelOverPipe(t, "x://127.0.0.1:%d", nil)
+	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", nil)
 
 	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
@@ -146,7 +146,7 @@ func TestMuxTunnel_ConnectFailurePropagatesToClient(t *testing.T) {
 
 func TestMuxTunnel_UDPAssociateRoundtrip(t *testing.T) {
 	udpEcho := startUDPEcho(t)
-	entryAddr := startLinkTunnelOverPipe(t, "x://127.0.0.1:%d", nil)
+	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", nil)
 
 	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
@@ -221,7 +221,7 @@ func TestMuxTunnel_DNSHijackWhenUpstreamLacksUDP(t *testing.T) {
 	upstreamAddr := startS5SListener(t, upstreamCfg)
 	upstreamHost, upstreamPort, _ := net.SplitHostPort(upstreamAddr)
 
-	entryAddr := startLinkTunnelOverPipe(t, "x://127.0.0.1:%d", func(agentCfg *AppMuxConfig) {
+	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", func(agentCfg *AppMuxConfig) {
 		agentCfg.LinkAgentUpstreamConfig = &ProxyClientConfig{
 			Logger:     log.New(io.Discard, "", 0),
 			Prot:       "socks5",

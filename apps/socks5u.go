@@ -638,15 +638,13 @@ func ReadProxyV2Header(r io.Reader) (raw []byte, src, dst *net.TCPAddr, err erro
 }
 
 // handleTCPConnectViaTunnel 处理 TCP CONNECT 命令并通过隧道转发
-func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunnelStream net.Conn, transparent bool, targetHost string, targetPort int, proxyHeader []byte) error {
+func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunnelStream net.Conn, targetHost string, targetPort int, proxyHeader []byte) error {
 	// 发送代理请求给远端: "tcp://target_host:target_port\n"
 	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 	requestLine := fmt.Sprintf("%s%s\n", TUNNEL_REQ_TCP, targetAddr)
 	_, err := tunnelStream.Write([]byte(requestLine))
 	if err != nil {
-		if !transparent {
-			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
-		}
+		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("write tunnel request error: %w", err)
 	}
 	config.Logger.Printf("TCP: %s->%s connecting...", clientConn.RemoteAddr().String(), targetAddr)
@@ -656,18 +654,14 @@ func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunne
 	responseLine, err := netx.ReadString(tunnelStream, '\n', 1024)
 	if err != nil {
 		config.Logger.Printf("%s->%s error: %v", clientConn.RemoteAddr().String(), targetAddr, err)
-		if !transparent {
-			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
-		}
+		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("read tunnel response error: %w", err)
 	}
 	responseLine = strings.TrimSpace(responseLine)
 
 	if !strings.HasPrefix(responseLine, "OK") {
 		config.Logger.Printf("%s->%s failed: %s", clientConn.RemoteAddr().String(), targetAddr, responseLine)
-		if !transparent {
-			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0) // 根据远端错误细化SOCKS5错误码
-		}
+		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0) // 根据远端错误细化SOCKS5错误码
 		return fmt.Errorf("tunnel TCP connect failed: %s", responseLine)
 	}
 
@@ -684,9 +678,7 @@ func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunne
 	// 但在这里，连接目标在远端，所以我们通常返回代理服务器本身的地址（即 0.0.0.0:0 或本地监听地址）
 	// 或者为了更严谨，可以要求远端在OK后回传其绑定的地址和端口。
 	// 这里简化，返回 0.0.0.0:0
-	if !transparent {
-		sendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
-	}
+	sendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
 	tunnelStream.SetReadDeadline(time.Time{})
 
 	bidirectionalCopy(clientConn, tunnelStream)
@@ -1234,7 +1226,7 @@ func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 	return nil
 }
 
-func ServeProxyOnTunnel(config *Socks5uConfig, conn net.Conn, keyingMaterial [32]byte, stream net.Conn, cmd, targetHost string, targetPort int, proxyHeader []byte) {
+func ServeProxyOnTunnel(config *Socks5uConfig, conn net.Conn, keyingMaterial [32]byte, stream net.Conn, proxyHeader []byte) {
 	/*
 		conn 是本地应用接入的客户端连接
 		stream 是通过mux申请下来的一个channel
@@ -1245,93 +1237,93 @@ func ServeProxyOnTunnel(config *Socks5uConfig, conn net.Conn, keyingMaterial [32
 	config.Logger.Printf("New client connected from %s", conn.RemoteAddr())
 	var err error
 	var httpreq *http.Request
+	var cmd string
+	var targetHost string
+	var targetPort int
 
-	if cmd == "" {
-		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 
-		bufConn := netx.NewBufferedConn(conn)
-		head, err := bufConn.Reader.Peek(1)
-		if err != nil {
-			config.Logger.Printf("Peek from %s error : %v", conn.RemoteAddr(), err)
-			return
-		} else if len(head) == 0 {
-			return
-		}
-
-		// 判断协议并分流
-		switch head[0] {
-		case 0x05:
-			// 1. SOCKS5 握手
-			s5auth := Socks5AuthConfig{
-				AuthenticateUser: nil,
-			}
-			if config.Username != "" || config.Password != "" {
-				s5auth.AuthenticateUser = func(u, p string) bool {
-					return u == config.Username && p == config.Password
-				}
-			}
-			err = handleSocks5Handshake(bufConn, &s5auth)
-			if err != nil {
-				config.Logger.Printf("SOCKS5 handshake failed for %s: %v", conn.RemoteAddr(), err)
-				return
-			}
-
-			// 2. SOCKS5 请求 (TCP CONNECT 或 UDP ASSOCIATE)
-			req, err := handleSocks5Request(bufConn)
-			if err != nil {
-				config.Logger.Printf("SOCKS5 request failed for %s: %v", conn.RemoteAddr(), err)
-				return
-			}
-
-			cmd = req.Command
-			targetHost, targetPort = req.Host, req.Port
-			conn = bufConn
-		default:
-			req, err := handleHTTPProxyHandShake(bufConn, config.Username, config.Password)
-			if err != nil {
-				config.Logger.Printf("HTTP handshake failed for %s: %v", conn.RemoteAddr(), err)
-				return
-			}
-			if req.Method == http.MethodConnect {
-				cmd = "HTTP-CONNECT"
-				// 提取 Host 和 Port
-				host, portStr, err := net.SplitHostPort(req.Host)
-				if err != nil {
-					// 如果只有域名没有端口，默认 443
-					host = req.Host
-					portStr = "443"
-				}
-				targetHost = host
-				targetPort, _ = strconv.Atoi(portStr)
-			} else {
-				// 普通 HTTP 请求 (GET http://example.com/...)
-				cmd = "HTTP-REQ"
-
-				// 规范化 URL
-				if req.URL.Scheme == "" {
-					req.URL.Scheme = "http"
-				}
-				if req.URL.Host == "" {
-					req.URL.Host = req.Host
-				}
-
-				targetHost = req.URL.Hostname()
-				targetPortStr := req.URL.Port()
-				if targetPortStr == "" {
-					targetPortStr = "80"
-				}
-				targetPort, _ = strconv.Atoi(targetPortStr)
-				httpreq = req
-			}
-			conn = bufConn
-		}
-		conn.SetReadDeadline(time.Time{})
+	bufConn := netx.NewBufferedConn(conn)
+	head, err := bufConn.Reader.Peek(1)
+	if err != nil {
+		config.Logger.Printf("Peek from %s error : %v", conn.RemoteAddr(), err)
+		return
+	} else if len(head) == 0 {
+		return
 	}
 
+	// 判断协议并分流
+	switch head[0] {
+	case 0x05:
+		// 1. SOCKS5 握手
+		s5auth := Socks5AuthConfig{
+			AuthenticateUser: nil,
+		}
+		if config.Username != "" || config.Password != "" {
+			s5auth.AuthenticateUser = func(u, p string) bool {
+				return u == config.Username && p == config.Password
+			}
+		}
+		err = handleSocks5Handshake(bufConn, &s5auth)
+		if err != nil {
+			config.Logger.Printf("SOCKS5 handshake failed for %s: %v", conn.RemoteAddr(), err)
+			return
+		}
+
+		// 2. SOCKS5 请求 (TCP CONNECT 或 UDP ASSOCIATE)
+		req, err := handleSocks5Request(bufConn)
+		if err != nil {
+			config.Logger.Printf("SOCKS5 request failed for %s: %v", conn.RemoteAddr(), err)
+			return
+		}
+
+		cmd = req.Command
+		targetHost, targetPort = req.Host, req.Port
+		conn = bufConn
+	default:
+		req, err := handleHTTPProxyHandShake(bufConn, config.Username, config.Password)
+		if err != nil {
+			config.Logger.Printf("HTTP handshake failed for %s: %v", conn.RemoteAddr(), err)
+			return
+		}
+		if req.Method == http.MethodConnect {
+			cmd = "HTTP-CONNECT"
+			// 提取 Host 和 Port
+			host, portStr, err := net.SplitHostPort(req.Host)
+			if err != nil {
+				// 如果只有域名没有端口，默认 443
+				host = req.Host
+				portStr = "443"
+			}
+			targetHost = host
+			targetPort, _ = strconv.Atoi(portStr)
+		} else {
+			// 普通 HTTP 请求 (GET http://example.com/...)
+			cmd = "HTTP-REQ"
+
+			// 规范化 URL
+			if req.URL.Scheme == "" {
+				req.URL.Scheme = "http"
+			}
+			if req.URL.Host == "" {
+				req.URL.Host = req.Host
+			}
+
+			targetHost = req.URL.Hostname()
+			targetPortStr := req.URL.Port()
+			if targetPortStr == "" {
+				targetPortStr = "80"
+			}
+			targetPort, _ = strconv.Atoi(targetPortStr)
+			httpreq = req
+		}
+		conn = bufConn
+	}
+	conn.SetReadDeadline(time.Time{})
+
 	switch cmd {
-	case "CONNECT", "T-CONNECT":
-		transparent := cmd == "T-CONNECT"
-		err = handleTCPConnectViaTunnel(config, conn, stream, transparent, targetHost, targetPort, proxyHeader)
+	case "CONNECT":
+		err = handleTCPConnectViaTunnel(config, conn, stream, targetHost, targetPort, proxyHeader)
 	case "HTTP-CONNECT":
 		err = handleHTTPConnectViaTunnel(config, conn, stream, targetHost, targetPort, proxyHeader)
 	case "HTTP-REQ":
