@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	// ivSize 是 AES-CTR 每流/每包 IV 的长度（即块大小 16 字节）。
 	ivSize = aes.BlockSize
 )
 
@@ -43,6 +44,8 @@ func putBuffer(b []byte) {
 
 // --- SecureStreamConn ---
 
+// SecureStreamConn 是 ss 形态的流式加密连接（AES-256-CTR）：首写前置
+// IV、此后密钥流连续加密；首读先取对端 IV 再连续解密。
 type SecureStreamConn struct {
 	conn net.Conn
 	key  [32]byte
@@ -59,6 +62,7 @@ type SecureStreamConn struct {
 	bufIV [ivSize]byte
 }
 
+// NewSecureStreamConn 构造流式加密连接（密钥须为 32 字节 AES-256）。
 func NewSecureStreamConn(conn net.Conn, key [32]byte) (*SecureStreamConn, error) {
 	// 提前初始化 Block，因为 Key 是不变的
 	block, err := aes.NewCipher(key[:])
@@ -72,6 +76,7 @@ func NewSecureStreamConn(conn net.Conn, key [32]byte) (*SecureStreamConn, error)
 	}, nil
 }
 
+// Write 加密并发送：首次写发送 IV+密文，之后仅密文（密钥流连续）。
 func (s *SecureStreamConn) Write(p []byte) (int, error) {
 	var err error
 	var firstWrite bool
@@ -117,6 +122,7 @@ func (s *SecureStreamConn) Write(p []byte) (int, error) {
 	return s.WriteFull(buf)
 }
 
+// WriteFull 循环写直到全部发出（应对底层连接的部分写）。
 func (s *SecureStreamConn) WriteFull(data []byte) (int, error) {
 	total := 0
 	for total < len(data) {
@@ -129,6 +135,7 @@ func (s *SecureStreamConn) WriteFull(data []byte) (int, error) {
 	return total, nil
 }
 
+// Read 读取并解密：首次读先取 16 字节 IV 初始化解密流，之后原地解密。
 func (s *SecureStreamConn) Read(p []byte) (int, error) {
 	var err error
 	s.readOnce.Do(func() {
@@ -173,12 +180,15 @@ func (s *SecureStreamConn) SetWriteDeadline(t time.Time) error { return s.conn.S
 
 // --- SecurePacketConn ---
 
+// SecurePacketConn 是 dss 形态的包加密连接（AES-CTR 逐包独立 IV），
+// 适配 UDP 语义（包内 IV 前置）。
 type SecurePacketConn struct {
 	conn  net.Conn
 	key   [32]byte
-	block cipher.Block // 优化：缓存 block
+	block cipher.Block // 缓存 block，避免每次加解密重建
 }
 
+// NewSecurePacketConn 构造包加密连接（密钥须为 32 字节 AES-256）。
 func NewSecurePacketConn(conn net.Conn, key [32]byte) (*SecurePacketConn, error) {
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -187,6 +197,7 @@ func NewSecurePacketConn(conn net.Conn, key [32]byte) (*SecurePacketConn, error)
 	return &SecurePacketConn{conn: conn, key: key, block: block}, nil
 }
 
+// Write 逐包加密：每包独立生成 IV，按 IV+密文 一次性写出。
 func (s *SecurePacketConn) Write(p []byte) (int, error) {
 	// 优化：使用 buffer 池，避免 make 和 append
 	totalLen := ivSize + len(p)
@@ -211,6 +222,9 @@ func (s *SecurePacketConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Read 读取并解密一个包：包内前 16 字节为 IV，其后为密文；不足 IV
+// 长度的碎包直接丢弃重读。注意：底层若为流式连接，此处不解决粘包
+// （调用方须保证包边界或底层为包语义）。
 func (s *SecurePacketConn) Read(p []byte) (int, error) {
 	if len(p) < ivSize {
 		return 0, io.ErrShortBuffer
@@ -250,12 +264,15 @@ func (s *SecurePacketConn) SetWriteDeadline(t time.Time) error { return s.conn.S
 
 // --- SecureUDPConn ---
 
+// SecureUDPConn 是 UDP socket 之上的包加密（AES-CTR 逐包 IV），
+// 实现 PacketConn 接口。
 type SecureUDPConn struct {
 	conn  *net.UDPConn
 	key   [32]byte
-	block cipher.Block // 优化：缓存 block
+	block cipher.Block // 缓存 block
 }
 
+// NewSecureUDPConn 构造 UDP 包加密连接。
 func NewSecureUDPConn(conn *net.UDPConn, key [32]byte) (*SecureUDPConn, error) {
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -264,6 +281,7 @@ func NewSecureUDPConn(conn *net.UDPConn, key [32]byte) (*SecureUDPConn, error) {
 	return &SecureUDPConn{conn: conn, key: key, block: block}, nil
 }
 
+// WriteTo 向指定地址发送一个加密包（IV 前置）。
 func (s *SecureUDPConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	// 优化：Buffer 池
 	totalLen := ivSize + len(p)
@@ -288,6 +306,8 @@ func (s *SecureUDPConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return n - ivSize, nil
 }
 
+// ReadFrom 接收并解密一个包：临时缓冲收 IV+密文，解密后零拷贝写入
+// 调用方缓冲（p 须不小于密文长度）。
 func (s *SecureUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	// 优化：UDP 读取需要一个临时 buffer 来接收 IV+Ciphertext
 	// 因为 p 的大小可能只够存 payload，不够存 IV

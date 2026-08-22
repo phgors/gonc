@@ -14,8 +14,11 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
+// charset 是随机字符串的字符集（字母 + 数字）。
 const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
+// GenerateSecureRandomString 生成加密随机的字符串，弱口令结果重抽
+// （会话密钥生成等安全场景用它）。
 func GenerateSecureRandomString(length int) (string, error) {
 	for {
 		result, err := generateRandomString(length)
@@ -43,6 +46,7 @@ func generateRandomString(length int) (string, error) {
 	return string(result), nil
 }
 
+// MakeSeed 生成加密随机种子（熵源失败退回时间戳）。
 func MakeSeed() int64 {
 	var seed int64
 	err := binary.Read(rand.Reader, binary.BigEndian, &seed)
@@ -53,6 +57,8 @@ func MakeSeed() int64 {
 	return seed
 }
 
+// GenerateSeededRandomString 以种子生成可复现的随机字符串（非安全用途，
+// 如客户端 ID 的随机段）。
 func GenerateSeededRandomString(length int, seed int64) string {
 	r := mrand.New(mrand.NewSource(seed))
 	result := make([]byte, length)
@@ -99,6 +105,7 @@ func IsWeakPassword(password string) bool {
 	return false
 }
 
+// DerivePSK 以 HKDF-SHA256 从口令派生 32 字节密钥（固定域盐）。
 func DerivePSK(password string) ([]byte, error) {
 	salt := []byte("gonc-psk-salt")
 	hkdf := hkdf.New(sha256.New, []byte(password), salt, nil)

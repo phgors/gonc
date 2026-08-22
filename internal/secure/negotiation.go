@@ -1,3 +1,6 @@
+// Package secure 提供连接之上的安全协商与加密层：按 NegotiationConfig 把
+// 裸连接升级为 TLS/DTLS/ss/dss 加密连接（UDP 可叠加 KCP 加速），并派生
+// 会话密钥材料；证书与 PSK 派生工具同包提供。
 package secure
 
 import (
@@ -20,28 +23,31 @@ import (
 	"github.com/xtaci/kcp-go/v5"
 )
 
+// NegotiationConfig 是一次安全协商的全部输入：安全层选择（tls 系列 /
+// dtls / ss / dss）、证书与密钥材料、KCP 与 UDP 旋钮。原跨包可变全局量
+// 已降级为默认值常量，构造时快照进本配置、每会话各持一份。
 type NegotiationConfig struct {
-	Label                     string
-	IsClient                  bool
-	SecureLayer               string //tls tls13 dtls ss
-	Certs                     []tls.Certificate
-	TlsSNI                    string
-	InsecureSkipVerify        bool
-	KcpWithUDP                bool
-	KcpEncryption             bool //是否开启kcp加密
-	FramedTCP                 bool
-	Key                       string
-	KeyType                   string // ECDHE or PSK
-	ErrorOnFailKeyingMaterial bool   //如果keyingMaterial异常，协商要报错
-	UdpOutputBlockSize        int
-	KcpWindowSize             int
-	KeepAlive                 int
-	UdpKeepAlivePayload       string
-	KCPIdleTimeoutSecond      int
-	KcpUpdateInterval         int
-	UDPIdleTimeoutSecond      int
-	ReadIdleTimeoutSecond     int
-	DisableGracefulClose      bool
+	Label                     string            // 日志前缀标签
+	IsClient                  bool              // 本端是否为客户端角色
+	SecureLayer               string            // 安全层：tls/tls10…tls13/dtls/ss/dss
+	Certs                     []tls.Certificate // 本端证书（TLS/DTLS）
+	TlsSNI                    string            // 客户端侧 SNI
+	InsecureSkipVerify        bool              // 跳过对端证书校验（自签场景）
+	KcpWithUDP                bool              // UDP 承载时叠加 KCP 会话
+	KcpEncryption             bool              //是否开启kcp加密
+	FramedTCP                 bool              // TCP 叠加长度帧层（可优雅关闭）
+	Key                       string            // 密钥材料（语义由 KeyType 决定）
+	KeyType                   string            // ECDHE or PSK
+	ErrorOnFailKeyingMaterial bool              //如果keyingMaterial异常，协商要报错
+	UdpOutputBlockSize        int               // UDP 出块大小（KCP MTU 据此推导）
+	KcpWindowSize             int               // KCP 收发窗口
+	KeepAlive                 int               // TCP keepalive 秒数（0 关闭）
+	UdpKeepAlivePayload       string            // UDP 心跳载荷
+	KCPIdleTimeoutSecond      int               // KCP 会话空闲超时
+	KcpUpdateInterval         int               // KCP 更新间隔（ms）
+	UDPIdleTimeoutSecond      int               // 裸 UDP 包装的空闲超时
+	ReadIdleTimeoutSecond     int               // 协商阶段读超时（0 用默认 20s）
+	DisableGracefulClose      bool              // 帧层不发送 EOF 优雅关闭帧
 }
 
 // 协商旋钮的默认值常量：原跨包可变全局量降级而来，构造时快照进
@@ -66,6 +72,8 @@ func NewNegotiationConfig() *NegotiationConfig {
 	}
 }
 
+// NegotiatedConn 是协商完成的加密连接：ConnLayers 按栈序持有从顶层到
+// 原始连接的每一层，Close 一次收拢；对外经 TopLayer 呈现为普通 net.Conn。
 type NegotiatedConn struct {
 	ctx                  context.Context
 	cancel               context.CancelFunc
@@ -73,18 +81,20 @@ type NegotiatedConn struct {
 	closeMu              sync.Mutex
 	closed               bool
 	Config               *NegotiationConfig
-	KeyingMaterial       [32]byte
-	TopLayer             net.Conn
-	ConnStack            []string
-	ConnLayers           []net.Conn
+	KeyingMaterial       [32]byte   // 协商派生的密钥材料（ECDHE 导出或 PSK 派生）
+	TopLayer             net.Conn   // 对外暴露的顶层连接
+	ConnStack            []string   // 各层名称（tls/dtls/ss/kcp/framed…）
+	ConnLayers           []net.Conn // 自顶层到原始连接的全部层
 	IsUDP                bool
 	IsFramed             bool
 	WithKCP              bool
-	MQTTHelloCtrlPayload string
-	MQTTHelloAppPayload  string
+	MQTTHelloCtrlPayload string // 会合 hello 的控制段载荷（透传给宿主应用）
+	MQTTHelloAppPayload  string // 会合 hello 的应用段载荷
 	OnClose              func()
 }
 
+// Close 关闭协商连接：取消会话上下文、关闭全部层，并执行 AddOnClose
+// 登记的回调（幂等）。
 func (nconn *NegotiatedConn) Close() error {
 	var onCloseCallback func()
 
@@ -115,8 +125,7 @@ func (nconn *NegotiatedConn) Close() error {
 	return nil
 }
 
-// AddOnClose registers a callback that runs once when the negotiated
-// connection closes.
+// AddOnClose 登记连接关闭时执行一次的回调（后登记的先执行）。
 func (nconn *NegotiatedConn) AddOnClose(callback func()) {
 	if callback == nil {
 		return
@@ -172,6 +181,7 @@ func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
 	return nconn.TopLayer.SetWriteDeadline(t)
 }
 
+// DoNegotiation 是 DoNegotiationContext 的后台上下文便捷形态。
 func DoNegotiation(cfg *NegotiationConfig, rawconn net.Conn, logWriter io.Writer) (*NegotiatedConn, error) {
 	if logWriter == nil {
 		logWriter = io.Discard
@@ -179,6 +189,18 @@ func DoNegotiation(cfg *NegotiationConfig, rawconn net.Conn, logWriter io.Writer
 	return DoNegotiationContext(context.Background(), cfg, rawconn, log.New(logWriter, "", 0))
 }
 
+// DoNegotiationContext 在原始连接上协商并叠加安全层：按 SecureLayer 建立
+// TLS/DTLS/ss/dss 加密层，UDP 视需要叠加 KCP 会话（否则 BoundUDP 保活
+// 包装），TCP 视需要叠加长度帧层；产出以 TopLayer 为出口的 NegotiatedConn。
+//
+// 上游: easyp2p.p2pSecureNegotiation（P2P 协商）与独立监听/拨号形态
+// 下游: doTLS / doDTLS / NewSecureStreamConn·NewSecurePacketConn（ss/dss）→
+//
+//	doKCP / netx.BoundUDPConn / netx.FramedConn
+//
+// 不变量: 失败时除原始连接外的全部中间层必须关闭（原始连接归还调用方
+//
+//	处置）；成功后各层生命周期统一由 NegotiatedConn.Close 收拢
 func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawconn net.Conn, logger *log.Logger) (result *NegotiatedConn, err error) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
@@ -342,6 +364,9 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	return nconn, nil
 }
 
+// doTLS 执行 TLS 握手（角色按 IsClient）：开放全量套件、版本由
+// SecureLayer 收窄（tls10…tls13）；PSK 形态叠加证书互验；成功后导出
+// 32 字节 keying material。
 func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeKeyingMaterial *[32]byte, logger *log.Logger) (net.Conn, error) {
 	// 获取所有安全加密套件
 	safeCiphers := tls.CipherSuites()
@@ -435,6 +460,9 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 	return conn_tls, nil
 }
 
+// doDTLS 在 PacketConn 包装上执行 DTLS 握手（pion 实现，套件集与
+// crypto/tls 不同）。pion 的 HandshakeContext 与 SetDeadline 各有缺陷，
+// 另在底层 conn 上设握手截止时间兜底；ECONNREFUSED 按 500ms 重试。
 func doDTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeKeyingMaterial *[32]byte, logger *log.Logger) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -550,6 +578,8 @@ func doDTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, store
 	return dtlsConn, nil
 }
 
+// createKCPBlockCrypt 以 PBKDF2(sha1, 1024 轮) 从口令派生 32 字节密钥
+// 构建 KCP 的 AES 块加密器（PSK 形态）。
 func createKCPBlockCrypt(passphrase string, salt []byte) (kcp.BlockCrypt, error) {
 	// 使用 PBKDF2 派生 32 字节密钥
 	key, err := pbkdf2.Key(sha1.New, passphrase, salt, 1024, 32)
@@ -566,6 +596,8 @@ func createKCPBlockCrypt(passphrase string, salt []byte) (kcp.BlockCrypt, error)
 	return blockCrypt, nil
 }
 
+// createKCPBlockCryptFromKey 直接以 32 字节密钥构建 KCP 块加密器
+// （ECDHE 形态，密钥来自协商结果）。
 func createKCPBlockCryptFromKey(key []byte) (kcp.BlockCrypt, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("invalid key length: expected 32, got %d", len(key))
@@ -577,6 +609,8 @@ func createKCPBlockCryptFromKey(key []byte) (kcp.BlockCrypt, error) {
 	return blockCrypt, nil
 }
 
+// doKCP 在 UDP 连接上建立 KCP 会话（可选块加密）并以 HELLO 完成简单
+// 握手，最外层再包 FramedConn 提供优雅关闭。
 // 1、建立message模式的KCP，传进来的conn背后通常是个UDPConn，这里不希望封装后变成会粘包的net.Conn。
 // 2、因为Close KCP会话对方无感知的问题，这里会再封装一层netx.FramedConn，每次发送的数据都增加2字节的长度头，所以结束时对方还可以收到个长度为0的EOF帧
 // 3、ctx负责整个会话总体生命周期的，不仅是握手阶段，因为它还传递给了startUDPKeepAlive，保持心跳
@@ -683,6 +717,7 @@ func doKCP(ctx context.Context, config *NegotiationConfig, conn net.Conn, timeou
 	), nil
 }
 
+// configTCPKeepalive 按秒数配置 TCP keepalive（约半数时长起探，间隔 5s）。
 func configTCPKeepalive(conn net.Conn, keepAlive int) {
 	if keepAlive > 0 {
 		if tcpConn, ok := conn.(*net.TCPConn); ok {
@@ -698,6 +733,7 @@ func configTCPKeepalive(conn net.Conn, keepAlive int) {
 	}
 }
 
+// configUDPConn 调大 UDP socket 收发缓冲（各 512KB）。
 func configUDPConn(conn net.Conn) {
 	udpConn, ok := conn.(*net.UDPConn)
 	if ok {
@@ -706,6 +742,8 @@ func configUDPConn(conn net.Conn) {
 	}
 }
 
+// startUDPKeepAlive 起协程按间隔向对端发心跳包；intervalChange 通道可
+// 动态调整间隔（如 KCP 握手完成后放宽到 13s），写失败不退出。
 func startUDPKeepAlive(ctx context.Context, conn net.PacketConn, raddr net.Addr, data []byte, initInterval time.Duration, intervalChange <-chan time.Duration) {
 
 	go func() {

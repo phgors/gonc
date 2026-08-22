@@ -21,6 +21,8 @@ import (
 	"time"
 )
 
+// ReadPSKFile 读取 "@文件" 形态的 PSK（取文件首个非空行）；入参不带 @
+// 前缀时视为字面口令原样返回。
 func ReadPSKFile(filepath string) (string, error) {
 	// 检查是否以@开头
 	if !strings.HasPrefix(filepath, "@") {
@@ -75,6 +77,9 @@ func DeriveECDSAPrivateKey(psk string) (*ecdsa.PrivateKey, error) {
 	return priv, nil
 }
 
+// VerifyPeerCertificateByPSK 构造 TLS/DTLS 的对端证书校验函数：用 PSK
+// 派生出期望的 ECDSA 公钥，与对端证书公钥比对——一致即证明对端持有
+// 同一 PSK（防中间人）。
 func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 	return func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 		if len(rawCerts) == 0 {
@@ -104,6 +109,7 @@ func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChai
 	}
 }
 
+// GenerateRSACACertificate 生成自签名 RSA CA 证书，返回证书与私钥的 PEM。
 func GenerateRSACACertificate(CN string) ([]byte, []byte, error) {
 	// 生成 RSA 密钥对
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -142,6 +148,8 @@ func GenerateRSACACertificate(CN string) ([]byte, []byte, error) {
 	return cert, key, nil
 }
 
+// GenerateRSACertificate 以临时 RSA CA 自签一张服务端证书（leaf 复用
+// CA 私钥），返回可直接用于 TLS 的证书对。
 func GenerateRSACertificate(sni string) (*tls.Certificate, error) {
 	ca_data, cakey_data, err := GenerateRSACACertificate("Root CA")
 	if err != nil {
@@ -211,7 +219,8 @@ func GenerateRSACertificate(sni string) (*tls.Certificate, error) {
 	return &certificate, nil
 }
 
-// 生成自签名 ECDSA CA 证书
+// GenerateECDSACACertificate 生成自签名 ECDSA CA 证书；psk 非空时私钥
+// 从 PSK 派生（配合 PSK 互验），否则随机生成。
 func GenerateECDSACACertificate(CN, psk string) ([]byte, []byte, error) {
 	var privateKey *ecdsa.PrivateKey
 	var err error
@@ -260,7 +269,8 @@ func GenerateECDSACACertificate(CN, psk string) ([]byte, []byte, error) {
 	return certPEM, keyPEM, nil
 }
 
-// 使用 ECDSA CA 生成 TLS 证书（可用于服务端）
+// GenerateECDSACertificate 以 ECDSA CA（psk 可派生）自签一张服务端证书，
+// leaf 复用 CA 私钥，返回可直接用于 TLS 的证书对。
 func GenerateECDSACertificate(sni, psk string) (*tls.Certificate, error) {
 	caData, caKeyData, err := GenerateECDSACACertificate("Root CA", psk)
 	if err != nil {
@@ -324,6 +334,7 @@ func GenerateECDSACertificate(sni, psk string) (*tls.Certificate, error) {
 	return &certificate, nil
 }
 
+// LoadCertificate 从 PEM 文件加载证书与私钥组成 tls.Certificate。
 func LoadCertificate(certPath, keyPath string) (*tls.Certificate, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
