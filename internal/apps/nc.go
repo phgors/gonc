@@ -51,14 +51,14 @@ type AppNetcatConfig struct {
 	tlsVerifyCert                      bool
 	keepAlive                          int
 
-	app_mux_args          string
-	app_mux_Config        *AppMuxConfig
-	app_s5s_args          string
-	app_s5s_Config        *AppS5SConfig
-	app_s5c_Config        *AppS5CConfig
-	arg_proxyc_Config     *ProxyClientConfig
-	arg_proxyc_Client     *ProxyClient // 预构建的代理客户端（用于链式代理）
-	fallbackRelayMode     bool
+	app_mux_args      string
+	app_mux_Config    *AppMuxConfig
+	app_s5s_args      string
+	app_s5s_Config    *AppS5SConfig
+	app_s5c_Config    *AppS5CConfig
+	arg_proxyc_Config *ProxyClientConfig
+	arg_proxyc_Client *ProxyClient // 预构建的代理客户端（用于链式代理）
+	fallbackRelayMode bool
 
 	accessControl *acl.ACL
 
@@ -441,9 +441,14 @@ func App_Netcat_main(console *misc.ConsoleIO, args []string) int {
 		fmt.Fprintf(os.Stderr, "Error parsing gonc args: %v\n", err)
 		return 1
 	}
+	return RunParsed(console, config)
+}
+
+// RunParsed 以预解析的配置运行主执行管线，供 cobra 子命令等新入口复用：
+// 与 App_Netcat_main 共享同一执行路径，保证新旧入口行为一致。
+func RunParsed(console *misc.ConsoleIO, config *AppNetcatConfig) int {
 	config.ConsoleMode = true
 	ensureSignalHandler()
-
 	return App_Netcat_main_withconfig(console, config)
 }
 

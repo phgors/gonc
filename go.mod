@@ -9,6 +9,8 @@ require (
 	github.com/pion/dtls/v3 v3.1.5
 	github.com/pion/stun/v3 v3.1.6
 	github.com/pkg/errors v0.9.1
+	github.com/spf13/cobra v1.10.2
+	github.com/spf13/pflag v1.0.9
 	github.com/xtaci/kcp-go/v5 v5.6.72
 	github.com/xtaci/smux v1.5.57
 	golang.org/x/crypto v0.53.0
@@ -18,6 +20,7 @@ require (
 
 require (
 	github.com/gorilla/websocket v1.5.3 // indirect
+	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/klauspost/reedsolomon v1.12.6 // indirect
 	github.com/pion/logging v0.2.4 // indirect
