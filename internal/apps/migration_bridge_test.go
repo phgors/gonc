@@ -10,20 +10,19 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
 
-var defaultStunSpec = strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ",")
 
 // bridgeSkipFields 是逐字段比对跳过的字段：运行期/IO 字段（日志、上下文、
 // 监听器）在两次独立构造中必然不同；随机派生结构（证书、洗牌后的清单）
-// 由子字段与集合断言单独覆盖；Args 是解析器残留，行为面不读。
+// 由子字段与集合断言单独覆盖；Args/runCmd 是解析器残留，行为面不读。
 var bridgeSkipFields = map[string]bool{
 	"ConsoleMode":                  true,
 	"Logger":                       true,
 	"LogWriter":                    true,
 	"ctx":                          true,
-	"Args":                         true,
+	"Args":                         true, // 解析器残留，行为面不读
+	"runCmd":                       true, // -e 原始串的解析器残留；应用配置已结构化断言
 	"goroutineConnectionCounter":   true,
 	"callback_OnConnectionDestroy": true,
 	"muxLocalListener":             true,
@@ -31,6 +30,7 @@ var bridgeSkipFields = map[string]bool{
 	"connConfig":                   true, // 随机证书；子字段单独断言
 	"runAppConfig":                 true, // 内嵌日志指针；子字段单独断言
 	"arg_proxyc_Config":            true, // 内嵌日志指针；子字段单独断言
+	"accessControl":                true, // 独立加载的两份 ACL；nil 性质单独断言
 	"stunSrv":                      true, // 洗牌；集合比较
 	"mqttServers":                  true, // 洗牌；集合比较
 	"stunServers":                  true, // 洗牌；集合比较
@@ -122,7 +122,6 @@ func assertBridgeEquivalent(t *testing.T, newC, oldC *AppNetcatConfig) {
 		{"connConfig", "KcpEncryption"},
 		{"connConfig", "InsecureSkipVerify"},
 		{"connConfig", "TlsSNI"},
-		{"connConfig", "Certs"}, // 无 TLS 场景两侧均为空
 		{"arg_proxyc_Config", "Prot"},
 		{"arg_proxyc_Config", "Network"},
 		{"arg_proxyc_Config", "ServerHost"},
@@ -152,6 +151,14 @@ func assertBridgeEquivalent(t *testing.T, newC, oldC *AppNetcatConfig) {
 		if !reflect.DeepEqual(nv, ov) {
 			t.Errorf("derived %s.%s: new=%v old=%v", probe.field, probe.sub, nv, ov)
 		}
+	}
+
+	// 证书与 ACL 是随机/独立加载的派生物：只比对"是否生成/加载"的性质。
+	if len(newC.connConfig.Certs) != len(oldC.connConfig.Certs) {
+		t.Errorf("cert count: new=%d old=%d", len(newC.connConfig.Certs), len(oldC.connConfig.Certs))
+	}
+	if (newC.accessControl == nil) != (oldC.accessControl == nil) {
+		t.Errorf("access control presence: new=%v old=%v", newC.accessControl != nil, oldC.accessControl != nil)
 	}
 }
 
@@ -199,6 +206,86 @@ func TestNatCheckBridgeConstructorMatchesLegacy(t *testing.T) {
 			newC, err := NewNatCheckConfig(io.Discard, tc.opts)
 			if err != nil {
 				t.Fatalf("NewNatCheckConfig: %v", err)
+			}
+			oldC, err := AppNetcatConfigByArgs(io.Discard, "gonc", tc.legacy)
+			if err != nil {
+				t.Fatalf("legacy parse %v: %v", tc.legacy, err)
+			}
+			assertBridgeEquivalent(t, newC, oldC)
+		})
+	}
+}
+
+// TestSocks5ServerBridgeConstructorMatchesLegacy socks5 server：构造器与
+// `-e ":s5s …" -k -l` 旧管线同参数产出的配置逐字段等价。
+func TestSocks5ServerBridgeConstructorMatchesLegacy(t *testing.T) {
+	cases := []struct {
+		name   string
+		opts   Socks5ServerOptions
+		legacy []string
+	}{
+		{"bare", Socks5ServerOptions{Port: "1080"},
+			[]string{"-e", ":s5s", "-k", "-l", "1080"}},
+		{"auth udp", Socks5ServerOptions{Port: "1080", Auth: "user:pass123456", EnableUDP: true},
+			[]string{"-e", ":s5s -auth user:pass123456 -u", "-k", "-l", "1080"}},
+		{"auth with spaces", Socks5ServerOptions{Port: "1080", Auth: "alice:pa ss\"wo\\rd"},
+			[]string{"-e", ":s5s -auth \"alice:pa ss\\\"wo\\\\rd\"", "-k", "-l", "1080"}},
+		{"bind http", Socks5ServerOptions{Port: "1080", EnableBind: true, EnableHTTP: true},
+			[]string{"-e", ":s5s -b -http", "-k", "-l", "1080"}},
+		{"upstream", Socks5ServerOptions{Port: "1080", Upstream: "socks5s://1.2.3.4:3080?psk=key1"},
+			[]string{"-e", ":s5s -x socks5s://1.2.3.4:3080?psk=key1", "-k", "-l", "1080"}},
+		{"outbound bind", Socks5ServerOptions{Port: "1080", OutboundBind: "10.0.0.12,2001:db8::1"},
+			[]string{"-e", ":s5s -local 10.0.0.12,2001:db8::1", "-k", "-l", "1080"}},
+		{"server ip", Socks5ServerOptions{Port: "1080", ServerIP: "1.2.3.4"},
+			[]string{"-e", ":s5s -server-ip 1.2.3.4", "-k", "-l", "1080"}},
+		{"tls psk", Socks5ServerOptions{Port: "1080", TLS: true, PSK: "Str0ngK3yA"},
+			[]string{"-e", ":s5s", "-k", "-l", "-tls", "-psk", "Str0ngK3yA", "1080"}},
+		{"kcp", Socks5ServerOptions{Port: "1080", KCP: true},
+			[]string{"-e", ":s5s", "-k", "-l", "-kcp", "1080"}},
+		{"acl", Socks5ServerOptions{Port: "1080", ACLFile: "../../acl-example.txt"},
+			[]string{"-e", ":s5s", "-k", "-l", "-acl", "../../acl-example.txt", "1080"}},
+		{"combo", Socks5ServerOptions{Port: "1080", Auth: "u:p123456789", EnableUDP: true, TLS: true, PSK: "Str0ngK3yA"},
+			[]string{"-e", ":s5s -auth u:p123456789 -u", "-k", "-l", "-tls", "-psk", "Str0ngK3yA", "1080"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newC, err := NewSocks5ServerConfig(io.Discard, tc.opts)
+			if err != nil {
+				t.Fatalf("NewSocks5ServerConfig: %v", err)
+			}
+			oldC, err := AppNetcatConfigByArgs(io.Discard, "gonc", tc.legacy)
+			if err != nil {
+				t.Fatalf("legacy parse %v: %v", tc.legacy, err)
+			}
+			assertBridgeEquivalent(t, newC, oldC)
+		})
+	}
+}
+
+// TestSocks5ClientBridgeConstructorMatchesLegacy socks5 client：构造器与
+// `-x <proxy> [传输旗标] <host> <port>` 旧管线同参数产出的配置逐字段等价。
+func TestSocks5ClientBridgeConstructorMatchesLegacy(t *testing.T) {
+	cases := []struct {
+		name   string
+		opts   Socks5ClientOptions
+		legacy []string
+	}{
+		{"plain url", Socks5ClientOptions{Proxy: "socks5://1.2.3.4:1080", TargetHost: "example.com", TargetPort: "443"},
+			[]string{"-x", "socks5://1.2.3.4:1080", "example.com", "443"}},
+		{"authed", Socks5ClientOptions{Proxy: "socks5://user:pass@1.2.3.4:1080", TargetHost: "example.com", TargetPort: "443"},
+			[]string{"-x", "socks5://user:pass@1.2.3.4:1080", "example.com", "443"}},
+		{"transport", Socks5ClientOptions{Proxy: "socks5://1.2.3.4:1080", TLS: true, PSK: "Str0ngK3yA", TargetHost: "example.com", TargetPort: "443"},
+			[]string{"-x", "socks5://1.2.3.4:1080", "-tls", "-psk", "Str0ngK3yA", "example.com", "443"}},
+		{"socks5s url", Socks5ClientOptions{Proxy: "socks5s://1.2.3.4:1080?psk=Str0ngK3yA", TargetHost: "example.com", TargetPort: "443"},
+			[]string{"-x", "socks5s://1.2.3.4:1080?psk=Str0ngK3yA", "example.com", "443"}},
+		{"kcp", Socks5ClientOptions{Proxy: "socks5://1.2.3.4:1080", KCP: true, TargetHost: "example.com", TargetPort: "443"},
+			[]string{"-x", "socks5://1.2.3.4:1080", "-kcp", "example.com", "443"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newC, err := NewSocks5ClientConfig(io.Discard, tc.opts)
+			if err != nil {
+				t.Fatalf("NewSocks5ClientConfig: %v", err)
 			}
 			oldC, err := AppNetcatConfigByArgs(io.Discard, "gonc", tc.legacy)
 			if err != nil {

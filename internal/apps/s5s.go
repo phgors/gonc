@@ -58,15 +58,90 @@ func s5sFlagSet(logWriter io.Writer, config *AppS5SConfig, authString, localBind
 	return fs
 }
 
-// AppS5SConfigByArgs 解析给定的 []string 参数，生成 AppS5SConfig
-func AppS5SConfigByArgs(logWriter io.Writer, args []string) (*AppS5SConfig, error) {
+// s5sSpec 是 :s5s 应用的结构化输入。
+type s5sSpec struct {
+	Auth         string
+	EnableConnect  bool
+	EnableUDP      bool
+	EnableBind     bool
+	EnableSocks5   bool
+	EnableHTTP     bool
+	Upstream       string
+	LocalBind      string
+	ServerIP       string
+}
+
+// buildS5SConfig 组装 :s5s 应用配置：鉴权拆分、出站绑定清单与上游代理链
+// 解析（派生内核，结构化构造器与旧旗标解析共用）。
+func buildS5SConfig(logWriter io.Writer, spec s5sSpec) (*AppS5SConfig, error) {
 	config := &AppS5SConfig{
-		Logger: termout.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
+		Logger:        termout.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
+		EnableConnect: spec.EnableConnect,
+		EnableUDP:     spec.EnableUDP,
+		EnableBind:    spec.EnableBind,
+		EnableSocks5:  spec.EnableSocks5,
+		EnableHTTP:    spec.EnableHTTP,
+		ServerIP:      spec.ServerIP,
 	}
 
+	if spec.LocalBind != "" {
+		parts := strings.Split(spec.LocalBind, ",")
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			config.Localbind = append(config.Localbind, p)
+		}
+	}
+
+	if spec.Upstream != "" {
+		localAddr, err := resolveS5SFirstHopLocalAddr(config.Localbind)
+		if err != nil {
+			return nil, fmt.Errorf("invalid -local for -x first hop: %w", err)
+		}
+		config.UpstreamClient, err = ParseProxyChainURLWithLocalAddr(logWriter, spec.Upstream, localAddr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid upstream proxy chain: %w", err)
+		}
+		config.UpstreamProxy = spec.Upstream
+	}
+
+	if spec.Auth != "" {
+		authParts := strings.SplitN(spec.Auth, ":", 2)
+		if len(authParts) != 2 {
+			return nil, fmt.Errorf("invalid auth format for -auth: %s. Expected user:pass", spec.Auth)
+		}
+		config.Username = authParts[0]
+		config.Password = authParts[1]
+	}
+
+	return config, nil
+}
+
+// AppS5SConfigByArgs 解析给定的 []string 参数，生成 AppS5SConfig
+// （-e 载荷的旧入口，随旧参数管线退役）。
+func AppS5SConfigByArgs(logWriter io.Writer, args []string) (*AppS5SConfig, error) {
 	var authString string // 用于接收 -auth 的值
 	var localBind string
-	fs := s5sFlagSet(logWriter, config, &authString, &localBind)
+	var spec s5sSpec
+	fs := flag.NewFlagSet("AppS5SConfig", flag.ContinueOnError)
+	fs.SetOutput(logWriter)
+
+	fs.StringVar(&authString, "auth", "", "Username and password for SOCKS5 authentication (format: user:pass)")
+	fs.StringVar(&spec.Upstream, "x", "", "Upstream proxy chain for TCP CONNECT only (URL format, comma-separated)")
+	fs.BoolVar(&spec.EnableConnect, "c", true, "Allow SOCKS5 CONNECT command")
+	fs.BoolVar(&spec.EnableBind, "b", false, "Allow SOCKS5 BIND command")
+	fs.BoolVar(&spec.EnableUDP, "u", false, "Allow SOCKS5 UDP ASSOCIATE command")
+	fs.BoolVar(&spec.EnableSocks5, "socks5", true, "Enable SOCKS5-PROXY")
+	fs.BoolVar(&spec.EnableHTTP, "http", false, "Enable HTTP-PROXY")
+	fs.StringVar(&localBind, "local", "", "Set local bind address(es) for outbound connections, comma-separated (e.g. 10.0.0.12,2001:db8::1)")
+	fs.StringVar(&spec.ServerIP, "server-ip", "", "BIND/UDP ASSOCIATE uses this as server IP (format: ip)")
+
+	// 设置自定义的 Usage 函数
+	fs.Usage = func() {
+		App_s5s_usage_flagSet(fs)
+	}
 
 	// 解析传入的 args 切片
 	err := fs.Parse(args)
@@ -79,42 +154,13 @@ func AppS5SConfigByArgs(logWriter io.Writer, args []string) (*AppS5SConfig, erro
 		return nil, fmt.Errorf("unknown positional arguments: %v", fs.Args())
 	}
 
-	if localBind != "" {
-		parts := strings.Split(localBind, ",")
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			config.Localbind = append(config.Localbind, p)
-		}
-	}
-
-	if config.UpstreamProxy != "" {
-		localAddr, err := resolveS5SFirstHopLocalAddr(config.Localbind)
-		if err != nil {
-			return nil, fmt.Errorf("invalid -local for -x first hop: %w", err)
-		}
-		config.UpstreamClient, err = ParseProxyChainURLWithLocalAddr(logWriter, config.UpstreamProxy, localAddr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid upstream proxy chain: %w", err)
-		}
-	}
-
-	// 如果 -auth 标志被提供
-	if authString != "" {
-		authParts := strings.SplitN(authString, ":", 2)
-		if len(authParts) != 2 {
-			return nil, fmt.Errorf("invalid auth format for -auth: %s. Expected user:pass", authString)
-		}
-		config.Username = authParts[0]
-		config.Password = authParts[1]
-	}
-
-	return config, nil
+	spec.Auth = authString
+	spec.LocalBind = localBind
+	return buildS5SConfig(logWriter, spec)
 }
 
-// App_s5s_usage_flagSet 接受一个 *flag.FlagSet 参数，用于打印其默认用法信息
+// resolveS5SFirstHopLocalAddr 取出站绑定清单的第一个地址作为上游链首跳的
+// 本地源地址。
 func resolveS5SFirstHopLocalAddr(localbind []string) (net.Addr, error) {
 	for _, ip := range localbind {
 		ip = strings.TrimSpace(ip)
