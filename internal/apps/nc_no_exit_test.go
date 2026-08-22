@@ -26,7 +26,7 @@ func TestConstructorsReturnErrorsInsteadOfExiting(t *testing.T) {
 		{
 			name: "STUN file",
 			build: func() (*AppNetcatConfig, error) {
-				return NewP2PConfig(io.Discard, P2POptions{SessionKey: strongKey, STUNServers: "@" + missing})
+				return NewP2PConfig(io.Discard, P2POptions{SessionKey: strongKey, STUNServers: strPtr("@" + missing)})
 			},
 			wantErr: "stun server file",
 		},

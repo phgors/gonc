@@ -22,8 +22,8 @@ const (
 // STUN 与信令 broker 列表各自跟随会话上下文，不串扰、不落在包级全局量上。
 func TestParallelSessionSettingsIsolation(t *testing.T) {
 	opts := [2]P2POptions{
-		{SessionKey: isolationKeyA, STUNServers: "stun.a.example", MQTTBrokers: "mqtt.a.example"},
-		{SessionKey: isolationKeyB, STUNServers: "stun.b.example", MQTTBrokers: "mqtt.b.example"},
+		{SessionKey: isolationKeyA, STUNServers: strPtr("stun.a.example"), MQTTBrokers: strPtr("mqtt.a.example")},
+		{SessionKey: isolationKeyB, STUNServers: strPtr("stun.b.example"), MQTTBrokers: strPtr("mqtt.b.example")},
 	}
 	configs := make([]*AppNetcatConfig, 2)
 	errs := make([]error, 2)
@@ -73,7 +73,7 @@ func TestParallelSessionSettingsIsolation(t *testing.T) {
 func TestP2PConfigCarriesExplicitSettingsThroughContext(t *testing.T) {
 	config, err := NewP2PConfig(io.Discard, P2POptions{
 		SessionKey:  isolationKeyA,
-		STUNServers: "stun.c.example",
+		STUNServers: strPtr("stun.c.example"),
 	})
 	if err != nil {
 		t.Fatalf("NewP2PConfig: %v", err)

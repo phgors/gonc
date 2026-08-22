@@ -95,9 +95,10 @@ func finalizeSession(config *AppNetcatConfig) error {
 
 // NatCheckOptions 承载 nat-check 的结构化输入。
 type NatCheckOptions struct {
-	// STUNServers 原始清单：逗号分隔、'@文件' 或 URL（每行一个）；
-	// 留空沿用库默认清单。
-	STUNServers string
+	// STUNServers 原始清单：逗号分隔、'@文件' 或 URL（每行一个）。
+	// nil 沿用库默认清单；非 nil 按给定清单解析——空串即显式空清单
+	// （与旧旗标"显式置空仍传递"的语义一致）。
+	STUNServers *string
 	// UDP 仅探测 UDP 出口（默认探测全部）。
 	UDP bool
 	// IPv4 / IPv6 收窄探测的协议族；两者同置为冲突。
@@ -106,15 +107,15 @@ type NatCheckOptions struct {
 	LocalBind string
 }
 
-// NewNatCheckConfig 构造 NAT 检测会话：不建立连接，用 STUN 探测各出口的
+// NewNatCheckConfig 构造 NAT 检测配置：不建立会话，用 STUN 探测各出口的
 // 公网映射与 NAT 类型。
 func NewNatCheckConfig(logWriter io.Writer, o NatCheckOptions) (*AppNetcatConfig, error) {
 	config := newSessionConfig(logWriter)
 	config.udpProtocol = o.UDP
 	config.useIPv4, config.useIPv6 = o.IPv4, o.IPv6
 	config.localbind = o.LocalBind
-	if o.STUNServers != "" {
-		config.stunSrv = o.STUNServers
+	if o.STUNServers != nil {
+		config.stunSrv = *o.STUNServers
 	}
 
 	if err := firstInit(config); err != nil {
@@ -135,8 +136,8 @@ func NewNatCheckConfig(logWriter io.Writer, o NatCheckOptions) (*AppNetcatConfig
 	return config, nil
 }
 
-// probeNetwork 推导探测模块的网络标识（原 determineNetworkAndAddress 的
-// 网络决策；探测运行期自行按 udpProtocol/useIPv4/useIPv6 重导出候选集）。
+// probeNetwork 推导网络标识（原 determineNetworkAndAddress 的网络决策；
+// 探测运行期自行按 udpProtocol/useIPv4/useIPv6 重导出候选集）。
 func probeNetwork(udp, ipv4, ipv6 bool) string {
 	network := "tcp"
 	if udp {
@@ -150,16 +151,12 @@ func probeNetwork(udp, ipv4, ipv6 bool) string {
 	return network
 }
 
-// stunSet 把逗号分隔的服务器清单规整为可比较的集合（列表经随机洗牌，
-// 顺序不构成行为）。
-func stunSet(servers []string) map[string]bool {
-	set := make(map[string]bool, len(servers))
-	for _, s := range servers {
-		if s = strings.TrimSpace(s); s != "" {
-			set[s] = true
-		}
+// hostNetwork 推导监听/直连宿主的网络：KCP 隐含 UDP 承载。
+func hostNetwork(config *AppNetcatConfig) string {
+	if config.kcpEnabled {
+		config.udpProtocol = true
 	}
-	return set
+	return probeNetwork(config.udpProtocol, false, false)
 }
 
 // ─── socks5 server / client ───
@@ -232,10 +229,7 @@ func NewSocks5ServerConfig(logWriter io.Writer, o Socks5ServerOptions) (*AppNetc
 	if conflictCheck(config) != 0 {
 		return nil, fmt.Errorf("conflicting options")
 	}
-	if config.kcpEnabled {
-		config.udpProtocol = true
-	}
-	config.network = probeNetwork(config.udpProtocol, false, false)
+	config.network = hostNetwork(config)
 	config.host, config.port = "", o.Port
 	settleLogging(config)
 	if err := finalizeSession(config); err != nil {
@@ -284,10 +278,7 @@ func NewSocks5ClientConfig(logWriter io.Writer, o Socks5ClientOptions) (*AppNetc
 	if conflictCheck(config) != 0 {
 		return nil, fmt.Errorf("conflicting options")
 	}
-	if config.kcpEnabled {
-		config.udpProtocol = true
-	}
-	config.network = probeNetwork(config.udpProtocol, false, false)
+	config.network = hostNetwork(config)
 	config.host, config.port = o.TargetHost, o.TargetPort
 	settleLogging(config)
 	if err := finalizeSession(config); err != nil {
@@ -345,8 +336,9 @@ type P2POptions struct {
 	// RelayFallback 中继回退（穿透失败后才经此转发）。两者同置时回退优先。
 	Relay, RelayFallback string
 	// STUNServers / MQTTBrokers 信令与发现服务器清单（逗号分隔、'@文件' 或
-	// URL）；留空沿用库默认清单。
-	STUNServers, MQTTBrokers string
+	// URL）。nil 沿用库默认清单；非 nil 按给定清单解析——空串即显式空清单
+	// （与旧旗标"显式置空仍传递"的语义一致）。
+	STUNServers, MQTTBrokers *string
 	// LocalBind 本地出口绑定 ip:port。
 	LocalBind string
 	// Plain 不启用默认加密；TLS 显式启用（默认已启用）；
@@ -392,11 +384,11 @@ func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
 	config.p2pWithLanMode = o.WithLANConcurrency
 	config.proxyAddr = o.Relay
 	config.proxyAddr2 = o.RelayFallback
-	if o.STUNServers != "" {
-		config.stunSrv = o.STUNServers
+	if o.STUNServers != nil {
+		config.stunSrv = *o.STUNServers
 	}
-	if o.MQTTBrokers != "" {
-		config.mqttServers = o.MQTTBrokers
+	if o.MQTTBrokers != nil {
+		config.mqttServers = *o.MQTTBrokers
 	}
 	config.localbind = o.LocalBind
 	config.plainTransport = o.Plain

@@ -8,10 +8,26 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
+
+// strPtr 便于在表驱动用例里给出非 nil 的清单指针。
+func strPtr(s string) *string { return &s }
+
+// stunSet 把逗号分隔的服务器清单规整为可比较的集合（列表经随机洗牌，
+// 顺序不构成行为）。
+func stunSet(servers []string) map[string]bool {
+	set := make(map[string]bool, len(servers))
+	for _, s := range servers {
+		if s = strings.TrimSpace(s); s != "" {
+			set[s] = true
+		}
+	}
+	return set
+}
 
 func TestNewNatCheckConfigDerivations(t *testing.T) {
 	defaultStun := stunSet(easyp2p.DefaultSessionSettings().STUNServers)
@@ -61,7 +77,7 @@ func TestNewNatCheckConfigDerivations(t *testing.T) {
 		},
 		{
 			name: "explicit stun list",
-			opts: NatCheckOptions{STUNServers: "stun.a.example, stun.b.example"},
+			opts: NatCheckOptions{STUNServers: strPtr("stun.a.example, stun.b.example")},
 			check: func(t *testing.T, c *AppNetcatConfig) {
 				want := map[string]bool{"stun.a.example": true, "stun.b.example": true}
 				if !reflect.DeepEqual(stunSet(c.stunServers), want) {
@@ -70,11 +86,20 @@ func TestNewNatCheckConfigDerivations(t *testing.T) {
 			},
 		},
 		{
-			name: "empty stun falls back to library defaults",
-			opts: NatCheckOptions{STUNServers: ""},
+			name: "nil stun falls back to library defaults",
+			opts: NatCheckOptions{},
 			check: func(t *testing.T, c *AppNetcatConfig) {
 				if !reflect.DeepEqual(stunSet(c.stunServers), defaultStun) {
 					t.Fatalf("stun list = %v, want library defaults", c.stunServers)
+				}
+			},
+		},
+		{
+			name: "explicit empty stun yields empty list",
+			opts: NatCheckOptions{STUNServers: strPtr("")},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if len(c.stunServers) != 0 {
+					t.Fatalf("stun list = %v, want empty", c.stunServers)
 				}
 			},
 		},
@@ -83,7 +108,7 @@ func TestNewNatCheckConfigDerivations(t *testing.T) {
 			opts: func() NatCheckOptions {
 				file := filepath.Join(t.TempDir(), "stunsrv.txt")
 				os.WriteFile(file, []byte("stun.a.example\r\nstun.b.example\n"), 0644)
-				return NatCheckOptions{STUNServers: "@" + file}
+				return NatCheckOptions{STUNServers: strPtr("@" + file)}
 			}(),
 			check: func(t *testing.T, c *AppNetcatConfig) {
 				want := map[string]bool{"stun.a.example": true, "stun.b.example": true}
@@ -125,7 +150,7 @@ func TestNewNatCheckConfigErrors(t *testing.T) {
 		name string
 		opts NatCheckOptions
 	}{
-		{"stun file missing", NatCheckOptions{STUNServers: "@" + missing}},
+		{"stun file missing", NatCheckOptions{STUNServers: strPtr("@" + missing)}},
 		{"invalid local bind", NatCheckOptions{LocalBind: "no-port-here"}},
 	}
 	for _, tt := range tests {
@@ -140,7 +165,7 @@ func TestNewNatCheckConfigErrors(t *testing.T) {
 // TestNewNatCheckConfigCarriesSettingsInContext STUN 清单经会话设置随 ctx
 // 下发——探测运行期从 ctx 读取设置，不回读配置字段。
 func TestNewNatCheckConfigCarriesSettingsInContext(t *testing.T) {
-	config, err := NewNatCheckConfig(io.Discard, NatCheckOptions{STUNServers: "stun.a.example"})
+	config, err := NewNatCheckConfig(io.Discard, NatCheckOptions{STUNServers: strPtr("stun.a.example")})
 	if err != nil {
 		t.Fatalf("NewNatCheckConfig: %v", err)
 	}
@@ -585,7 +610,7 @@ func TestNewP2PConfigErrors(t *testing.T) {
 		{"missing session key", P2POptions{}},
 		{"weak session key", P2POptions{SessionKey: "weak"}},
 		{"key file missing", P2POptions{SessionKey: "@" + missing}},
-		{"stun file missing", P2POptions{SessionKey: "Str0ngK3yA", STUNServers: "@" + missing}},
+		{"stun file missing", P2POptions{SessionKey: "Str0ngK3yA", STUNServers: strPtr("@" + missing)}},
 		{"wait and hello conflict", P2POptions{SessionKey: "Str0ngK3yA", Wait: true, Hello: true}},
 		{"ipv4 and ipv6 conflict", P2POptions{SessionKey: "Str0ngK3yA", IPv4: true, IPv6: true}},
 		{"passive concurrency requires keep-open", P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true}},
@@ -609,8 +634,8 @@ func TestNewP2PConfigErrors(t *testing.T) {
 func TestNewP2PConfigCarriesSettingsInContext(t *testing.T) {
 	config, err := NewP2PConfig(io.Discard, P2POptions{
 		SessionKey:  "Str0ngK3yA",
-		STUNServers: "stun.a.example",
-		MQTTBrokers: "mqtt.a.example",
+		STUNServers: strPtr("stun.a.example"),
+		MQTTBrokers: strPtr("mqtt.a.example"),
 	})
 	if err != nil {
 		t.Fatalf("NewP2PConfig: %v", err)

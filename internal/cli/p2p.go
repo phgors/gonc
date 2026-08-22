@@ -95,35 +95,41 @@ func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	return fs
 }
 
-// configOptions 把已绑定的旗标值与位置参数（会话密钥）映射为构造器输入。
-func (o *p2pOptions) configOptions(sessionKey string) apps.P2POptions {
-	return apps.P2POptions{
-		SessionKey:        sessionKey,
-		Wait:              o.wait,
-		Hello:             o.hello,
-		LAN:               o.lan,
-		LANPassive:        o.lanPassive,
+// configOptions 把已绑定的旗标值与位置参数（会话密钥）映射为构造器输入；
+// fs 用于判断带默认值的服务器清单旗标是否被用户显式设置（含显式置空）。
+func (o *p2pOptions) configOptions(fs *pflag.FlagSet, sessionKey string) apps.P2POptions {
+	opts := apps.P2POptions{
+		SessionKey:         sessionKey,
+		Wait:               o.wait,
+		Hello:              o.hello,
+		LAN:                o.lan,
+		LANPassive:         o.lanPassive,
 		WithLANConcurrency: o.p2pWithLan,
-		Relay:             o.relay,
-		RelayFallback:     o.relayFallback,
-		STUNServers:       o.stun,
-		MQTTBrokers:       o.broker,
-		LocalBind:         o.local,
-		Plain:             o.plain,
-		TLS:               o.tls,
-		ShadowStream:      o.ss,
-		KCP:               o.kcp,
-		UDP:               o.udp,
-		IPv4:              o.ipv4,
-		IPv6:              o.ipv6,
-		ACLFile:           o.acl,
-		Link:              o.link,
-		LinkAgent:         o.linkagent,
-		ReportURL:         o.reportURL,
-		ShowQRCode:        o.qr,
-		Progress:          o.progress,
-		Quiet:             o.quiet,
+		Relay:              o.relay,
+		RelayFallback:      o.relayFallback,
+		LocalBind:          o.local,
+		Plain:              o.plain,
+		TLS:                o.tls,
+		ShadowStream:       o.ss,
+		KCP:                o.kcp,
+		UDP:                o.udp,
+		IPv4:               o.ipv4,
+		IPv6:               o.ipv6,
+		ACLFile:            o.acl,
+		Link:               o.link,
+		LinkAgent:          o.linkagent,
+		ReportURL:          o.reportURL,
+		ShowQRCode:         o.qr,
+		Progress:           o.progress,
+		Quiet:              o.quiet,
 	}
+	if fs.Changed("stun") {
+		opts.STUNServers = &o.stun
+	}
+	if fs.Changed("broker") {
+		opts.MQTTBrokers = &o.broker
+	}
+	return opts
 }
 
 // newP2PCommand 构造 `gonc p2p <session-key>` 子命令。
@@ -144,7 +150,7 @@ session-key 支持：
   .          生成随机强密钥并打印
 
 示例：
-  gonc p2p my_secret-key                 # 双方同跑即互连
+  gonc p2p my-secret-key                 # 双方同跑即互连
   gonc p2p @psk.txt --link 1080          # 本地 1080 开 SOCKS5 入口（链路隧道）
   gonc p2p @psk.txt --linkagent          # 常驻端：作对端出口
   gonc p2p @psk.txt --wait               # 一侧等待、一侧发起（会合形态）
@@ -152,7 +158,7 @@ session-key 支持：
   gonc p2p @psk.txt --lan                # 同网段直连`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := apps.NewP2PConfig(cmd.ErrOrStderr(), o.configOptions(args[0]))
+			config, err := apps.NewP2PConfig(cmd.ErrOrStderr(), o.configOptions(cmd.Flags(), args[0]))
 			return runConfigured(cmd, config, err)
 		},
 	}

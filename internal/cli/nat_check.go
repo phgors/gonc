@@ -51,13 +51,18 @@ func newNatCheckCommand() *cobra.Command {
   gonc nat-check --local 192.168.1.5:0    # 指定网卡
   gonc nat-check --stun stun.a,stun.b     # 自定义 STUN 列表`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := apps.NewNatCheckConfig(cmd.ErrOrStderr(), apps.NatCheckOptions{
-				STUNServers: o.stun,
-				UDP:         o.udp,
-				IPv4:        o.ipv4,
-				IPv6:        o.ipv6,
-				LocalBind:   o.local,
-			})
+			opts := apps.NatCheckOptions{
+				UDP:       o.udp,
+				IPv4:      o.ipv4,
+				IPv6:      o.ipv6,
+				LocalBind: o.local,
+			}
+			// 服务器清单只在用户显式给出时传递（含显式置空），
+			// 未给即用库默认清单。
+			if cmd.Flags().Changed("stun") {
+				opts.STUNServers = &o.stun
+			}
+			config, err := apps.NewNatCheckConfig(cmd.ErrOrStderr(), opts)
 			return runConfigured(cmd, config, err)
 		},
 	}

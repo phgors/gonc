@@ -46,7 +46,6 @@ type AppNetcatConfig struct {
 	// 链路隧道应用席位（:mux linkagent / :mux link）：构造器结构化选中，
 	// 运行期经注册表 Spawn 启动。
 	runApp            *BuiltinApp
-	runAppArgs        []string
 	runAppConfig      any
 	arg_proxyc_Config *ProxyClientConfig
 	arg_proxyc_Client *ProxyClient // 预构建的代理客户端（用于链式代理）
