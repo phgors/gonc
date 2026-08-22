@@ -1,6 +1,6 @@
 # gonc
 
-Netcat with automatic NAT traversal, secure P2P connections, and advanced features for shell access, file transfer, and network proxying.
+P2P sessions with automatic NAT traversal and SOCKS5 networking: peers authenticate with a shared session key, connect directly (via relay fallback when needed), and carry a tunneled SOCKS5 proxy on top.
 
 ## Agent skills
 

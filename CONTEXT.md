@@ -21,7 +21,7 @@ _Avoid_: MQTT（那是当前 adapter，不是概念本身）
 _Avoid_: 局域网探测、mDNS
 
 **中继回退（relay fallback）**:
-穿透失败后经预先配置的 SOCKS5 代理（`-x`/`-x2`）转发流量的备用通道。
+穿透失败后经预先配置的 SOCKS5 代理（`--relay-fallback`）转发流量的备用通道。
 _Avoid_: 备用代理、代理模式（专指 P2P 失败后的转发）
 
 **链路隧道（link tunnel）**:

@@ -31,21 +31,21 @@ set GOARCH=386
 set CGO_ENABLED=0
 
 echo Building binary for %GOOS%_%GOARCH% (Win7)...
-go build %BUILD_FLAGS% ./cmd/gonc -ldflags="%LDFLAGS%" -o bin\%app%_%GOARCH%.exe
+go build %BUILD_FLAGS% -ldflags="%LDFLAGS%" -o bin\%app%_%GOARCH%.exe ./cmd/gonc
 
 @REM set GOOS=windows
 @REM set GOARCH=amd64
 @REM set CGO_ENABLED=0
 
 @REM echo Building binary for %GOOS%_%GOARCH% (Win7)...
-@REM go build %BUILD_FLAGS% ./cmd/gonc -ldflags="%LDFLAGS%" -o bin\%app%.exe
+@REM go build %BUILD_FLAGS% -ldflags="%LDFLAGS%" -o bin\%app%.exe ./cmd/gonc
 
-@REM SET GOOS=windows
+@REM set GOOS=windows
 @REM SET GOARCH=arm64
 @REM SET CGO_ENABLED=0
 @REM echo Building binary for %GOOS%_%GOARCH% (Win7)...
-@REM go build %BUILD_FLAGS% ./cmd/gonc -ldflags="%LDFLAGS%" -o bin/%app%_%GOARCH%.exe
+@REM go build %BUILD_FLAGS% -ldflags="%LDFLAGS%" -o bin/%app%_%GOARCH%.exe ./cmd/gonc
 
-build.bat
+echo Done: bin\%app%_%GOARCH%.exe
 
 endlocal

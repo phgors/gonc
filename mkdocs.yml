@@ -1,5 +1,5 @@
 site_name: gonc 文档
-site_description: Netcat，具备自动NAT穿透功能，支持安全点对点连接，并提供用于shell访问、文件传输和网络代理的高级特性。
+site_description: 具备 NAT 穿透的 P2P 会话与 SOCKS5 组网工具：以会话密钥相认的双方直连（必要时中继），并在其上承载隧道化的 SOCKS5 代理。
 site_url: https://www.gonc.cc/docs/
 repo_url: https://github.com/threatexpert/gonc
 repo_name: gonc
@@ -55,10 +55,8 @@ nav:
   - 核心概念: concepts.md
   - 安装指南: install.md
   - 常用场景: cookbook.md
-  - 参数手册: 
-      - 基础连接: guide/basic.md
-      - P2P连接: guide/p2p.md
-      - 多路复用: guide/mux.md
-      - 内置模块 (-e): guide/modules.md
-      - 安全与加密: guide/security.md
-      - 高级参数: guide/advanced.md
+  - 命令参考:
+      - p2p（含链路隧道）: guide/p2p.md
+      - socks5 server/client: guide/socks5.md
+      - nat-check: guide/nat-check.md
+  - v3 迁移指南: migrate-v3.md

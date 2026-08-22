@@ -1,6 +1,6 @@
 # Spec · gonc v3 彻底重构与功能收缩
 
-Status: ready-for-agent
+Status: done
 Created: 2026-08-22
 ADRs: [0001](../../docs/adr/0001-scope-p2p-socks5-natcheck.md) · [0002](../../docs/adr/0002-cobra-cli.md) · [0003](../../docs/adr/0003-v3-cmd-internal-layout.md) · [0004](../../docs/adr/0004-single-mux-engine-smux.md)
 
