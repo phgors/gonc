@@ -191,7 +191,7 @@ func TestInvalidAllowRulesFailLoading(t *testing.T) {
 			if err != nil {
 				t.Fatalf("write temp ACL: %v", err)
 			}
-			defer os.Remove(path)
+			defer func() { _ = os.Remove(path) }()
 			if _, err := LoadACL(path); err == nil {
 				t.Fatalf("LoadACL accepted invalid config:\n%s", content)
 			}

@@ -49,7 +49,7 @@ func (p *RefPacket) Release() {
 	if newRef == 0 {
 		// 引用归零，回收资源
 		if p.buf != nil {
-			//lint:ignore SA6002 argument is a slice, but overhead is negligible compared to complexity
+			//nolint:staticcheck // buffer 为切片，入池开销可忽略
 			bufferPool.Put(p.buf)
 		}
 		p.data = nil
@@ -361,7 +361,7 @@ func (d *UDPSessionDialer) readLoop() {
 
 		// 确保 buffer 容量足够，如果不足则重新分配 (防止复用到被裁剪过的小切片)
 		if cap(buf) < d.maxPacketSize {
-			//lint:ignore SA6002 argument is a slice, but overhead is negligible compared to complexity
+			//nolint:staticcheck // buffer 为切片，入池开销可忽略
 			bufferPool.Put(buf) // 归还小的，避免浪费
 			buf = make([]byte, d.maxPacketSize)
 		} else {
@@ -372,7 +372,7 @@ func (d *UDPSessionDialer) readLoop() {
 		n, remoteAddr, err := d.conn.ReadFrom(buf)
 		if err != nil {
 			// 读取失败，必须归还 buffer
-			//lint:ignore SA6002 argument is a slice, but overhead is negligible compared to complexity
+			//nolint:staticcheck // buffer 为切片，入池开销可忽略
 			bufferPool.Put(buf)
 
 			if isClosedError(err) {

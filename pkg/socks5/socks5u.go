@@ -350,7 +350,7 @@ func HandleSocks5Handshake(conn net.Conn, authconfig *Socks5AuthConfig) error {
 		}
 		authVer := buf[0]
 		if authVer != 0x01 {
-			sendSocks5AuthResponse(conn, AUTH_STATUS_FAILURE)
+			_ = sendSocks5AuthResponse(conn, AUTH_STATUS_FAILURE)
 			return fmt.Errorf("unsupported authentication sub-negotiation version: %d", authVer)
 		}
 
@@ -386,12 +386,12 @@ func HandleSocks5Handshake(conn net.Conn, authconfig *Socks5AuthConfig) error {
 
 		// --- 执行用户认证逻辑 ---
 		if !authconfig.AuthenticateUser(username, password) { // 使用配置中提供的认证函数
-			sendSocks5AuthResponse(conn, AUTH_STATUS_FAILURE)
+			_ = sendSocks5AuthResponse(conn, AUTH_STATUS_FAILURE)
 			return fmt.Errorf("authentication failed for user: %s", username)
 		}
 
 		// 认证成功，发送认证成功响应
-		sendSocks5AuthResponse(conn, AUTH_STATUS_SUCCESS)
+		_ = sendSocks5AuthResponse(conn, AUTH_STATUS_SUCCESS)
 	}
 
 	return nil
@@ -461,7 +461,7 @@ func HandleSocks5Request(clientConn net.Conn) (*Socks5Request, error) {
 		}
 		port = int(buf[0])<<8 | int(buf[1])
 	default:
-		SendSocks5Response(clientConn, REP_ADDRESS_TYPE_NOT_SUPPORTED, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_ADDRESS_TYPE_NOT_SUPPORTED, "0.0.0.0", 0)
 		return nil, fmt.Errorf("unsupported address type: %d", atyp)
 	}
 
@@ -485,7 +485,7 @@ func HandleSocks5Request(clientConn net.Conn) (*Socks5Request, error) {
 			Port:    port,
 		}, nil
 	default:
-		SendSocks5Response(clientConn, REP_COMMAND_NOT_SUPPORTED, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_COMMAND_NOT_SUPPORTED, "0.0.0.0", 0)
 		return nil, fmt.Errorf("unsupported command: %d", cmd)
 	}
 }
@@ -652,7 +652,7 @@ func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunne
 	requestLine := fmt.Sprintf("%s%s\n", TUNNEL_REQ_TCP, targetAddr)
 	_, err := tunnelStream.Write([]byte(requestLine))
 	if err != nil {
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("write tunnel request error: %w", err)
 	}
 	config.Logger.Printf("TCP: %s->%s connecting...", clientConn.RemoteAddr().String(), targetAddr)
@@ -662,14 +662,14 @@ func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunne
 	responseLine, err := netx.ReadString(tunnelStream, '\n', 1024)
 	if err != nil {
 		config.Logger.Printf("%s->%s error: %v", clientConn.RemoteAddr().String(), targetAddr, err)
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("read tunnel response error: %w", err)
 	}
 	responseLine = strings.TrimSpace(responseLine)
 
 	if !strings.HasPrefix(responseLine, "OK") {
 		config.Logger.Printf("%s->%s failed: %s", clientConn.RemoteAddr().String(), targetAddr, responseLine)
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0) // 根据远端错误细化SOCKS5错误码
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0) // 根据远端错误细化SOCKS5错误码
 		return fmt.Errorf("tunnel TCP connect failed: %s", responseLine)
 	}
 
@@ -686,7 +686,7 @@ func handleTCPConnectViaTunnel(config *Socks5uConfig, clientConn net.Conn, tunne
 	// 但在这里，连接目标在远端，所以我们通常返回代理服务器本身的地址（即 0.0.0.0:0 或本地监听地址）
 	// 或者为了更严谨，可以要求远端在OK后回传其绑定的地址和端口。
 	// 这里简化，返回 0.0.0.0:0
-	SendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
+	_ = SendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
 	tunnelStream.SetReadDeadline(time.Time{})
 
 	netx.BidirectionalCopy(clientConn, tunnelStream)
@@ -829,13 +829,13 @@ func handleUDPAssociateViaTunnel(config *Socks5uConfig, clientConn net.Conn, key
 	cliIP, _, _ := net.SplitHostPort(clientConn.LocalAddr().String())
 	localUDPAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(cliIP, "0"))
 	if err != nil {
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("resolve local UDP addr error: %w", err)
 	}
 
 	localUDPConn, err := net.ListenUDP("udp", localUDPAddr)
 	if err != nil {
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("listen local UDP error: %w", err)
 	}
 	defer localUDPConn.Close() // 确保本地 UDP 监听器关闭
@@ -881,9 +881,9 @@ func handleUDPAssociateViaTunnel(config *Socks5uConfig, clientConn net.Conn, key
 	// 5. 启动一个 goroutine，等待客户端 TCP 连接关闭，然后关闭本地 UDP 监听和隧道流
 	go func() {
 		defer wg.Done()
-		io.Copy(io.Discard, clientConn) // 仅读取直到EOF或错误
-		localUDPConn.Close()            // 这会中断 UDP 转发循环
-		tunnelStream.Close()            // 关闭隧道流
+		_, _ = io.Copy(io.Discard, clientConn) // 仅读取直到EOF或错误
+		localUDPConn.Close()                   // 这会中断 UDP 转发循环
+		tunnelStream.Close()                   // 关闭隧道流
 	}()
 
 	// 6. 启动 UDP 数据转发：客户端本地 UDP <-> 隧道流
@@ -1077,7 +1077,7 @@ func HandleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHo
 	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 	if config.Outbound != nil {
 		if config.AccessCtrl != nil && config.AccessCtrl.ShouldDenyOutbound(targetHost, targetPort) {
-			SendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)
+			_ = SendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)
 			return fmt.Errorf("access denied by ACL for %s", targetAddr)
 		}
 		config.Logger.Printf(
@@ -1087,11 +1087,11 @@ func HandleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHo
 		)
 		targetConn, err := config.Outbound.DialTimeout("tcp", targetAddr, 25*time.Second)
 		if err != nil {
-			SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+			_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 			return fmt.Errorf("upstream TCP connect failed: %w", err)
 		}
 		defer targetConn.Close()
-		SendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
 		netx.BidirectionalCopy(clientConn, targetConn)
 		return nil
 	}
@@ -1110,9 +1110,9 @@ func HandleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHo
 	lResolveAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddr)
 	if err != nil {
 		if isDenied {
-			SendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)
+			_ = SendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)
 		} else {
-			SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+			_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		}
 		return err
 	}
@@ -1132,11 +1132,11 @@ func HandleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHo
 
 	targetConn, err := dialer.DialContext(ctx, "tcp", resolvedAddrStr)
 	if err != nil {
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("tunnel TCP connect failed: %v", err)
 	}
 	defer targetConn.Close()
-	SendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
+	_ = SendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
 	netx.BidirectionalCopy(clientConn, targetConn)
 	return nil
 }
@@ -1159,12 +1159,12 @@ func HandleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 	// 注意：这里没有把 clientConn 传进去，意味着任何知道端口的人可能都能连（SOCKS5标准如此）。
 	// 如果需要隔离用户，可以在 GetOrStartListener key 中加入 config.Username
 	if config.BindManager == nil {
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("BIND not configured (BindManager is nil)")
 	}
 	sl, err := config.BindManager.GetOrStartListener(context.Background(), bindIP, targetPort, config.Logger)
 	if err != nil {
-		SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("manager get listener failed: %w", err)
 	}
 
@@ -1211,7 +1211,7 @@ func HandleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 	case conn, ok := <-sl.ConnQueue:
 		if !ok {
 			// 这种情况一般是监听器被强制关闭了
-			SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+			_ = SendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 			return fmt.Errorf("listener closed unexpectedly")
 		}
 		targetConn = conn
@@ -1413,7 +1413,7 @@ func handleRemoteTCPConnect(config *Socks5uConfig, tunnelStream net.Conn, target
 		proxyClient, pcErr := NewProxyClient(config.TunnelUpstreamConfig)
 		if pcErr != nil {
 			config.Logger.Printf("Failed to create upstream proxy client for %s: %v", targetAddr, pcErr)
-			tunnelStream.Write([]byte(fmt.Sprintf("ERROR: %v\n", pcErr)))
+			_, _ = fmt.Fprintf(tunnelStream, "ERROR: %v\n", pcErr)
 			return
 		}
 		targetConn, err = proxyClient.DialTimeout("tcp", targetAddr, 25*time.Second)
@@ -1430,7 +1430,7 @@ func handleRemoteTCPConnect(config *Socks5uConfig, tunnelStream net.Conn, target
 				config.Logger.Printf("Access control denied for target %s", targetAddr)
 				tunnelStream.Write([]byte("ERROR: Access denied\n"))
 			} else {
-				tunnelStream.Write([]byte(fmt.Sprintf("ERROR: %v\n", aclErr)))
+				_, _ = fmt.Fprintf(tunnelStream, "ERROR: %v\n", aclErr)
 			}
 			return
 		}
@@ -1440,8 +1440,7 @@ func handleRemoteTCPConnect(config *Socks5uConfig, tunnelStream net.Conn, target
 	if err != nil {
 		config.Logger.Printf("Failed to connect to target %s: %v", targetAddr, err)
 		// 向流写入错误响应
-		_, writeErr := tunnelStream.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
-		if writeErr != nil {
+		if _, writeErr := fmt.Fprintf(tunnelStream, "ERROR: %v\n", err); writeErr != nil {
 			config.Logger.Printf("Failed to write error response: %v", writeErr)
 		}
 		return
@@ -1493,7 +1492,7 @@ func handleRemoteUDPViaUpstream(config *Socks5uConfig, tunnelStream net.Conn) {
 	if err != nil {
 		if config.DNSForwardAddr == "" {
 			config.Logger.Printf("Failed to create upstream UDP proxy client: %v", err)
-			tunnelStream.Write([]byte(fmt.Sprintf("ERROR: upstream UDP proxy failed: %v\n", err)))
+			_, _ = fmt.Fprintf(tunnelStream, "ERROR: upstream UDP proxy failed: %v\n", err)
 			return
 		}
 		config.Logger.Printf("Upstream UDP unavailable (%v), DNS-only mode active", err)
@@ -1757,7 +1756,7 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 	if len(config.Localbind) > 0 {
 		lAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(config.Localbind[0], "0"))
 		if err != nil {
-			tunnelStream.Write([]byte(fmt.Sprintf("ERROR: Failed to ResolveUDPAddr: %v\n", err)))
+			_, _ = fmt.Fprintf(tunnelStream, "ERROR: Failed to ResolveUDPAddr: %v\n", err)
 			return
 		}
 		localAddr = lAddr
@@ -1767,8 +1766,7 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 	if err != nil {
 		config.Logger.Printf("Failed to listen on remote local UDP: %v", err)
 		// 如果这里失败，需要向隧道流写回错误信息
-		_, writeErr := tunnelStream.Write([]byte(fmt.Sprintf("ERROR: Failed to open remote UDP socket: %v\n", err)))
-		if writeErr != nil {
+		if _, writeErr := fmt.Fprintf(tunnelStream, "ERROR: Failed to open remote UDP socket: %v\n", err); writeErr != nil {
 			config.Logger.Printf("Failed to write error response: %v", writeErr)
 		}
 		return
@@ -2018,7 +2016,8 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 	wg.Wait()
 }
 
-// SOCKS5 客户端结构体
+// Socks5Client 是 SOCKS5 代理客户端（DialTimeout 拨目标、Listen/BIND
+// 反向监听、UDP ASSOCIATE 经 Socks5UDPPacketConn）。
 type Socks5Client struct {
 	Config *ProxyClientConfig
 }
@@ -2103,7 +2102,7 @@ func (c *Socks5Client) socks5Handshake(conn net.Conn) error {
 }
 
 // sendSocks5RequestHeader 构建并发送 SOCKS5 请求头
-func sendSocks5RequestHeader(conn net.Conn, cmd byte, host string, port int) ([]byte, error) {
+func SendSocks5RequestHeader(conn net.Conn, cmd byte, host string, port int) ([]byte, error) {
 	addrBytes, atyp, err := parseHostPortToSocksAddr(host)
 	if err != nil {
 		return nil, fmt.Errorf("parse host/port error: %w", err)
@@ -2127,8 +2126,8 @@ func sendSocks5RequestHeader(conn net.Conn, cmd byte, host string, port int) ([]
 	return req, nil
 }
 
-// readSocks5Response 读取并解析 SOCKS5 响应
-func readSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
+// ReadSocks5Response 读取并解析 SOCKS5 响应
+func ReadSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
 	resp := make([]byte, 300)             // 标准响应足够容纳
 	_, err := io.ReadFull(conn, resp[:4]) // 读 VER、REP、RSV、ATYP
 	if err != nil {
@@ -2218,9 +2217,9 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
 	var ntconfig *secure.NegotiationConfig
 	var keyingMaterial [32]byte
-	if IsSecureNegotiationNeeded(c.Config) {
+	if isSecureNegotiationNeeded(c.Config) {
 		// 和服务器这个tcp连接是需要安全协商的
-		ntconfig = BuildNTConfigFromPCConfig(c.Config)
+		ntconfig = buildNTConfigFromPCConfig(c.Config)
 		if strings.HasPrefix(network, "udp") {
 			// 那么 UDP 连接需要密钥材料交换
 			// 以便后续的 UDP 数据包可以使用相同的密钥材料进行加密。
@@ -2249,11 +2248,11 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 			socks5Conn.Close()
 			return nil, fmt.Errorf("SOCKS5 handshake(%s) failed: %w", serverAddress, err)
 		}
-		if _, err := sendSocks5RequestHeader(socks5Conn, CMD_CONNECT, host, port); err != nil {
+		if _, err := SendSocks5RequestHeader(socks5Conn, CMD_CONNECT, host, port); err != nil {
 			socks5Conn.Close()
 			return nil, fmt.Errorf("send SOCKS5 CONNECT request(%s) error: %w", serverAddress, err)
 		}
-		if _, err := readSocks5Response(socks5Conn); err != nil {
+		if _, err := ReadSocks5Response(socks5Conn); err != nil {
 			socks5Conn.Close()
 			return nil, fmt.Errorf("read SOCKS5 CONNECT response(%s) error: %w", serverAddress, err)
 		}
@@ -2282,7 +2281,7 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 
 		// 2. 发送 UDP ASSOCIATE 请求 (DST.ADDR 和 DST.PORT 通常是 0.0.0.0:0, 但也可以指定)
 		// 这里，我们将应用程序指定的 host/port 作为请求参数。
-		_, err = sendSocks5RequestHeader(serverTCPConn, CMD_UDP_ASSOCIATE, host, port)
+		_, err = SendSocks5RequestHeader(serverTCPConn, CMD_UDP_ASSOCIATE, host, port)
 		if err != nil {
 			serverTCPConn.Close()
 			return nil, fmt.Errorf("send SOCKS5 UDP ASSOCIATE request(%s) error: %w", serverAddress, err)
@@ -2292,7 +2291,7 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 		var actualSocks5ServerUDPAddr net.IP // 用于存储实际服务器UDP地址
 		var actualSocks5ServerUDPPort int    // 用于存储实际服务器UDP端口
 
-		bindAddr, err := readSocks5Response(serverTCPConn)
+		bindAddr, err := ReadSocks5Response(serverTCPConn)
 		if err != nil {
 			serverTCPConn.Close()
 			return nil, fmt.Errorf("read SOCKS5 UDP ASSOCIATE response(%s) error: %w", serverAddress, err)
@@ -2346,13 +2345,11 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 		// 启动 goroutine 监听 TCP 控制连接的关闭，以便关闭 UDP 关联
 		go func() {
 			defer func() {
-				if r := recover(); r != nil {
-				}
+				// 排空期间的 panic 刻意吞掉（连接即将关闭）
+				_ = recover()
 			}()
-			// io.Copy 阻塞直到 TCP 连接关闭或出错
-			_, err := io.Copy(io.Discard, serverTCPConn)
-			if err != nil && err != io.EOF {
-			}
+			// io.Copy 阻塞直到 TCP 连接关闭或出错（结果仅用于感知关闭，忽略）
+			_, _ = io.Copy(io.Discard, serverTCPConn)
 			wrapper.Close() // 当 TCP 控制连接关闭时，关闭整个 UDP 客户端关联
 		}()
 
@@ -2391,8 +2388,8 @@ func (c *Socks5Client) RemoteListen(network, address string, timeout time.Durati
 
 	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
 	var ntconfig *secure.NegotiationConfig
-	if IsSecureNegotiationNeeded(c.Config) {
-		ntconfig = BuildNTConfigFromPCConfig(c.Config)
+	if isSecureNegotiationNeeded(c.Config) {
+		ntconfig = buildNTConfigFromPCConfig(c.Config)
 	}
 
 	socks5Conn, err := c.Config.dialToServer(timeout)
@@ -2415,11 +2412,11 @@ func (c *Socks5Client) RemoteListen(network, address string, timeout time.Durati
 			socks5Conn.Close()
 			return nil, fmt.Errorf("SOCKS5 handshake failed: %w", err)
 		}
-		if _, err := sendSocks5RequestHeader(socks5Conn, CMD_BIND, host, port); err != nil {
+		if _, err := SendSocks5RequestHeader(socks5Conn, CMD_BIND, host, port); err != nil {
 			socks5Conn.Close()
 			return nil, fmt.Errorf("send SOCKS5 BIND request error: %w", err)
 		}
-		remoteBindAddr, err := readSocks5Response(socks5Conn)
+		remoteBindAddr, err := ReadSocks5Response(socks5Conn)
 		if err != nil {
 			socks5Conn.Close()
 			return nil, fmt.Errorf("read SOCKS5 BIND response error: %w", err)
@@ -2453,7 +2450,7 @@ func (b *Socks5BindConn) RemoteAddr() net.Addr {
 
 // Accept 读取第二次 BIND 响应（来访者地址）完成接纳。
 func (c *Socks5BindConn) Accept() error {
-	remoteAcceptAddr, err := readSocks5Response(c)
+	remoteAcceptAddr, err := ReadSocks5Response(c)
 	if err != nil {
 		return fmt.Errorf("read SOCKS5 Accept response error: %w", err)
 	}

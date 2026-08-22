@@ -13,7 +13,7 @@ import (
 // ControlUDP 是 Windows 的 UDP socket 控制器：设置 SO_REUSEADDR
 // （Windows 无 SO_REUSEPORT）。
 func ControlUDP(network, address string, c syscall.RawConn) (err error) {
-	c.Control(func(fd uintptr) {
+	_ = c.Control(func(fd uintptr) {
 		if err = windows.SetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, windows.SO_REUSEADDR, 1); err != nil {
 			return
 		}

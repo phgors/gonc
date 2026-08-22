@@ -67,12 +67,20 @@ const LayerOrderKCPUnderTLS = "kcp-under-tls"
 
 // 协商旋钮的默认值常量：原跨包可变全局量降级而来，构造时快照进
 // NegotiationConfig，每会话各自持有一份、互不渗透。
-const DefaultKCPIdleTimeoutSecond = 41
-const DefaultUDPIdleTimeoutSecond = 60 * 5
-const DefaultUdpOutputBlockSize = 1320
-const DefaultKcpUpdateInterval = 20 //ms
-const DefaultKcpWindowSize = 1500
-const DefaultUdpKeepAlivePayload = "ping\n"
+const (
+	// DefaultKCPIdleTimeoutSecond 是 KCP 会话空闲超时秒数默认值。
+	DefaultKCPIdleTimeoutSecond = 41
+	// DefaultUDPIdleTimeoutSecond 是裸 UDP 包装空闲超时秒数默认值。
+	DefaultUDPIdleTimeoutSecond = 60 * 5
+	// DefaultUdpOutputBlockSize 是 UDP 出块大小默认值（KCP MTU 据此推导）。
+	DefaultUdpOutputBlockSize = 1320
+	// DefaultKcpUpdateInterval 是 KCP 更新间隔默认值（毫秒）。
+	DefaultKcpUpdateInterval = 20
+	// DefaultKcpWindowSize 是 KCP 收发窗口默认值。
+	DefaultKcpWindowSize = 1500
+	// DefaultUdpKeepAlivePayload 是 UDP 心跳载荷默认值。
+	DefaultUdpKeepAlivePayload = "ping\n"
+)
 
 // NewNegotiationConfig 构造一份旋钮为默认值的协商配置。
 func NewNegotiationConfig() *NegotiationConfig {
@@ -492,7 +500,7 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 	}
 	// 使用 TLS 握手
 	var conn_tls *tls.Conn
-	var certs []tls.Certificate = config.Certs
+	var certs = config.Certs
 
 	if !config.IsClient {
 		tlsConfig.Certificates = config.Certs
@@ -812,7 +820,7 @@ func configTCPKeepalive(conn net.Conn, keepAlive int) {
 				Count:    1 + (keepAlive / 2 / 5),                    // 最多发几次探测包
 				Interval: 5 * time.Second,                            // 探测包之间的间隔
 			}
-			tcpConn.SetKeepAliveConfig(ka)
+			_ = tcpConn.SetKeepAliveConfig(ka)
 
 		}
 	}
@@ -822,8 +830,8 @@ func configTCPKeepalive(conn net.Conn, keepAlive int) {
 func configUDPConn(conn net.Conn) {
 	udpConn, ok := conn.(*net.UDPConn)
 	if ok {
-		udpConn.SetReadBuffer(512 * 1024)
-		udpConn.SetWriteBuffer(512 * 1024)
+		_ = udpConn.SetReadBuffer(512 * 1024)
+		_ = udpConn.SetWriteBuffer(512 * 1024)
 	}
 }
 
@@ -845,9 +853,8 @@ func startUDPKeepAlive(ctx context.Context, conn net.PacketConn, raddr net.Addr,
 				keepAliveInterval = newInterval
 				ticker = time.NewTicker(keepAliveInterval)
 			case <-ticker.C:
-				if _, err := conn.WriteTo(data, raddr); err != nil {
-					// 不退出，继续重试
-				}
+				// 心跳尽力而为：失败不退出，继续重试
+				_, _ = conn.WriteTo(data, raddr)
 			}
 		}
 	}()

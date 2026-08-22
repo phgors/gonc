@@ -54,7 +54,7 @@ func transferFullWithContext(
 
 	deadline := time.Now().Add(timeout)
 	total := 0
-	defer setDeadline(time.Time{})
+	defer func() { _ = setDeadline(time.Time{}) }()
 
 	for total < len(buf) {
 		if err := ctx.Err(); err != nil {

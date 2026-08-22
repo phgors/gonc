@@ -71,9 +71,9 @@ func DeriveECDSAPrivateKey(psk string) (*ecdsa.PrivateKey, error) {
 
 	// 构造私钥
 	priv := new(ecdsa.PrivateKey)
-	priv.PublicKey.Curve = curve
+	priv.Curve = curve
 	priv.D = d
-	priv.PublicKey.X, priv.PublicKey.Y = curve.ScalarBaseMult(d.Bytes())
+	priv.X, priv.Y = curve.ScalarBaseMult(d.Bytes())
 
 	return priv, nil
 }
@@ -289,13 +289,13 @@ func GenerateRSACertificate(sni string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	certPEM := new(bytes.Buffer)
-	pem.Encode(certPEM, &pem.Block{
+	_ = pem.Encode(certPEM, &pem.Block{
 		Type:  "CERTIFICATE",
 		Bytes: certBytes,
 	})
 
 	certPrivKeyPEM := new(bytes.Buffer)
-	pem.Encode(certPrivKeyPEM, &pem.Block{
+	_ = pem.Encode(certPrivKeyPEM, &pem.Block{
 		Type:  "RSA PRIVATE KEY",
 		Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
 	})
@@ -407,14 +407,14 @@ func GenerateECDSACertificate(sni, psk string) (*tls.Certificate, error) {
 	}
 
 	certPEM := new(bytes.Buffer)
-	pem.Encode(certPEM, &pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	_ = pem.Encode(certPEM, &pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 
 	keyPEM := new(bytes.Buffer)
 	privKeyBytes, err := x509.MarshalECPrivateKey(privateKey)
 	if err != nil {
 		return nil, err
 	}
-	pem.Encode(keyPEM, &pem.Block{Type: "EC PRIVATE KEY", Bytes: privKeyBytes})
+	_ = pem.Encode(keyPEM, &pem.Block{Type: "EC PRIVATE KEY", Bytes: privKeyBytes})
 
 	certificate, err := tls.X509KeyPair(certPEM.Bytes(), keyPEM.Bytes())
 	if err != nil {

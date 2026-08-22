@@ -46,7 +46,7 @@ google.com
 	if err != nil {
 		t.Fatalf("write temp acl: %v", err)
 	}
-	defer os.Remove(path)
+	defer func() { _ = os.Remove(path) }()
 
 	acl, err := LoadACL(path)
 	if err != nil {

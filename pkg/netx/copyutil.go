@@ -36,7 +36,7 @@ func streamCopy(dst io.WriteCloser, src io.Reader, errCh chan<- copyDirectionErr
 	}
 	_, err := io.Copy(dst, src)
 	if tcpConn, ok := dst.(closeWriter); ok {
-		tcpConn.CloseWrite()
+		_ = tcpConn.CloseWrite()
 	}
 	errCh <- copyDirectionError{id: id, err: err}
 }

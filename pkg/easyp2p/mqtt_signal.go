@@ -13,20 +13,6 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
-// mqttSignalRecvPayload 兼容旧命名的到达消息（data + broker 序号）。
-type mqttSignalRecvPayload struct {
-	data  string
-	index int
-}
-
-// mqttSignalWaiter 兼容旧命名的等待方（结构同 signalWaiter）。
-type mqttSignalWaiter struct {
-	selfPayload string
-	handler     func(string) (bool, error)
-	recvCh      chan mqttSignalRecvPayload
-	errCh       chan error
-}
-
 // mqttSignalClient 是一个已连上的 broker 客户端及其在清单中的序号。
 type mqttSignalClient struct {
 	client mqtt.Client
@@ -171,10 +157,7 @@ func (s *MQTTSignalSession) connectBroker(brokerAddr string, qvals url.Values, i
 		SetDialer(dialer)
 
 	var tlsConfig *tls.Config
-	insecure := false
-	if qvals.Get("insecure") == "1" || qvals.Get("insecure") == "true" {
-		insecure = true
-	}
+	insecure := qvals.Get("insecure") == "1" || qvals.Get("insecure") == "true"
 	if qvals.Get("_scheme") == "tls" || qvals.Get("_scheme") == "ssl" {
 		tlsConfig = &tls.Config{
 			InsecureSkipVerify: insecure,

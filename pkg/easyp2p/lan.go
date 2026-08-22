@@ -81,6 +81,8 @@ type lanAck struct {
 	NonceA string `json:"na"`
 }
 
+// LANDiscoverResult 是 LAN 直连发现的结果：双方的回环地址与角色
+// （是否发起端）。
 type LANDiscoverResult struct {
 	LocalIP     string
 	LocalPort   int
@@ -292,7 +294,7 @@ func newLanMcastWithInterfaces(listInterfaces func() ([]net.Interface, error), l
 			return nil, fmt.Errorf("join multicast group on system interface: %w", err)
 		}
 	}
-	p.SetMulticastLoopback(true)
+	_ = p.SetMulticastLoopback(true)
 
 	return &lanMcast{
 		rawConn: c, conn: p, dst: dst, ifaces: good,
@@ -313,7 +315,7 @@ func (mc *lanMcast) broadcast(data []byte) {
 			mc.warnOnce("mcast-iface:"+iface.iface.Name, "multicast iface %s: %v", iface.iface.Name, err)
 			continue
 		}
-		mc.conn.SetMulticastTTL(2)
+		_ = mc.conn.SetMulticastTTL(2)
 		if _, err := mc.conn.WriteTo(data, nil, mc.dst); err != nil {
 			mc.warnOnce("mcast-write:"+iface.iface.Name, "multicast send on %s to %s: %v", iface.iface.Name, mc.dst, err)
 		}
@@ -821,7 +823,7 @@ func Easy_P2P_LAN_Passive(ctx context.Context, sessionKey, transportPref string,
 }
 
 func easyP2PLAN(ctx context.Context, sessionKey, transportPref string, timeout time.Duration, passive bool, logWriter io.Writer) (*P2PConnInfo, error) {
-	fmt.Fprintf(logWriter, "=== LAN Discovery Mode ===\n")
+	_, _ = fmt.Fprintf(logWriter, "=== LAN Discovery Mode ===\n")
 
 	var result *LANDiscoverResult
 	var err error

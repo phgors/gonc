@@ -1,0 +1,18 @@
+version: "2"
+
+# v4 公共层（pkg/*）的 lint 基线：`golangci-lint run ./pkg/...` 须零告警。
+# 豁免项均为行为敏感或尽力而为语义，逐条注明理由；其余问题视为 pkg
+# 公共承诺面的回归。
+linters:
+  exclusions:
+    rules:
+      # SA1019 弃用告警：elliptic.Marshal/ScalarMult 是 v3 ECDH 协议语义
+      # （迁移 crypto/ecdh 属协议变更）、pion dtls v3 旧式构造 API 与
+      # tls.PreferServerCipherSuites（早已被 crypto/tls 忽略）均为行为
+      # 保持项，单独跟踪不阻塞 lint。
+      - linters: [staticcheck]
+        text: "SA1019:"
+      # 尽力而为的收尾写回/关闭/超时设置：错误无处置路径（连接已处于
+      # 失败或关闭路径），忽略是 v3 语义。
+      - linters: [errcheck]
+        source: '(Close|SetDeadline|SetReadDeadline|SetWriteDeadline)\(|\.Write\('

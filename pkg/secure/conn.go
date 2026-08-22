@@ -29,7 +29,7 @@ var bufPool = sync.Pool{
 func getBuffer(size int) []byte {
 	b := bufPool.Get().([]byte)
 	if cap(b) < size {
-		//lint:ignore SA6002 argument is a slice, but overhead is negligible compared to complexity
+		//nolint:staticcheck // buffer 为切片，入池开销可忽略
 		bufPool.Put(b)
 		return make([]byte, size)
 	}
@@ -38,7 +38,7 @@ func getBuffer(size int) []byte {
 
 // 归还 buffer
 func putBuffer(b []byte) {
-	//lint:ignore SA6002 argument is a slice, but overhead is negligible compared to complexity
+	//nolint:staticcheck // buffer 为切片，入池开销可忽略
 	bufPool.Put(b)
 }
 

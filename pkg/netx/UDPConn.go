@@ -217,7 +217,7 @@ func (b *BoundUDPConn) CloseWrite() error {
 
 // Close 全关闭（保持不变）
 func (b *BoundUDPConn) Close() error {
-	b.CloseWrite()
+	_ = b.CloseWrite()
 	b.connCloseOnce.Do(func() {
 		if !b.keepOpen {
 			b.conn.Close()
@@ -354,7 +354,7 @@ func (c *ConnFromPacketConn) Config(supportNameUDPAddr bool, raddr string) error
 // Read 从连接中读取数据。它会忽略数据包的来源地址。
 func (c *ConnFromPacketConn) Read(b []byte) (int, error) {
 	// 调用底层的 ReadFrom，但忽略返回的 addr
-	n, a, err := c.PacketConn.ReadFrom(b)
+	n, a, err := c.ReadFrom(b)
 	if err == nil {
 		if c.SupportNameUDPAddr && !c.updateNameUDPAddr {
 			//第一个回复包，把NameUDPAddr的地址更新一下
@@ -370,7 +370,7 @@ func (c *ConnFromPacketConn) Write(b []byte) (int, error) {
 	if c.remoteAddr == nil {
 		return 0, fmt.Errorf("remote address not set")
 	}
-	return c.PacketConn.WriteTo(b, c.remoteAddr)
+	return c.WriteTo(b, c.remoteAddr)
 }
 
 // RemoteAddr 返回固定的远端地址。
@@ -384,7 +384,7 @@ func isSameUDPAddress(addr1, addr2 net.Addr) bool {
 	daddr1, ok1 := addr1.(*net.UDPAddr)
 	daddr2, ok2 := addr2.(*net.UDPAddr)
 	if ok1 && ok2 {
-		if !(daddr2.IP.Equal(daddr1.IP) && daddr2.Port == daddr1.Port) {
+		if !daddr2.IP.Equal(daddr1.IP) || daddr2.Port != daddr1.Port {
 			return false
 		}
 	} else if addr1.String() != addr2.String() {

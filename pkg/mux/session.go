@@ -142,7 +142,7 @@ func (s *Session) Open() (*Stream, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newStream(conn, s.RemoteAddrString(), s.LocalAddrString()), nil
+	return newStream(conn, s.remoteAddrString(), s.localAddrString()), nil
 }
 
 // Accept 接受对端打开的一条新流（无流时阻塞）。
@@ -160,7 +160,7 @@ func (s *Session) Accept() (*Stream, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newStream(conn, s.RemoteAddrString(), s.LocalAddrString()), nil
+	return newStream(conn, s.remoteAddrString(), s.localAddrString()), nil
 }
 
 // Close 关闭整个会话及其全部流。
@@ -202,16 +202,16 @@ func (s *Session) NumStreams() int {
 
 // LocalAddr 返回会话本地占位地址（mux 流无网络语义，仅供日志展示）。
 func (s *Session) LocalAddr() net.Addr {
-	return netx.DummyAddr(s.LocalAddrString())
+	return netx.DummyAddr(s.localAddrString())
 }
 
 // RemoteAddr 返回会话对端占位地址。
 func (s *Session) RemoteAddr() net.Addr {
-	return netx.DummyAddr(s.RemoteAddrString())
+	return netx.DummyAddr(s.remoteAddrString())
 }
 
-// LocalAddrString 取会话底层连接的本地地址字符串（取不到为空串）。
-func (s *Session) LocalAddrString() string {
+// localAddrString 取会话底层连接的本地地址字符串（取不到为空串）。
+func (s *Session) localAddrString() string {
 	var addr net.Addr
 	switch {
 	case s.yamuxSession != nil:
@@ -225,8 +225,8 @@ func (s *Session) LocalAddrString() string {
 	return ""
 }
 
-// RemoteAddrString 取会话底层连接的对端地址字符串（取不到为空串）。
-func (s *Session) RemoteAddrString() string {
+// remoteAddrString 取会话底层连接的对端地址字符串（取不到为空串）。
+func (s *Session) remoteAddrString() string {
 	var addr net.Addr
 	switch {
 	case s.yamuxSession != nil:
@@ -265,7 +265,7 @@ func newStream(conn net.Conn, remoteAddr, localAddr string) *Stream {
 // CloseWrite 结束本端写入。v3 语义：smux 流不支持半关闭，此处对两种
 // 引擎统一为整流关闭（调用方以读超时窗口完成排空）。
 func (s *Stream) CloseWrite() error {
-	return s.Conn.Close()
+	return s.Close()
 }
 
 // LocalAddr 返回流的本地占位地址。

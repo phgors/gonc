@@ -620,7 +620,7 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to generate ECDSA key: %w", err)
 		}
-		pubBytes := elliptic.Marshal(elliptic.P256(), priv.PublicKey.X, priv.PublicKey.Y)
+		pubBytes := elliptic.Marshal(elliptic.P256(), priv.X, priv.Y)
 		myInfoForExchange.PubKey = base64.StdEncoding.EncodeToString(pubBytes)
 	}
 	if cause := context.Cause(ctx); cause != nil {
@@ -659,7 +659,7 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 		if x == nil {
 			return nil, nil, fmt.Errorf("invalid peer public key")
 		}
-		sharedX, _ := priv.PublicKey.Curve.ScalarMult(x, y, priv.D.Bytes())
+		sharedX, _ := priv.Curve.ScalarMult(x, y, priv.D.Bytes()) //nolint:staticcheck // 需曲线实例分发，非冗余嵌入限定
 		sharedKey = sha256.Sum256(sharedX.Bytes())
 	}
 
@@ -1044,8 +1044,8 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 	// Do_autoP2PEx返回的p2pInfos是优先考虑建立TCP来排序的。
 	// 主循环只做一件事：问规划器、跑执行器。
 	var p2pInfo *P2PAddressInfo
-	var CorS []bool = []bool{false, true, false}
-	var role int = 0 // 0: unknown, 1: client, 2: server
+	var CorS = []bool{false, true, false}
+	var role = 0 // 0: unknown, 1: client, 2: server
 	var mconn []net.Conn
 	var relayMode bool
 	var networksUsed []string
@@ -1223,7 +1223,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	buconn.SetSupportRebuild(true)
 	var pickOnce sync.Once
 
-	netx.SetUDPTTL(state.conn(), ttl)
+	_ = netx.SetUDPTTL(state.conn(), ttl)
 
 	//端口监听准备好了，开始P2P
 
@@ -1268,8 +1268,8 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			if bytes.Equal(buf[:n], punchPayload) {
 				stopPunching()
 				pickOnce.Do(func() {
-					buconn.SetRemoteAddr(buconn.GetLastPacketRemoteAddr())
-					netx.SetUDPTTL(state.conn(), 64)
+					_ = buconn.SetRemoteAddr(buconn.GetLastPacketRemoteAddr())
+					_ = netx.SetUDPTTL(state.conn(), 64)
 					buconn.Write(punchPayload) //类似TCP三次握手收到SYN+ACK后，发送个ACK
 					if err := netx.WaitContext(ctxRound, 250*time.Millisecond); err != nil {
 						return
@@ -1316,7 +1316,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 							stopPunching()
 							pickOnce.Do(func() {
 								state.requestForceRebind()
-								buconn.SetRemoteAddr(remoteUDPAddr.String())
+								_ = buconn.SetRemoteAddr(remoteUDPAddr.String())
 								select {
 								case recvChan <- true:
 								case <-ctxRound.Done():
@@ -1345,14 +1345,14 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			for _, altAddr := range p2pInfo.RemoteUDP4NATAlternative {
 				altUDPAddr, err := net.ResolveUDPAddr(network, altAddr)
 				if err == nil {
-					uconn.WriteTo(punchPayload, altUDPAddr)
+					_, _ = uconn.WriteTo(punchPayload, altUDPAddr)
 				}
 			}
 			// [新增] UDP LAN probe：向对端LAN地址也发一个包探测内网直连
 			if udpLANProbeAddr != "" {
 				lanUDPAddr, err := net.ResolveUDPAddr(network, udpLANProbeAddr)
 				if err == nil {
-					uconn.WriteTo(punchPayload, lanUDPAddr)
+					_, _ = uconn.WriteTo(punchPayload, lanUDPAddr)
 				}
 			}
 			addrCount := 1 + len(p2pInfo.RemoteUDP4NATAlternative)
@@ -1381,14 +1381,14 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			default:
 				if randomDstPort {
 					randDstPorts := generateRandomPorts(settings.PunchingRandomPortCount)
-					netx.SetUDPTTL(uconn, ttl)
+					_ = netx.SetUDPTTL(uconn, ttl)
 					totalSent := settings.PunchingRandomPortCount * len(remoteNatIPs)
 					p2pLogf(logWriter, "  ↑ Sending Random Dst Ports hole-punching packets to %d IP. TTL=%d; total=%d\n", len(remoteNatIPs), ttl, totalSent)
 					for _, rIP := range remoteNatIPs {
 						for i := 0; i < settings.PunchingRandomPortCount; i++ {
 							addrStr := net.JoinHostPort(rIP, strconv.Itoa(randDstPorts[i]))
 							peerAddr, _ := net.ResolveUDPAddr(network, addrStr)
-							uconn.WriteTo(punchPayload, peerAddr)
+							_, _ = uconn.WriteTo(punchPayload, peerAddr)
 						}
 					}
 				}
@@ -1422,7 +1422,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				if err != nil {
 					continue // Skip if port is occupied
 				}
-				netx.SetUDPTTL(conn, ttl)
+				_ = netx.SetUDPTTL(conn, ttl)
 				conns = append(conns, conn)
 				// Stop once we have enough successful binds
 				if len(conns) >= settings.PunchingRandomPortCount {
@@ -1483,7 +1483,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 						// 只有第一个成功的协程会执行后续操作
 						pickOnce.Do(func() {
 							// 标记成功并发送确认包
-							netx.SetUDPTTL(c, 64)
+							_ = netx.SetUDPTTL(c, 64)
 							_, _ = c.WriteToUDP(punchPayload, raddr)
 							if err := netx.WaitContext(ctxRound, 250*time.Millisecond); err != nil {
 								return
@@ -1530,10 +1530,10 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			if err == nil {
 				// 存入切片，以便协程退出时集中清理
 				pingConns = append(pingConns, newConn)
-				netx.SetUDPTTL(newConn, ttl)
+				_ = netx.SetUDPTTL(newConn, ttl)
 
 				// 向远端主地址发包
-				newConn.WriteToUDP(punchPayload, remoteUDPAddr)
+				_, _ = newConn.WriteToUDP(punchPayload, remoteUDPAddr)
 
 				p2pLogf(logWriter, "  ↑ Sent PING to relay using new fresh src port: %s (%d)\n", newConn.LocalAddr(), i+1)
 
@@ -1553,7 +1553,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 						}
 
 						pickOnce.Do(func() {
-							netx.SetUDPTTL(c, 64)
+							_ = netx.SetUDPTTL(c, 64)
 							_, _ = c.WriteToUDP(punchPayload, raddr)
 							if err := netx.WaitContext(ctxRound, 250*time.Millisecond); err != nil {
 								return

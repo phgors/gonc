@@ -215,7 +215,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 
 			// TCP 连接设置 linger=0，关闭即释放端口
 			if tcpConn, ok := conn.(*net.TCPConn); ok {
-				tcpConn.SetLinger(0)
+				_ = tcpConn.SetLinger(0)
 			}
 
 			client, err := stun.NewClient(conn, stun.WithRTO(120*time.Millisecond))

@@ -165,10 +165,9 @@ func TestPlanUDPAttempt(t *testing.T) {
 	})
 
 	t.Run("hard pair waits for the birthday reply window", func(t *testing.T) {
-		plan := planUDPAttempt(relayInfo, false, 0, 1, DefaultPunchingShortTTL)
 		relayInfo.RemoteNATType = "hard"
 		defer func() { relayInfo.RemoteNATType = "relay" }()
-		plan = planUDPAttempt(relayInfo, false, 0, 1, DefaultPunchingShortTTL)
+		plan := planUDPAttempt(relayInfo, false, 0, 1, DefaultPunchingShortTTL)
 		if plan.PingCount != 4+udpRPPTimeout*2 || !plan.Ports.RandomSrc {
 			t.Fatalf("hard-pair plan = %+v", plan)
 		}

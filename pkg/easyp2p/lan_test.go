@@ -89,7 +89,7 @@ func TestLanDecodeTampered(t *testing.T) {
 	key := lanDeriveKey("test")
 	data := lanEncode(key, lanMsgBeacon, lanBeacon{})
 	var m lanMsg
-	json.Unmarshal(data, &m)
+	_ = json.Unmarshal(data, &m)
 	m.Payload += "X"
 	tampered, _ := json.Marshal(m)
 	if _, err := lanDecode(key, tampered); err == nil {
@@ -462,7 +462,7 @@ func TestLanInitiatorAllocatesBeforeConfirmAndReturnsSelectedPort(t *testing.T) 
 	if confirm.Port != 42102 {
 		t.Fatalf("Confirm port = %d, want 42102", confirm.Port)
 	}
-	if routeIndex, allocateIndex, confirmIndex := messenger.eventIndex("route"), messenger.eventIndex("allocate"), messenger.eventIndex(lanMsgConfirm); !(routeIndex >= 0 && routeIndex < allocateIndex && allocateIndex < confirmIndex) {
+	if routeIndex, allocateIndex, confirmIndex := messenger.eventIndex("route"), messenger.eventIndex("allocate"), messenger.eventIndex(lanMsgConfirm); routeIndex < 0 || routeIndex >= allocateIndex || allocateIndex >= confirmIndex {
 		t.Fatalf("event order route=%d allocate=%d Confirm=%d", routeIndex, allocateIndex, confirmIndex)
 	}
 	disp.ackCh <- lanTestPacket(t, key, lanMsgAck, lanAck{NonceA: beacon.NonceA}, &net.UDPAddr{IP: net.ParseIP("127.0.0.2"), Port: 19730})
@@ -586,7 +586,7 @@ func TestLanResponderAllocatesBeforeResponseAndReturnsSelectedPort(t *testing.T)
 	if response.Port != 42202 {
 		t.Fatalf("Response port = %d, want 42202", response.Port)
 	}
-	if routeIndex, allocateIndex, responseIndex := messenger.eventIndex("route"), messenger.eventIndex("allocate"), messenger.eventIndex(lanMsgResponse); !(routeIndex >= 0 && routeIndex < allocateIndex && allocateIndex < responseIndex) {
+	if routeIndex, allocateIndex, responseIndex := messenger.eventIndex("route"), messenger.eventIndex("allocate"), messenger.eventIndex(lanMsgResponse); routeIndex < 0 || routeIndex >= allocateIndex || allocateIndex >= responseIndex {
 		t.Fatalf("event order route=%d allocate=%d Response=%d", routeIndex, allocateIndex, responseIndex)
 	}
 	disp.confirmCh <- lanTestPacket(t, key, lanMsgConfirm, lanConfirm{

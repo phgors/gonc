@@ -62,8 +62,8 @@ func (c *HttpConnectClient) DialTimeout(network, address string, timeout time.Du
 	if err != nil {
 		return nil, fmt.Errorf("connect to HTTP proxy server %s failed: %w", serverAddress, err)
 	}
-	if IsSecureNegotiationNeeded(c.Config) {
-		ntconfig := BuildNTConfigFromPCConfig(c.Config)
+	if isSecureNegotiationNeeded(c.Config) {
+		ntconfig := buildNTConfigFromPCConfig(c.Config)
 		nconn, err := secure.DoNegotiation(ntconfig, proxyConn, io.Discard)
 		if err != nil {
 			proxyConn.Close()
@@ -221,9 +221,9 @@ func (c *ProxyClientConfig) dialToServer(timeout time.Duration) (net.Conn, error
 	return dialer.Dial(c.Network, serverAddress)
 }
 
-// BuildNTConfigFromPCConfig 从代理配置推导安全协商配置：TLS 映射
+// buildNTConfigFromPCConfig 从代理配置推导安全协商配置：TLS 映射
 // tls/dtls，PSK 映射 ss/dss，UDP+KCP+PSK 启用 KCP 加密。
-func BuildNTConfigFromPCConfig(config *ProxyClientConfig) *secure.NegotiationConfig {
+func buildNTConfigFromPCConfig(config *ProxyClientConfig) *secure.NegotiationConfig {
 	ntconfig := secure.NewNegotiationConfig()
 	ntconfig.IsClient = true
 
@@ -256,9 +256,9 @@ func BuildNTConfigFromPCConfig(config *ProxyClientConfig) *secure.NegotiationCon
 	return ntconfig
 }
 
-// IsSecureNegotiationNeeded 报告该代理配置是否需要安全协商
+// isSecureNegotiationNeeded 报告该代理配置是否需要安全协商
 // （TLS / KCP / PSK 任一启用）。
-func IsSecureNegotiationNeeded(config *ProxyClientConfig) bool {
+func isSecureNegotiationNeeded(config *ProxyClientConfig) bool {
 	return config.TlsEnabled || config.KcpWithUDP || config.PresharedKey != ""
 }
 

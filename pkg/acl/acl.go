@@ -414,7 +414,8 @@ func (a *ACL) ShouldDeny(address string, direction string) bool {
 		return false
 	}
 	direction = strings.ToLower(direction)
-	if direction == "inbound" {
+	switch direction {
+	case "inbound":
 		ip := net.ParseIP(address)
 		if ip == nil {
 			// 白名单模式必须 fail closed；旧的 deny-only 模式保持兼容。
@@ -438,7 +439,7 @@ func (a *ACL) ShouldDeny(address string, direction string) bool {
 		}
 		return a.inboundAllowEnabled && allowAction != ActionAllow
 
-	} else if direction == "outbound" {
+	case "outbound":
 		// 首先，尝试将地址解析为 IP
 		ip := net.ParseIP(address)
 		if ip != nil {
