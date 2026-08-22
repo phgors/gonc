@@ -4,8 +4,8 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] pkg/mux：NewSession/Config/Engine（smux/yamux）+ Listener 适配器，注释按三线头规范
-- [ ] internal/apps 改调 pkg/mux，既有 mux 隧道行为回归（mux_tunnel_characterization_test.go 全绿）
-- [ ] yamux 引擎路径有独立单测（OpenStream/并发流≥256）
+- [x] pkg/mux：NewSession/Config/Engine（smux/yamux）+ Listener 适配器，注释按三线头规范（Session/Stream/Listener 三概念，引擎差异收口 NewSession）
+- [x] internal/apps 改调 pkg/mux，既有 mux 隧道行为回归（mux_tunnel_characterization_test.go 全绿；apps 侧删除 muxListener/streamWrapper/createMuxSession/openMuxStream 等重复实现）
+- [x] yamux 引擎路径有独立单测（TestSessionYamuxConcurrentStreams：Open + 256 并发流 echo 回程；另含默认引擎/未知引擎/关闭终止 Accept/keep-alive 关闭配置映射单测）

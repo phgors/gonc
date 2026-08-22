@@ -15,19 +15,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	"github.com/threatexpert/gonc/v4/internal/termout"
 	"github.com/threatexpert/gonc/v4/pkg/acl"
+	"github.com/threatexpert/gonc/v4/pkg/mux"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
-	"github.com/xtaci/smux"
 )
 
 // DefaultVarMuxKeepAliveTimeout 是 mux 会话 keep-alive 超时的默认秒数。
 const DefaultVarMuxKeepAliveTimeout = 30
 
-// DefaultMuxEngine 多路复用引擎的默认值（ADR-0004 定于 smux）。
-const DefaultMuxEngine = "smux"
+// DefaultMuxEngine 多路复用引擎的默认值（ADR-0004 定于 smux，
+// 取值与 pkg/mux.DefaultEngine 同源）。
+const DefaultMuxEngine = mux.DefaultEngine
 
 // GlobalPortRegistry 是跨会话端口预占注册表——唯一的故意全局量：
 // linkagent 抢占/接管本地监听端口的裁决必须跨会话可见，
@@ -68,102 +68,6 @@ type MuxSessionConfig struct {
 type ChanError struct {
 	id  int
 	err error
-}
-
-// muxListener 把 mux 会话适配为 net.Listener：Accept 取对端打开的新流。
-type muxListener struct {
-	session interface{}
-	raddr   string
-	laddr   string
-}
-
-// newMuxListener 构造 mux 会话的 listener 适配。
-func newMuxListener(session interface{}) *muxListener {
-	return &muxListener{
-		session: session,
-		raddr:   muxSessionRemoteAddr(session),
-		laddr:   muxSessionLocalAddr(session),
-	}
-}
-
-func (m *muxListener) Accept() (net.Conn, error) {
-	var stream net.Conn
-	var err error
-
-	switch s := m.session.(type) {
-	case *yamux.Session:
-		stream, err = s.Accept()
-	case *smux.Session:
-		stream, err = s.AcceptStream()
-	default:
-		return nil, fmt.Errorf("unknown session type")
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	return newStreamWrapper(stream, m.raddr, m.laddr), nil
-}
-
-func (m *muxListener) Close() error {
-	switch s := m.session.(type) {
-	case *yamux.Session:
-		return s.Close()
-	case *smux.Session:
-		return s.Close()
-	default:
-		return fmt.Errorf("unknown session type")
-	}
-}
-
-func (m *muxListener) Addr() net.Addr {
-	return netx.DummyAddr("mux")
-}
-
-// streamWrapper 给 mux 流挂上可读的本地/远端占位地址。
-type streamWrapper struct {
-	net.Conn
-	raddr string
-	laddr string
-}
-
-// newStreamWrapper 构造流包装（空地址以 local/remote 兜底）。
-func newStreamWrapper(conn net.Conn, remoteAddr, localAddr string) *streamWrapper {
-	if remoteAddr == "" {
-		remoteAddr = "remote"
-	}
-	if localAddr == "" {
-		localAddr = "local"
-	}
-	return &streamWrapper{
-		Conn:  conn,
-		raddr: remoteAddr,
-		laddr: localAddr,
-	}
-}
-
-func (s *streamWrapper) CloseWrite() error {
-	return s.Conn.Close()
-}
-
-func (s *streamWrapper) LocalAddr() net.Addr {
-	return netx.DummyAddr(s.laddr)
-}
-
-func (s *streamWrapper) RemoteAddr() net.Addr {
-	return netx.DummyAddr(s.raddr)
-}
-
-func (s *streamWrapper) SetDeadline(t time.Time) error {
-	return s.Conn.SetDeadline(t)
-}
-
-func (s *streamWrapper) SetReadDeadline(t time.Time) error {
-	return s.Conn.SetReadDeadline(t)
-}
-
-func (s *streamWrapper) SetWriteDeadline(t time.Time) error {
-	return s.Conn.SetWriteDeadline(t)
 }
 
 // streamCopy 单向拷贝：结束后对支持半关闭的一端收尾，并回传方向编号与错误。
@@ -452,7 +356,7 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 
 // runLinkListener 核心运行循环
 // 注意：现在它接收预处理好的 *linkRuntimeConfig，不再进行配置解析
-func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Listener, scheme string, rtConfig *linkRuntimeConfig, doneChan <-chan struct{}) error {
+func runLinkListener(muxcfg *MuxSessionConfig, session *mux.Session, ln net.Listener, scheme string, rtConfig *linkRuntimeConfig, doneChan <-chan struct{}) error {
 	defer ln.Close()
 
 	s5config := Socks5uConfig{
@@ -484,14 +388,14 @@ func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Liste
 
 		defer c.Close()
 
-		stream, err := openMuxStream(session)
+		stream, err := session.Open()
 		if err != nil {
 			if !isExpectedMuxClose(err) {
 				muxcfg.Logger.Println("mux Open failed:", err)
 			}
 			return
 		}
-		streamWithCloseWrite := newStreamWrapper(stream, muxSessionRemoteAddr(session), muxSessionLocalAddr(session))
+		streamWithCloseWrite := stream
 		defer streamWithCloseWrite.Close()
 
 		// s5://：由 ServeProxyOnTunnel 与本地应用完成 SOCKS5 握手
@@ -593,7 +497,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 
 	cfg.SessionConn.SetDeadline(time.Time{})
 
-	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, true)
+	session, err := mux.NewSession(cfg.SessionConn, mux.Config{Engine: cfg.Engine, KeepAliveTimeout: cfg.KeepAliveTimeout, IsClient: true})
 	if err != nil {
 		return err
 	}
@@ -689,7 +593,7 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 	// ============================================
 	cfg.SessionConn.SetDeadline(time.Time{})
 
-	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, true)
+	session, err := mux.NewSession(cfg.SessionConn, mux.Config{Engine: cfg.Engine, KeepAliveTimeout: cfg.KeepAliveTimeout, IsClient: true})
 	if err != nil {
 		return err
 	}
@@ -850,7 +754,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 		ackMsg = "OK:none;" + buildAckCaps()
 	}
 
-	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, false)
+	session, err := mux.NewSession(cfg.SessionConn, mux.Config{Engine: cfg.Engine, KeepAliveTimeout: cfg.KeepAliveTimeout, IsClient: false})
 	if err != nil {
 		if ln != nil {
 			ln.Close()
@@ -894,8 +798,8 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 // expectProxyHeader：握手期协商出"对端是 listener 且开启了 pp=v2"则为 true，
 // 此时每条 stream 在 OK 之后会先收到一个完整的 PROXY v2 头部，本侧需消费并透传到 target。
 // drainOnly 置位时只排空流不服务（单向形态）。
-func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session interface{}, localbind string, drainOnly bool, expectProxyHeader bool, upstreamConfig *ProxyClientConfig) error {
-	listener := newMuxListener(session)
+func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session *mux.Session, localbind string, drainOnly bool, expectProxyHeader bool, upstreamConfig *ProxyClientConfig) error {
+	listener := mux.NewListener(session)
 	s5config := Socks5uConfig{
 		Logger:               cfg.Logger,
 		AccessCtrl:           cfg.AccessCtrl,
@@ -977,7 +881,7 @@ func handleSocks5uMode(cfg *MuxSessionConfig) error {
 		return err
 	}
 
-	session, err := createMuxSession(cfg.Engine, cfg.KeepAliveTimeout, cfg.SessionConn, false)
+	session, err := mux.NewSession(cfg.SessionConn, mux.Config{Engine: cfg.Engine, KeepAliveTimeout: cfg.KeepAliveTimeout, IsClient: false})
 	if err != nil {
 		return fmt.Errorf("create mux session failed: %v", err)
 	}
@@ -1021,92 +925,6 @@ func sendHello(conn net.Conn, mode string) error {
 	copy(hello, mode)
 	_, err := conn.Write(hello)
 	return err
-}
-
-// createMuxSession 按引擎名在连接上建立 mux 会话（keepAliveTimeout 为 0
-// 时关闭 keep-alive）。
-func createMuxSession(engine string, keepAliveTimeout int, conn net.Conn, isClient bool) (interface{}, error) {
-	switch engine {
-	case "yamux":
-		muxConfig := yamux.DefaultConfig()
-		if keepAliveTimeout == 0 {
-			muxConfig.EnableKeepAlive = false
-		} else {
-			muxConfig.EnableKeepAlive = true
-			muxConfig.KeepAliveInterval = time.Duration(keepAliveTimeout) * time.Second
-		}
-		if isClient {
-			return yamux.Client(conn, muxConfig)
-		}
-		return yamux.Server(conn, muxConfig)
-	case "smux":
-		muxConfig := smux.DefaultConfig()
-		if keepAliveTimeout == 0 {
-			muxConfig.KeepAliveDisabled = true
-		} else {
-			muxConfig.KeepAliveDisabled = false
-			if keepAliveTimeout < 30 {
-				muxConfig.KeepAliveInterval = time.Duration(keepAliveTimeout/2) * time.Second
-			} else {
-				muxConfig.KeepAliveInterval = time.Duration(15) * time.Second
-			}
-			muxConfig.KeepAliveTimeout = time.Duration(keepAliveTimeout) * time.Second
-		}
-		if isClient {
-			return smux.Client(conn, muxConfig)
-		}
-		return smux.Server(conn, muxConfig)
-	default:
-		return nil, fmt.Errorf("unknown mux engine: %s", engine)
-	}
-}
-
-// openMuxStream 在会话上打开一条新流。
-func openMuxStream(session interface{}) (net.Conn, error) {
-	switch s := session.(type) {
-	case *yamux.Session:
-		return s.Open()
-	case *smux.Session:
-		return s.OpenStream()
-	default:
-		return nil, fmt.Errorf("unknown session type")
-	}
-}
-
-// muxSessionLocalAddr 取会话本地地址（引擎无关）。
-func muxSessionLocalAddr(session interface{}) string {
-	var addr net.Addr
-	switch s := session.(type) {
-	case *yamux.Session:
-		addr = s.LocalAddr()
-	case *smux.Session:
-		addr = s.LocalAddr()
-	default:
-		return ""
-	}
-	if addr != nil {
-		return addr.String()
-	} else {
-		return ""
-	}
-}
-
-// muxSessionRemoteAddr 取会话对端地址（引擎无关）。
-func muxSessionRemoteAddr(session interface{}) string {
-	var addr net.Addr
-	switch s := session.(type) {
-	case *yamux.Session:
-		addr = s.RemoteAddr()
-	case *smux.Session:
-		addr = s.RemoteAddr()
-	default:
-		return ""
-	}
-	if addr != nil {
-		return addr.String()
-	} else {
-		return ""
-	}
 }
 
 // GenerateNetworkFingerprint 生成纯网络特征指纹 (无 Hostname/Username)

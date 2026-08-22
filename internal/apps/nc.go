@@ -24,6 +24,7 @@ import (
 	"github.com/threatexpert/gonc/v4/internal/termout"
 	"github.com/threatexpert/gonc/v4/pkg/acl"
 	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
+	"github.com/threatexpert/gonc/v4/pkg/mux"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
 )
@@ -1398,7 +1399,7 @@ type NetcatMuxStreamHandler func(client, server net.Conn)
 
 // runMuxLocalListener 本地 mux 客户端的监听循环：每个本地连接打开一条
 // mux 流并交给 handler（会话关闭连带关闭监听）。
-func runMuxLocalListener(ncconfig *AppNetcatConfig, session interface{}, doneChan <-chan struct{}, handler NetcatMuxStreamHandler) error {
+func runMuxLocalListener(ncconfig *AppNetcatConfig, session *mux.Session, doneChan <-chan struct{}, handler NetcatMuxStreamHandler) error {
 	defer ncconfig.muxLocalListener.Close()
 
 	// 监听 doneChan (Session 死则 Listener 死)
@@ -1409,12 +1410,12 @@ func runMuxLocalListener(ncconfig *AppNetcatConfig, session interface{}, doneCha
 
 	handleConn := func(c net.Conn) {
 		defer c.Close()
-		stream, err := openMuxStream(session)
+		stream, err := session.Open()
 		if err != nil {
 			ncconfig.Logger.Println("mux Open failed:", err)
 			return
 		}
-		streamWithCloseWrite := newStreamWrapper(stream, muxSessionRemoteAddr(session), muxSessionLocalAddr(session))
+		streamWithCloseWrite := stream
 		defer streamWithCloseWrite.Close()
 		handler(c, streamWithCloseWrite)
 	}
@@ -1451,24 +1452,24 @@ func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.C
 		}
 	}
 
-	session, err := createMuxSession(ncconfig.muxEngine, ncconfig.muxKeepAliveTimeout, conn, isClient)
+	session, err := mux.NewSession(conn, mux.Config{Engine: ncconfig.muxEngine, KeepAliveTimeout: ncconfig.muxKeepAliveTimeout, IsClient: isClient})
 	if err != nil {
 		ncconfig.Logger.Printf("create mux session failed: %v", err)
 		return 1
 	}
 
 	ncconfig.ConsoleMode = false
-	listener := newMuxListener(session)
+	listener := mux.NewListener(session)
 	defer listener.Close()
 
 	if isClient {
 		if ncconfig.muxLocalPort == "-" {
-			stream, err := openMuxStream(session)
+			stream, err := session.Open()
 			if err != nil {
 				ncconfig.Logger.Println("mux Open failed:", err)
 				return 1
 			}
-			server := newStreamWrapper(stream, muxSessionRemoteAddr(session), muxSessionLocalAddr(session))
+			server := stream
 			handleMuxChannelConnection(console, ncconfig, server, stats_in, stats_out)
 		} else {
 			ncconfig.Logger.Printf(
