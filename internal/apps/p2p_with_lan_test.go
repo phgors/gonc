@@ -6,13 +6,12 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
 
 func TestSocks5ServerDoesNotEnableP2PWithLANMode(t *testing.T) {
@@ -123,7 +122,7 @@ func TestP2PWithLANPassiveCLIRequiresKeepOpen(t *testing.T) {
 	}
 }
 
-func TestNewP2PAndLANPassivePaths(t *testing.T) {
+func TestDeriveLANPathOptions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -141,60 +140,40 @@ func TestNewP2PAndLANPassivePaths(t *testing.T) {
 		UDPTransport:       false,
 	}
 
-	p2pPath, lanPath := newP2PAndLanPassivePaths(ctx, base)
-	if p2pPath.id != p2pAndLanPassivePublicPath || p2pPath.opts.Ctx != ctx {
-		t.Fatal("P2P path did not receive the mode context")
-	}
-	if !p2pPath.opts.WaitRendezvous || !p2pPath.opts.SendHello {
-		t.Fatal("P2P path did not retain MQTT signaling")
-	}
-	if p2pPath.opts.UseLAN || p2pPath.opts.LANPassive {
-		t.Fatal("P2P path retained LAN mode")
-	}
-	if p2pPath.opts.StatusSink == nil {
-		t.Fatal("P2P path unexpectedly disabled status reporting")
-	}
-
-	if lanPath.id != p2pAndLanPassiveLANPath || lanPath.opts.Ctx != ctx {
+	lanOpts := deriveLanPathOptions(ctx, base, true)
+	if lanOpts.Ctx != ctx {
 		t.Fatal("LAN path did not receive the mode context")
 	}
-	if lanPath.opts.WaitRendezvous || lanPath.opts.SendHello {
+	if lanOpts.WaitRendezvous || lanOpts.SendHello {
 		t.Fatal("LAN path still depends on MQTT signaling")
 	}
-	if !lanPath.opts.UseLAN || !lanPath.opts.LANPassive {
+	if !lanOpts.UseLAN || !lanOpts.LANPassive {
 		t.Fatal("LAN path is not in passive LAN mode")
 	}
-	if lanPath.opts.Network != "tcp4" {
-		t.Fatalf("LAN network = %q, want tcp4", lanPath.opts.Network)
+	if lanOpts.Network != "tcp4" {
+		t.Fatalf("LAN network = %q, want tcp4", lanOpts.Network)
 	}
-	if lanPath.opts.StatusSink != nil || !lanPath.quiet || !lanPath.reportConnected {
-		t.Fatal("LAN path visibility policy is incorrect")
+	if lanOpts.StatusSink != nil {
+		t.Fatal("LAN path kept path-level status reporting")
 	}
-
 	if !base.WithLANConcurrency || !base.UseLAN || base.Network != "any" {
 		t.Fatal("building path options mutated the original options")
 	}
-}
 
-func TestNewP2PAndLANPassivePathsUsesUDP4(t *testing.T) {
-	base := &P2PSessionOptions{
-		Ctx:          context.Background(),
-		LogWriter:    io.Discard,
-		Logger:       log.New(io.Discard, "", 0),
-		UDPTransport: true,
+	activeLanOpts := deriveLanPathOptions(ctx, base, false)
+	if activeLanOpts.LANPassive {
+		t.Fatal("active derivation did not clear passive mode")
 	}
 
-	_, lanPath := newP2PAndLanPassivePaths(context.Background(), base)
-	if lanPath.opts.Network != "udp4" {
-		t.Fatalf("LAN network = %q, want udp4", lanPath.opts.Network)
+	base.UDPTransport = true
+	if got := deriveLanPathOptions(ctx, base, true).Network; got != "udp4" {
+		t.Fatalf("LAN network = %q, want udp4", got)
 	}
 }
 
-func TestNewP2PAndLANActivePaths(t *testing.T) {
-	publicCtx, cancelPublic := context.WithCancel(context.Background())
-	defer cancelPublic()
-	lanCtx, cancelLAN := context.WithCancel(context.Background())
-	defer cancelLAN()
+func TestDerivePublicPathOptions(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	base := &P2PSessionOptions{
 		Ctx:                context.Background(),
@@ -208,131 +187,26 @@ func TestNewP2PAndLANActivePaths(t *testing.T) {
 		StatusSink:         func(sessionID, status, network, mode, peer string) {},
 	}
 
-	publicPath, lanPath := newP2PAndLanActivePaths(publicCtx, lanCtx, base)
-	if publicPath.id != p2pAndLanActivePublicPath || publicPath.opts.Ctx != publicCtx {
-		t.Fatal("public active path identity or context is incorrect")
+	publicOpts := derivePublicPathOptions(ctx, base)
+	if publicOpts.Ctx != ctx {
+		t.Fatal("public path did not receive the mode context")
 	}
-	if !publicPath.opts.SendHello || publicPath.opts.UseLAN || publicPath.opts.LANPassive {
-		t.Fatal("public active path did not retain MQTT hello or retained LAN mode")
+	if !publicOpts.SendHello {
+		t.Fatal("public path did not retain MQTT hello")
 	}
-	if publicPath.opts.StatusSink == nil || publicPath.quiet {
-		t.Fatal("public active path unexpectedly disabled normal status visibility")
+	if publicOpts.UseLAN || publicOpts.LANPassive {
+		t.Fatal("public path retained LAN mode")
 	}
-
-	if lanPath.id != p2pAndLanActiveLANPath || lanPath.opts.Ctx != lanCtx {
-		t.Fatal("LAN active path identity or context is incorrect")
+	if publicOpts.StatusSink == nil {
+		t.Fatal("public path unexpectedly disabled status reporting")
 	}
-	if lanPath.opts.WaitRendezvous || lanPath.opts.SendHello {
-		t.Fatal("LAN active path still depends on MQTT signaling")
-	}
-	if !lanPath.opts.UseLAN || lanPath.opts.LANPassive || lanPath.opts.Network != "tcp4" {
-		t.Fatal("LAN active path is not active tcp4 LAN mode")
-	}
-	if lanPath.opts.StatusSink != nil || !lanPath.quiet {
-		t.Fatal("LAN active path visibility policy is incorrect")
-	}
-
 	if !base.WithLANConcurrency || !base.UseLAN || !base.LANPassive || base.Network != "any" {
-		t.Fatal("building active path options mutated the original options")
+		t.Fatal("building public path options mutated the original options")
 	}
 }
 
-func TestNewP2PAndLANActivePathsUsesUDP4(t *testing.T) {
-	base := &P2PSessionOptions{
-		Ctx:          context.Background(),
-		LogWriter:    io.Discard,
-		Logger:       log.New(io.Discard, "", 0),
-		UDPTransport: true,
-	}
-
-	_, lanPath := newP2PAndLanActivePaths(context.Background(), context.Background(), base)
-	if lanPath.opts.Network != "udp4" {
-		t.Fatalf("LAN network = %q, want udp4", lanPath.opts.Network)
-	}
-}
-
-func TestP2PAndLANActiveRaceClosesLateLoser(t *testing.T) {
-	publicConn, publicPeer := negotiatedPipe(t)
-	defer publicPeer.Close()
-	lanConn, lanPeer := negotiatedPipe(t)
-	defer lanPeer.Close()
-
-	publicStarted := make(chan struct{})
-	publicReturned := make(chan struct{})
-	opts := &P2PSessionOptions{
-		Ctx:       context.Background(),
-		LogWriter: io.Discard,
-		Logger:    log.New(io.Discard, "", 0),
-	}
-	connect := func(pathOpts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
-		if pathOpts.UseLAN {
-			<-publicStarted
-			return lanConn, nil
-		}
-		close(publicStarted)
-		<-pathOpts.Ctx.Done()
-		close(publicReturned)
-		return publicConn, nil
-	}
-
-	winner, err := establishP2PAndLANActiveConnection(opts, false, connect)
-	if err != nil {
-		t.Fatalf("establishP2PAndLANActiveConnection: %v", err)
-	}
-	defer winner.cancel()
-	defer winner.conn.Close()
-	if winner.path.id != p2pAndLanActiveLANPath || winner.conn != lanConn {
-		t.Fatal("LAN connection did not win the controlled race")
-	}
-
-	select {
-	case <-publicReturned:
-	case <-time.After(time.Second):
-		t.Fatal("public loser did not observe cancellation")
-	}
-	if err := expectPeerClosed(publicPeer); err != nil {
-		t.Fatalf("late public loser remained open: %v", err)
-	}
-	if err := expectPeerOpen(lanPeer); err != nil {
-		t.Fatalf("LAN winner was closed with the loser: %v", err)
-	}
-}
-
-func TestP2PAndLANActiveRaceMarksPublicLoserSuperseded(t *testing.T) {
-	lanConn, lanPeer := negotiatedPipe(t)
-	defer lanPeer.Close()
-
-	publicStarted := make(chan struct{})
-	publicCause := make(chan error, 1)
-	opts := &P2PSessionOptions{
-		Ctx:       context.Background(),
-		LogWriter: io.Discard,
-		Logger:    log.New(io.Discard, "", 0),
-	}
-	connect := func(pathOpts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
-		if pathOpts.UseLAN {
-			<-publicStarted
-			return lanConn, nil
-		}
-		close(publicStarted)
-		<-pathOpts.Ctx.Done()
-		publicCause <- context.Cause(pathOpts.Ctx)
-		return nil, pathOpts.Ctx.Err()
-	}
-
-	winner, err := establishP2PAndLANActiveConnection(opts, false, connect)
-	if err != nil {
-		t.Fatalf("establishP2PAndLANActiveConnection: %v", err)
-	}
-	defer winner.cancel()
-	defer winner.conn.Close()
-	if winner.path.id != p2pAndLanActiveLANPath {
-		t.Fatal("LAN connection did not win the controlled race")
-	}
-	if cause := <-publicCause; !errors.Is(cause, errP2PCandidateSuperseded) {
-		t.Fatalf("public cancellation cause = %v, want errP2PCandidateSuperseded", cause)
-	}
-}
+// 竞速监督（首条验证连接胜、迟来败者关闭、带因取消、父取消停止）的库级行为
+// 见 internal/easyp2p/p2p_race_test.go；此处只保留调用方侧的错误上报映射。
 
 func TestReportP2PPathError(t *testing.T) {
 	reports := make(chan P2PStatusReport, 2)
@@ -351,7 +225,7 @@ func TestReportP2PPathError(t *testing.T) {
 
 	t.Run("suppresses superseded candidate", func(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(context.Background())
-		cancel(errP2PCandidateSuperseded)
+		cancel(&easyp2p.CandidateSupersededError{Winner: "lan"})
 		logger := log.New(io.Discard, "", 0)
 		opts := &P2PSessionOptions{
 			Ctx:        ctx,
@@ -360,8 +234,8 @@ func TestReportP2PPathError(t *testing.T) {
 		}
 
 		got := reportP2PDialError(opts, ctx, "superseded-session", context.Canceled)
-		if !errors.Is(got, errP2PCandidateSuperseded) {
-			t.Fatalf("error = %v, want errP2PCandidateSuperseded", got)
+		if !errors.Is(got, easyp2p.ErrCandidateSuperseded) {
+			t.Fatalf("error = %v, want ErrCandidateSuperseded", got)
 		}
 		select {
 		case report := <-reports:
@@ -393,89 +267,4 @@ func TestReportP2PPathError(t *testing.T) {
 			t.Fatal("ordinary failure was not reported")
 		}
 	})
-}
-
-func TestRejectSupersededP2PConnectionClosesConnection(t *testing.T) {
-	nconn, peer := negotiatedPipe(t)
-	defer peer.Close()
-	ctx, cancel := context.WithCancelCause(context.Background())
-	cancel(errP2PCandidateSuperseded)
-
-	err := rejectSupersededP2PConnection(ctx, nconn)
-	if !errors.Is(err, errP2PCandidateSuperseded) {
-		t.Fatalf("error = %v, want errP2PCandidateSuperseded", err)
-	}
-	if err := expectPeerClosed(peer); err != nil {
-		t.Fatalf("superseded connection remained open: %v", err)
-	}
-}
-
-func TestP2PAndLANActiveRaceStopsBothWorkers(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	started := make(chan struct{}, 2)
-	finished := make(chan error, 1)
-	opts := &P2PSessionOptions{
-		Ctx:       ctx,
-		LogWriter: io.Discard,
-		Logger:    log.New(io.Discard, "", 0),
-	}
-	connect := func(pathOpts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
-		started <- struct{}{}
-		<-pathOpts.Ctx.Done()
-		return nil, pathOpts.Ctx.Err()
-	}
-
-	go func() {
-		_, err := establishP2PAndLANActiveConnection(opts, true, connect)
-		finished <- err
-	}()
-	<-started
-	<-started
-	cancel()
-
-	select {
-	case err := <-finished:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("active race returned %v, want context.Canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("active race did not stop both workers")
-	}
-}
-
-func negotiatedPipe(t *testing.T) (*secure.NegotiatedConn, net.Conn) {
-	t.Helper()
-	conn, peer := net.Pipe()
-	return &secure.NegotiatedConn{
-		TopLayer:   conn,
-		ConnLayers: []net.Conn{conn},
-	}, peer
-}
-
-func expectPeerClosed(peer net.Conn) error {
-	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		if errors.Is(err, io.ErrClosedPipe) {
-			return nil
-		}
-		return err
-	}
-	_, err := peer.Read(make([]byte, 1))
-	if err == nil {
-		return io.ErrNoProgress
-	}
-	if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		return err
-	}
-	return nil
-}
-
-func expectPeerOpen(peer net.Conn) error {
-	if err := peer.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
-		return err
-	}
-	_, err := peer.Read(make([]byte, 1))
-	if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		return nil
-	}
-	return err
 }

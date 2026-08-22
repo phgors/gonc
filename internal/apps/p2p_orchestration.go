@@ -291,50 +291,26 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	}
 }
 
-// ─── 与 LAN 并发竞速：被动形态 ───
-
-type p2pAndLanPassivePathID uint8
+// ─── 与 LAN 并发竞速（主动/被动共用库内竞速核心）───
 
 const (
-	p2pAndLanPassivePublicPath p2pAndLanPassivePathID = iota
-	p2pAndLanPassiveLANPath
+	p2pRacePublicPath = "public"
+	p2pRaceLANPath    = "lan"
 )
 
-type p2pAndLanPassivePath struct {
-	id              p2pAndLanPassivePathID
-	opts            *P2PSessionOptions
-	quiet           bool
-	reportConnected bool
-}
-
-func runP2PSessionAndLanPassive(console net.Conn, opts *P2PSessionOptions) int {
-	statsIn := termout.NewProgressStats()
-	statsOut := termout.NewProgressStats()
-	defer startP2PProgress(opts, statsIn, statsOut)()
-	opts.Logger.Printf("Parallel LAN discovery enabled (passive mode)\n")
-
-	ctx, cancel := context.WithCancel(opts.Ctx)
-	defer cancel()
-	publicPath, lanPath := newP2PAndLanPassivePaths(ctx, opts)
-	publicCandidate := &pendingP2PCandidate{}
-
-	var sessionReadyOnce sync.Once
-	var paths sync.WaitGroup
-	paths.Add(2)
-	go func() {
-		defer paths.Done()
-		runP2PAndLanPassivePath(ctx, console, opts, publicPath, statsIn, statsOut, &sessionReadyOnce, publicCandidate)
-	}()
-	go func() {
-		defer paths.Done()
-		runP2PAndLanPassivePath(ctx, console, opts, lanPath, statsIn, statsOut, &sessionReadyOnce, publicCandidate)
-	}()
-
-	paths.Wait()
-	if opts.Ctx.Err() != nil {
-		opts.Logger.Printf("P2P stopped\n")
+// raceDial 把一条路径的选项适配成竞速 Dial：每次尝试携带独立的在途 ctx，
+// 信令、穿透、安全协商全链路收束在同一取消域内——竞速的提交点就是库自己的
+// 握手边界，调用方不再需要反推相位的谓词或令牌。
+func raceDial(base *P2PSessionOptions) func(context.Context) (*secure.NegotiatedConn, error) {
+	return func(attemptCtx context.Context) (*secure.NegotiatedConn, error) {
+		pathOpts := *base
+		pathOpts.Ctx = attemptCtx
+		nconn, err := dialP2P(&pathOpts)
+		if err == nil && nconn == nil {
+			err = fmt.Errorf("P2P path returned an empty connection")
+		}
+		return nconn, err
 	}
-	return 0
 }
 
 // deriveLanPathOptions 派生并发竞速下 LAN 路径的选项：脱离信令会合、
@@ -369,71 +345,36 @@ func derivePublicPathOptions(ctx context.Context, base *P2PSessionOptions) *P2PS
 	return &publicOpts
 }
 
-func newP2PAndLanPassivePaths(ctx context.Context, base *P2PSessionOptions) (p2pAndLanPassivePath, p2pAndLanPassivePath) {
-	return p2pAndLanPassivePath{
-			id:   p2pAndLanPassivePublicPath,
-			opts: derivePublicPathOptions(ctx, base),
-		}, p2pAndLanPassivePath{
-			id:              p2pAndLanPassiveLANPath,
-			opts:            deriveLanPathOptions(ctx, base, true),
-			quiet:           true,
-			reportConnected: true,
-		}
-}
+// runP2PSessionAndLanPassive 被动形态：公网路径与 LAN 发现路径持续竞速，
+// 每次交付连接即取消另一路径的在途拨号（败者带因重试）。
+func runP2PSessionAndLanPassive(console net.Conn, opts *P2PSessionOptions) int {
+	statsIn := termout.NewProgressStats()
+	statsOut := termout.NewProgressStats()
+	defer startP2PProgress(opts, statsIn, statsOut)()
+	opts.Logger.Printf("Parallel LAN discovery enabled (passive mode)\n")
 
-func runP2PAndLanPassivePath(
-	ctx context.Context,
-	console net.Conn,
-	opts *P2PSessionOptions,
-	path p2pAndLanPassivePath,
-	statsIn *termout.ProgressStats,
-	statsOut *termout.ProgressStats,
-	sessionReadyOnce *sync.Once,
-	publicCandidate *pendingP2PCandidate,
-) {
-	for ctx.Err() == nil {
-		var nconn *secure.NegotiatedConn
-		var err error
-		if path.id == p2pAndLanPassivePublicPath {
-			nconn, err = dialP2PWithCandidateControl(path.opts, publicCandidate)
-		} else {
-			nconn, err = dialP2P(path.opts)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if errors.Is(err, errP2PCandidateSuperseded) {
-				continue
-			}
-			if !path.quiet {
-				opts.Logger.Printf("P2P failed: %v\n", err)
-				opts.Logger.Printf("Will retry in 10 seconds...\n")
-			}
-			if err := netx.WaitContext(ctx, 10*time.Second); err != nil {
-				return
-			}
-			continue
-		}
-		publicCandidateCanceled := false
-		if path.id == p2pAndLanPassiveLANPath {
-			publicCandidateCanceled = publicCandidate.cancelCurrent(errP2PCandidateSuperseded)
-		}
+	ctx, cancel := context.WithCancel(opts.Ctx)
+	defer cancel()
+	publicOpts := derivePublicPathOptions(ctx, opts)
+	lanOpts := deriveLanPathOptions(ctx, opts, true)
 
+	var sessionReadyOnce sync.Once
+	raceErr := easyp2p.ServeRace(ctx, []easyp2p.RacePath[*secure.NegotiatedConn]{
+		{Name: p2pRacePublicPath, Retry: true, Dial: raceDial(publicOpts)},
+		{Name: p2pRaceLANPath, Retry: true, Quiet: true, Dial: raceDial(lanOpts)},
+	}, func(winner easyp2p.RaceWinner[*secure.NegotiatedConn]) {
+		nconn := winner.Result
 		sessionReadyOnce.Do(func() {
 			statsIn.ResetStart()
 			statsOut.ResetStart()
 			opts.MarkSessionReady()
 		})
 
-		if path.reportConnected {
+		if winner.Name == p2pRaceLANPath {
 			reportSessionID := newP2PReportSessionID()
 			network := nconn.LocalAddr().Network()
 			peer := nconn.RemoteAddr().String()
 			opts.Logger.Printf("Connected to: %s (LAN)\n", peer)
-			if publicCandidateCanceled {
-				opts.Logger.Printf("Pending MQTT P2P candidate canceled (LAN path connected)\n")
-			}
 			opts.reportStatus(reportSessionID, "connected", network, "LAN", peer)
 			nconn.AddOnClose(func() {
 				opts.reportStatus(reportSessionID, "disconnected", network, "LAN", peer)
@@ -443,7 +384,7 @@ func runP2PAndLanPassivePath(
 		go func(c *secure.NegotiatedConn) {
 			addr := c.RemoteAddr().String()
 			opts.HandleConnection(console, c, statsIn, statsOut)
-			if path.reportConnected {
+			if winner.Name == p2pRaceLANPath {
 				opts.Logger.Printf("Disconnected from: %s (LAN)\n", addr)
 			} else {
 				opts.Logger.Printf("Disconnected from: %s\n", addr)
@@ -451,39 +392,19 @@ func runP2PAndLanPassivePath(
 		}(nconn)
 
 		if err := netx.WaitContext(ctx, 2*time.Second); err != nil {
-			return
+			cancel()
 		}
+	}, opts.Logger)
+
+	if opts.Ctx.Err() != nil {
+		opts.Logger.Printf("P2P stopped\n")
+	} else if raceErr != nil && !errors.Is(raceErr, context.Canceled) {
+		opts.Logger.Printf("P2P with LAN failed: %v\n", raceErr)
 	}
+	return 0
 }
 
 // ─── 与 LAN 并发竞速：主动形态 ───
-
-type p2pAndLanActivePathID uint8
-
-const (
-	p2pAndLanActivePublicPath p2pAndLanActivePathID = iota
-	p2pAndLanActiveLANPath
-)
-
-type p2pAndLanActivePath struct {
-	id    p2pAndLanActivePathID
-	opts  *P2PSessionOptions
-	quiet bool
-}
-
-type p2pAndLanActiveResult struct {
-	path p2pAndLanActivePath
-	conn *secure.NegotiatedConn
-	err  error
-}
-
-type p2pAndLanActiveWinner struct {
-	path   p2pAndLanActivePath
-	conn   *secure.NegotiatedConn
-	cancel context.CancelFunc
-}
-
-type p2pConnectFunc func(*P2PSessionOptions) (*secure.NegotiatedConn, error)
 
 func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
 	statsIn := termout.NewProgressStats()
@@ -492,7 +413,7 @@ func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
 	opts.Logger.Printf("Parallel LAN discovery enabled (active mode)\n")
 
 	for {
-		winner, err := establishP2PAndLANActiveConnection(opts, opts.KeepOpen, dialP2P)
+		winner, err := establishP2PAndLANActiveConnection(opts)
 		if err != nil {
 			if opts.Ctx.Err() != nil {
 				opts.Logger.Printf("P2P stopped\n")
@@ -502,9 +423,10 @@ func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
 			return 1
 		}
 
-		peer := winner.conn.RemoteAddr().String()
-		network := winner.conn.LocalAddr().Network()
-		lanWinner := winner.path.id == p2pAndLanActiveLANPath
+		nconn := winner.Result
+		peer := nconn.RemoteAddr().String()
+		network := nconn.LocalAddr().Network()
+		lanWinner := winner.Name == p2pRaceLANPath
 		reportSessionID := ""
 		if lanWinner {
 			reportSessionID = newP2PReportSessionID()
@@ -512,8 +434,8 @@ func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
 			opts.reportStatus(reportSessionID, "connected", network, "LAN", peer)
 		}
 
-		result := opts.HandleConnection(console, winner.conn, statsIn, statsOut)
-		winner.cancel()
+		result := opts.HandleConnection(console, nconn, statsIn, statsOut)
+		winner.Cancel()
 		if lanWinner {
 			opts.Logger.Printf("Disconnected from: %s (LAN)\n", peer)
 			opts.reportStatus(reportSessionID, "disconnected", network, "LAN", peer)
@@ -531,134 +453,13 @@ func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
 	}
 }
 
-func establishP2PAndLANActiveConnection(
-	opts *P2PSessionOptions,
-	retry bool,
-	connect p2pConnectFunc,
-) (p2pAndLanActiveWinner, error) {
-	publicCtx, cancelPublicCause := context.WithCancelCause(opts.Ctx)
-	cancelPublic := func() {
-		cancelPublicCause(nil)
-	}
-	lanCtx, cancelLAN := context.WithCancel(opts.Ctx)
-	publicPath, lanPath := newP2PAndLanActivePaths(publicCtx, lanCtx, opts)
-
-	// A candidate changes ownership only when this unbuffered handoff completes.
-	// Late candidates remain in their worker and are closed when that path loses.
-	results := make(chan p2pAndLanActiveResult)
-	var workers sync.WaitGroup
-	workers.Add(2)
-	go func() {
-		defer workers.Done()
-		runP2PAndLanActivePath(publicCtx, opts, publicPath, retry, connect, results)
-	}()
-	go func() {
-		defer workers.Done()
-		runP2PAndLanActivePath(lanCtx, opts, lanPath, retry, connect, results)
-	}()
-
-	failures := make([]error, 0, 2)
-	for len(failures) < 2 {
-		select {
-		case <-opts.Ctx.Done():
-			cancelPublic()
-			cancelLAN()
-			workers.Wait()
-			return p2pAndLanActiveWinner{}, opts.Ctx.Err()
-		case result := <-results:
-			if result.err != nil {
-				failures = append(failures, result.err)
-				continue
-			}
-			if opts.Ctx.Err() != nil {
-				_ = result.conn.Close()
-				cancelPublic()
-				cancelLAN()
-				workers.Wait()
-				return p2pAndLanActiveWinner{}, opts.Ctx.Err()
-			}
-
-			winnerCancel := cancelPublic
-			if result.path.id == p2pAndLanActivePublicPath {
-				cancelLAN()
-			} else {
-				cancelPublicCause(errP2PCandidateSuperseded)
-				winnerCancel = cancelLAN
-			}
-			workers.Wait()
-			return p2pAndLanActiveWinner{
-				path:   result.path,
-				conn:   result.conn,
-				cancel: winnerCancel,
-			}, nil
-		}
-	}
-
-	cancelPublic()
-	cancelLAN()
-	workers.Wait()
-	return p2pAndLanActiveWinner{}, errors.Join(failures...)
-}
-
-func newP2PAndLanActivePaths(
-	publicCtx context.Context,
-	lanCtx context.Context,
-	base *P2PSessionOptions,
-) (p2pAndLanActivePath, p2pAndLanActivePath) {
-	return p2pAndLanActivePath{
-			id:   p2pAndLanActivePublicPath,
-			opts: derivePublicPathOptions(publicCtx, base),
-		}, p2pAndLanActivePath{
-			id:    p2pAndLanActiveLANPath,
-			opts:  deriveLanPathOptions(lanCtx, base, false),
-			quiet: true,
-		}
-}
-
-func runP2PAndLanActivePath(
-	ctx context.Context,
-	opts *P2PSessionOptions,
-	path p2pAndLanActivePath,
-	retry bool,
-	connect p2pConnectFunc,
-	results chan<- p2pAndLanActiveResult,
-) {
-	for ctx.Err() == nil {
-		nconn, err := connect(path.opts)
-		if err == nil && nconn == nil {
-			err = fmt.Errorf("P2P path returned an empty connection")
-		}
-		if err == nil {
-			if ctx.Err() != nil {
-				_ = nconn.Close()
-				return
-			}
-			select {
-			case results <- p2pAndLanActiveResult{path: path, conn: nconn}:
-			case <-ctx.Done():
-				_ = nconn.Close()
-			}
-			return
-		}
-
-		if ctx.Err() != nil {
-			return
-		}
-		if !retry {
-			select {
-			case results <- p2pAndLanActiveResult{path: path, err: err}:
-			case <-ctx.Done():
-			}
-			return
-		}
-		if !path.quiet {
-			opts.Logger.Printf("P2P failed: %v\n", err)
-			opts.Logger.Printf("Will retry in 10 seconds...\n")
-		}
-		if err := netx.WaitContext(ctx, 10*time.Second); err != nil {
-			return
-		}
-	}
+// establishP2PAndLANActiveConnection 主动形态：首条验证连接即胜，
+// 败者在途拨号被库以类型化原因取消。
+func establishP2PAndLANActiveConnection(opts *P2PSessionOptions) (easyp2p.RaceWinner[*secure.NegotiatedConn], error) {
+	return easyp2p.RaceCandidates(opts.Ctx, []easyp2p.RacePath[*secure.NegotiatedConn]{
+		{Name: p2pRacePublicPath, Retry: opts.KeepOpen, Dial: raceDial(derivePublicPathOptions(opts.Ctx, opts))},
+		{Name: p2pRaceLANPath, Retry: opts.KeepOpen, Quiet: true, Dial: raceDial(deriveLanPathOptions(opts.Ctx, opts, false))},
+	}, opts.Logger)
 }
 
 // ─── 拨号链路：会合等待 → 中继准备 → 候选竞速 → 安全协商 ───
@@ -688,45 +489,15 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 	return salt, signal, nil
 }
 
-func p2pCandidateHasGuaranteedHandshakeBoundary(opts *P2PSessionOptions, cipherSuite string) bool {
-	switch cipherSuite {
-	case "", "tls":
-		// The selected transport will use TLS over TCP or DTLS over UDP.
-		return true
-	case "ss":
-		// Forced UDP guarantees KCP; automatic transport may choose handshake-free TCP.
-		return opts.UDPTransport
-	case "plain":
-		// Plain P2P normally has no handshake, but honor an explicitly enabled KCP layer.
-		return opts.kcpTransportEnabled()
-	default:
-		return false
-	}
-}
-
 func reportP2PDialError(opts *P2PSessionOptions, ctx context.Context, reportSessionID string, err error) error {
-	if errors.Is(err, errP2PCandidateSuperseded) || errors.Is(context.Cause(ctx), errP2PCandidateSuperseded) {
-		return errP2PCandidateSuperseded
+	if errors.Is(err, easyp2p.ErrCandidateSuperseded) || errors.Is(context.Cause(ctx), easyp2p.ErrCandidateSuperseded) {
+		return easyp2p.ErrCandidateSuperseded
 	}
 	opts.reportStatus(reportSessionID, fmt.Sprintf("error:%v", err), opts.Network, "", "")
 	return err
 }
 
-func rejectSupersededP2PConnection(ctx context.Context, nconn *secure.NegotiatedConn) error {
-	if !errors.Is(context.Cause(ctx), errP2PCandidateSuperseded) {
-		return nil
-	}
-	if nconn != nil {
-		_ = nconn.Close()
-	}
-	return errP2PCandidateSuperseded
-}
-
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
-	return dialP2PWithCandidateControl(opts, nil)
-}
-
-func dialP2PWithCandidateControl(opts *P2PSessionOptions, candidate *pendingP2PCandidate) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
 	//使用其他客户端push过来的salt，构建一个仅和对端单独共享的topic，避免P2P交换地址时有多个端点在一起错乱发生
 
@@ -763,25 +534,6 @@ func dialP2PWithCandidateControl(opts *P2PSessionOptions, candidate *pendingP2PC
 
 	p2pCtx := opts.Ctx
 	p2pOptions := easyp2p.EasyP2PMPOptions{}
-	var candidateToken uint64
-	candidateControlled := candidate != nil && !opts.UseLAN
-	extendCandidateWindow := candidateControlled && p2pCandidateHasGuaranteedHandshakeBoundary(opts, cipherSuite)
-	candidateOwnsPath := !candidateControlled
-	if candidateControlled {
-		candidateCtx, cancelCandidate := context.WithCancelCause(opts.Ctx)
-		candidateToken = candidate.arm(cancelCandidate)
-		p2pCtx = candidateCtx
-		if !extendCandidateWindow {
-			p2pOptions.OnAddressExchangeDone = func() {
-				candidateOwnsPath = candidate.disarm(candidateToken)
-			}
-		}
-		defer func() {
-			candidate.disarm(candidateToken)
-			cancelCandidate(nil)
-		}()
-	}
-
 	var connInfo *easyp2p.P2PConnInfo
 	statusMode := ""
 	if opts.UseLAN {
@@ -833,20 +585,6 @@ func dialP2PWithCandidateControl(opts *P2PSessionOptions, candidate *pendingP2PC
 			}
 			return nil, reportP2PDialError(opts, p2pCtx, reportSessionID, err)
 		}
-		if extendCandidateWindow {
-			candidateOwnsPath = candidate.disarm(candidateToken)
-		}
-		if !candidateOwnsPath {
-			for _, conn := range connInfo.Conns {
-				if conn != nil {
-					_ = conn.Close()
-				}
-			}
-			if relayConn != nil {
-				_ = relayConn.Close()
-			}
-			return nil, errP2PCandidateSuperseded
-		}
 		if !connInfo.RelayUsed && relayConn != nil {
 			relayConn.Close()
 		}
@@ -864,9 +602,6 @@ func dialP2PWithCandidateControl(opts *P2PSessionOptions, candidate *pendingP2PC
 	if err != nil {
 		rawconn.Close()
 		return nil, reportP2PDialError(opts, opts.Ctx, reportSessionID, err)
-	}
-	if err := rejectSupersededP2PConnection(opts.Ctx, nconn); err != nil {
-		return nil, err
 	}
 	if nconn.IsUDP {
 		proxyRemoteAddr := ""

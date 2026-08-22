@@ -47,7 +47,7 @@ const (
 // P2PSessionContext 描述一次打洞会话的全局上下文（所有候选共享）
 type P2PSessionContext struct {
 	SharedKey             [32]byte
-	Signal               SignalingSession
+	Signal                SignalingSession
 	LocalBindIP           string
 	LocalPublicIPv4Count  int // 本端公网IPv4出口数量，用于调整打洞策略
 	LocalPublicIPv6Count  int
@@ -669,7 +669,7 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 
 	sessCtx := &P2PSessionContext{
 		SharedKey:             sharedKey,
-		Signal:               signal,
+		Signal:                signal,
 		LocalBindIP:           localBindIP,
 		LocalPublicIPv4Count:  LocalPublicIPv4Count,
 		LocalPublicIPv6Count:  LocalPublicIPv6Count,
@@ -921,9 +921,6 @@ type EasyP2PMPOptions struct {
 	// Signal is caller-owned when non-nil. A nil value makes this API create
 	// and close an internal signaling session.
 	Signal SignalingSession
-	// OnAddressExchangeDone runs after address exchange succeeds and before
-	// traversal attempts begin.
-	OnAddressExchangeDone func()
 }
 
 func (options EasyP2PMPOptions) normalized() EasyP2PMPOptions {
@@ -984,9 +981,6 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 	if err != nil {
 		// If we can't even get the address info, we can't proceed.
 		return nil, fmt.Errorf("failed to exchange address info: %w", err)
-	}
-	if options.OnAddressExchangeDone != nil {
-		options.OnAddressExchangeDone()
 	}
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, cause
