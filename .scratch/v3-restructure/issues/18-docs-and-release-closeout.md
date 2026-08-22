@@ -4,9 +4,9 @@
 
 **Blocked by:** 13 — misc 分拆与 stdio 适配退役；17 — 候选规划器纯函数
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 文档站只描述新命令树，无已裁功能残留
-- [ ] 拖拽脚本/下载页/发布说明与新版一致
-- [ ] Win7 目标构建产出可运行二进制（人工验证）
-- [ ] 发布说明含完整新旧命令映射表
+- [x] 文档站只描述新命令树，无已裁功能残留（仅迁移表按定义列举旧命令）
+- [x] 拖拽脚本/下载页/发布说明与新版一致（拖拽脚本先前已是新 CLI；release 正文挂载 docs/migrate-v3.md；构建脚本 -ldflags 位置修复）
+- [x] Win7 目标构建产出可运行二进制（人工验证：build-for-win7.bat 产出 PE32 i386 / Windows 6.01 的 gonc_386.exe，--help 与 nat-check 输出正确）
+- [x] 发布说明含完整新旧命令映射表（docs/migrate-v3.md 为定稿）
