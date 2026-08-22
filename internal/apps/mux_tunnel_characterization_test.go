@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // reserveLoopbackPort 预占一个回环端口并释放，供随后的链路配置使用。
@@ -83,9 +85,9 @@ func TestMuxTunnel_Socks5ConnectRoundtrip(t *testing.T) {
 	echoAddr := startTCPEcho(t)
 	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", nil)
 
-	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
+	pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
-		t.Fatalf("NewProxyClient: %v", err)
+		t.Fatalf("socks5.NewProxyClient: %v", err)
 	}
 	conn, err := pc.DialTimeout("tcp", echoAddr, 10*time.Second)
 	if err != nil {
@@ -101,9 +103,9 @@ func TestMuxTunnel_Socks5Auth(t *testing.T) {
 
 	t.Run("correct credentials", func(t *testing.T) {
 		entryAddr := startLinkTunnelOverPipe(t, "s5://carol:s3cret@127.0.0.1:%d", nil)
-		pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "carol", "s3cret"))
+		pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, entryAddr, "carol", "s3cret"))
 		if err != nil {
-			t.Fatalf("NewProxyClient: %v", err)
+			t.Fatalf("socks5.NewProxyClient: %v", err)
 		}
 		conn, err := pc.DialTimeout("tcp", echoAddr, 10*time.Second)
 		if err != nil {
@@ -116,9 +118,9 @@ func TestMuxTunnel_Socks5Auth(t *testing.T) {
 
 	t.Run("wrong credentials", func(t *testing.T) {
 		entryAddr := startLinkTunnelOverPipe(t, "s5://carol:s3cret@127.0.0.1:%d", nil)
-		pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "carol", "nope"))
+		pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, entryAddr, "carol", "nope"))
 		if err != nil {
-			t.Fatalf("NewProxyClient: %v", err)
+			t.Fatalf("socks5.NewProxyClient: %v", err)
 		}
 		_, err = pc.DialTimeout("tcp", echoAddr, 10*time.Second)
 		if err == nil {
@@ -131,9 +133,9 @@ func TestMuxTunnel_ConnectFailurePropagatesToClient(t *testing.T) {
 	closedPort := reserveLoopbackPort(t)
 	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", nil)
 
-	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
+	pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
-		t.Fatalf("NewProxyClient: %v", err)
+		t.Fatalf("socks5.NewProxyClient: %v", err)
 	}
 	_, err = pc.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", closedPort), 15*time.Second)
 	if err == nil {
@@ -148,9 +150,9 @@ func TestMuxTunnel_UDPAssociateRoundtrip(t *testing.T) {
 	udpEcho := startUDPEcho(t)
 	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", nil)
 
-	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
+	pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
-		t.Fatalf("NewProxyClient: %v", err)
+		t.Fatalf("socks5.NewProxyClient: %v", err)
 	}
 	conn, err := pc.DialTimeout("udp", fmt.Sprintf("127.0.0.1:%d", udpEcho.Port), 15*time.Second)
 	if err != nil {
@@ -222,7 +224,7 @@ func TestMuxTunnel_DNSHijackWhenUpstreamLacksUDP(t *testing.T) {
 	upstreamHost, upstreamPort, _ := net.SplitHostPort(upstreamAddr)
 
 	entryAddr := startLinkTunnelOverPipe(t, "s5://127.0.0.1:%d", func(agentCfg *AppMuxConfig) {
-		agentCfg.LinkAgentUpstreamConfig = &ProxyClientConfig{
+		agentCfg.LinkAgentUpstreamConfig = &socks5.ProxyClientConfig{
 			Logger:     log.New(io.Discard, "", 0),
 			Prot:       "socks5",
 			Network:    "tcp",
@@ -232,9 +234,9 @@ func TestMuxTunnel_DNSHijackWhenUpstreamLacksUDP(t *testing.T) {
 		agentCfg.LinkAgentDNSForward = dnsAddr
 	})
 
-	pc, err := NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
+	pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, entryAddr, "", ""))
 	if err != nil {
-		t.Fatalf("NewProxyClient: %v", err)
+		t.Fatalf("socks5.NewProxyClient: %v", err)
 	}
 	conn, err := pc.DialTimeout("udp", "8.8.8.8:53", 15*time.Second)
 	if err != nil {
@@ -260,7 +262,7 @@ func TestForwardDNSOverTCPFramesResponse(t *testing.T) {
 	// linkagent DNS 劫持路径：UDP 53 查询经 TCP 转发到 DNSForwardAddr，
 	// 响应被封装回 SOCKS5 UDP 帧（源地址伪装为客户端查询的 DNS 服务器）。
 	cannedResponse := []byte("dns-response-payload")
-	config := &Socks5uConfig{
+	config := &socks5.Socks5uConfig{
 		Logger:         log.New(io.Discard, "", 0),
 		DNSForwardAddr: startTCPDNSServer(t, cannedResponse),
 	}

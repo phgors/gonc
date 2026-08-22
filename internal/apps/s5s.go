@@ -12,6 +12,7 @@ import (
 	"github.com/threatexpert/gonc/v4/pkg/acl"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // VERSION 1.1.0 (Refactored)
@@ -21,16 +22,16 @@ type AppS5SConfig struct {
 	Logger         *log.Logger
 	Username       string // 用户名/密码鉴权（留空即免鉴权）
 	Password       string
-	EnableConnect  bool         // 开放 SOCKS5 CONNECT 命令
-	EnableUDP      bool         // 开放 UDP ASSOCIATE
-	EnableBind     bool         // 开放 SOCKS5 BIND 命令
-	Localbind      []string     // 出站连接的本地源地址清单
-	ServerIP       string       // BIND/UDP ASSOCIATE 对外通告地址
-	AccessCtrl     *acl.ACL     // 出网 ACL
-	EnableSocks5   bool         // 提供 SOCKS5 协议入口
-	EnableHTTP     bool         // 提供 HTTP 代理入口
-	UpstreamProxy  string       // 上游代理链原始串（仅 TCP CONNECT 转发）
-	UpstreamClient *ProxyClient // 上游代理链客户端（UpstreamProxy 解析产物）
+	EnableConnect  bool                // 开放 SOCKS5 CONNECT 命令
+	EnableUDP      bool                // 开放 UDP ASSOCIATE
+	EnableBind     bool                // 开放 SOCKS5 BIND 命令
+	Localbind      []string            // 出站连接的本地源地址清单
+	ServerIP       string              // BIND/UDP ASSOCIATE 对外通告地址
+	AccessCtrl     *acl.ACL            // 出网 ACL
+	EnableSocks5   bool                // 提供 SOCKS5 协议入口
+	EnableHTTP     bool                // 提供 HTTP 代理入口
+	UpstreamProxy  string              // 上游代理链原始串（仅 TCP CONNECT 转发）
+	UpstreamClient *socks5.ProxyClient // 上游代理链客户端（UpstreamProxy 解析产物）
 }
 
 // s5sSpec 是 :s5s 应用的结构化输入。
@@ -75,7 +76,7 @@ func buildS5SConfig(logWriter io.Writer, spec s5sSpec) (*AppS5SConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid -local for -x first hop: %w", err)
 		}
-		config.UpstreamClient, err = ParseProxyChainURLWithLocalAddr(logWriter, spec.Upstream, localAddr)
+		config.UpstreamClient, err = socks5.ParseProxyChainURLWithLocalAddr(logWriter, spec.Upstream, localAddr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid upstream proxy chain: %w", err)
 		}

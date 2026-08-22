@@ -20,6 +20,7 @@ import (
 	"github.com/threatexpert/gonc/v4/pkg/mux"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // DefaultVarMuxKeepAliveTimeout 是 mux 会话 keep-alive 超时的默认秒数。
@@ -53,50 +54,15 @@ type AppMuxConfig struct {
 	LinkRemoteConf          string // link 形态的 R 配置（对端监听，none 表示不开）
 	AccessCtrl              *acl.ACL
 	KeepAliveTimeout        int
-	LastListenAddress       string             // -l 0 随机端口的记忆（每会话重绑复用）
-	LinkAgentUpstreamConfig *ProxyClientConfig // linkagent 的隧道上游代理
-	LinkAgentDNSForward     string             // linkagent 的 DNS UDP→TCP 转发目标（host:port）
+	LastListenAddress       string                    // -l 0 随机端口的记忆（每会话重绑复用）
+	LinkAgentUpstreamConfig *socks5.ProxyClientConfig // linkagent 的隧道上游代理
+	LinkAgentDNSForward     string                    // linkagent 的 DNS UDP→TCP 转发目标（host:port）
 }
 
 // MuxSessionConfig 是单条连接上的 :mux 会话：应用配置 + 该连接。
 type MuxSessionConfig struct {
 	AppMuxConfig
 	SessionConn net.Conn
-}
-
-// ChanError 是 streamCopy 回传的错误及其方向编号。
-type ChanError struct {
-	id  int
-	err error
-}
-
-// streamCopy 单向拷贝：结束后对支持半关闭的一端收尾，并回传方向编号与错误。
-func streamCopy(dst io.WriteCloser, src io.Reader, errCh chan<- ChanError, id int) {
-	type closeWriter interface {
-		CloseWrite() error
-	}
-	_, err := io.Copy(dst, src)
-	if tcpConn, ok := dst.(closeWriter); ok {
-		tcpConn.CloseWrite()
-	}
-	errCh <- ChanError{id: id, err: err}
-}
-
-// bidirectionalCopy 双向桥接：任一方向结束即给另一方向 30 秒收尾窗口
-// （半关闭语义下常能无感排空），随后整体结束。
-func bidirectionalCopy(local io.ReadWriteCloser, stream io.ReadWriteCloser) {
-	errCh := make(chan ChanError, 2)
-	go streamCopy(stream, local, errCh, 1)
-	go streamCopy(local, stream, errCh, 2)
-	<-errCh // 等第一个方向结束
-	// 给另一个方向最多30秒完成
-	if conn, ok := stream.(net.Conn); ok {
-		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-	}
-	if conn, ok := local.(net.Conn); ok {
-		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-	}
-	<-errCh // 等第二个方向
 }
 
 // 一行注册：:mux 的连接分发经注册表生效（linkagent/link 形态的预初始化
@@ -199,7 +165,7 @@ func isExpectedMuxClose(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isExpectedNetClose(err) {
+	if netx.IsExpectedNetClose(err) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -359,7 +325,7 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 func runLinkListener(muxcfg *MuxSessionConfig, session *mux.Session, ln net.Listener, scheme string, rtConfig *linkRuntimeConfig, doneChan <-chan struct{}) error {
 	defer ln.Close()
 
-	s5config := Socks5uConfig{
+	s5config := socks5.Socks5uConfig{
 		Logger:     muxcfg.Logger,
 		Username:   rtConfig.Username,
 		Password:   rtConfig.Password,
@@ -398,16 +364,16 @@ func runLinkListener(muxcfg *MuxSessionConfig, session *mux.Session, ln net.List
 		streamWithCloseWrite := stream
 		defer streamWithCloseWrite.Close()
 
-		// s5://：由 ServeProxyOnTunnel 与本地应用完成 SOCKS5 握手
+		// s5://：由 socks5.ServeProxyOnTunnel 与本地应用完成 SOCKS5 握手
 		var proxyHeader []byte
 		if rtConfig.ProxyProto == "v2" {
-			proxyHeader = BuildProxyV2HeaderFromConns(c)
+			proxyHeader = socks5.BuildProxyV2HeaderFromConns(c)
 			if proxyHeader == nil {
 				muxcfg.Logger.Printf("[link] pp=v2: skip header (non-TCP addr): %s -> %s", c.RemoteAddr(), c.LocalAddr())
 			}
 		}
 
-		ServeProxyOnTunnel(&s5config, c, keyingMaterial, streamWithCloseWrite, proxyHeader)
+		socks5.ServeProxyOnTunnel(&s5config, c, keyingMaterial, streamWithCloseWrite, proxyHeader)
 	}
 
 	for {
@@ -798,14 +764,18 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 // expectProxyHeader：握手期协商出"对端是 listener 且开启了 pp=v2"则为 true，
 // 此时每条 stream 在 OK 之后会先收到一个完整的 PROXY v2 头部，本侧需消费并透传到 target。
 // drainOnly 置位时只排空流不服务（单向形态）。
-func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session *mux.Session, localbind string, drainOnly bool, expectProxyHeader bool, upstreamConfig *ProxyClientConfig) error {
+func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session *mux.Session, localbind string, drainOnly bool, expectProxyHeader bool, upstreamConfig *socks5.ProxyClientConfig) error {
 	listener := mux.NewListener(session)
-	s5config := Socks5uConfig{
+	s5config := socks5.Socks5uConfig{
 		Logger:               cfg.Logger,
 		AccessCtrl:           cfg.AccessCtrl,
 		ExpectProxyHeader:    expectProxyHeader,
 		TunnelUpstreamConfig: upstreamConfig,
 		DNSForwardAddr:       cfg.LinkAgentDNSForward,
+	}
+	// DNS UDP→TCP 旁路实现注入（机制留 apps，见 socks5apps.go）
+	s5config.DNSForwardHook = func(payload []byte, queriedHost string, queriedPort int, timeout time.Duration, writeFrame func([]byte)) {
+		forwardDNSOverTCP(&s5config, payload, queriedHost, queriedPort, timeout, writeFrame)
 	}
 	if localbind != "" {
 		s5config.Localbind = strings.Split(localbind, ",")
@@ -824,7 +794,7 @@ func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session *mux.Session, lo
 			continue
 		}
 
-		go handleSocks5ClientOnStream(&s5config, stream)
+		go socks5.HandleSocks5ClientOnStream(&s5config, stream)
 	}
 }
 

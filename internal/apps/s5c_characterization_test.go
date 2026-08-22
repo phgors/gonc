@@ -1,7 +1,7 @@
 package apps
 
 // SOCKS5 客户端（-x socks5://... 出网形态）特征化测试。
-// Socks5Client 与真实的 :s5s 服务端在回环端口对打，
+// socks5.Socks5Client 与真实的 :s5s 服务端在回环端口对打，
 // 不依赖真实网络/真实代理/真实 broker。
 
 import (
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v4/internal/termout"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // startS5SListener 在回环地址上启动真实的 :s5s 服务端，返回监听地址。
@@ -36,13 +37,13 @@ func startS5SListener(t *testing.T, cfg *AppS5SConfig) string {
 	return ln.Addr().String()
 }
 
-func s5ClientTestConfig(t *testing.T, serverAddr, user, pass string) *ProxyClientConfig {
+func s5ClientTestConfig(t *testing.T, serverAddr, user, pass string) *socks5.ProxyClientConfig {
 	t.Helper()
 	host, port, err := net.SplitHostPort(serverAddr)
 	if err != nil {
 		t.Fatalf("split server addr %q: %v", serverAddr, err)
 	}
-	return &ProxyClientConfig{
+	return &socks5.ProxyClientConfig{
 		Logger:     log.New(io.Discard, "", 0),
 		Prot:       "socks5",
 		Network:    "tcp",
@@ -57,9 +58,9 @@ func TestS5Client_ConnectThroughStandaloneServer(t *testing.T) {
 	serverAddr := startS5SListener(t, newS5STestConfig())
 	echoAddr := startTCPEcho(t)
 
-	pc, err := NewProxyClient(s5ClientTestConfig(t, serverAddr, "", ""))
+	pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, serverAddr, "", ""))
 	if err != nil {
-		t.Fatalf("NewProxyClient: %v", err)
+		t.Fatalf("socks5.NewProxyClient: %v", err)
 	}
 	conn, err := pc.DialTimeout("tcp", echoAddr, 10*time.Second)
 	if err != nil {
@@ -77,9 +78,9 @@ func TestS5Client_UserPasswordAuth(t *testing.T) {
 	echoAddr := startTCPEcho(t)
 
 	t.Run("correct credentials", func(t *testing.T) {
-		pc, err := NewProxyClient(s5ClientTestConfig(t, serverAddr, "bob", "hunter2"))
+		pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, serverAddr, "bob", "hunter2"))
 		if err != nil {
-			t.Fatalf("NewProxyClient: %v", err)
+			t.Fatalf("socks5.NewProxyClient: %v", err)
 		}
 		conn, err := pc.DialTimeout("tcp", echoAddr, 10*time.Second)
 		if err != nil {
@@ -91,9 +92,9 @@ func TestS5Client_UserPasswordAuth(t *testing.T) {
 	})
 
 	t.Run("wrong credentials", func(t *testing.T) {
-		pc, err := NewProxyClient(s5ClientTestConfig(t, serverAddr, "bob", "wrong"))
+		pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, serverAddr, "bob", "wrong"))
 		if err != nil {
-			t.Fatalf("NewProxyClient: %v", err)
+			t.Fatalf("socks5.NewProxyClient: %v", err)
 		}
 		_, err = pc.DialTimeout("tcp", echoAddr, 10*time.Second)
 		if err == nil {
@@ -109,9 +110,9 @@ func TestS5Client_UDPAssociateThroughStandaloneServer(t *testing.T) {
 	serverAddr := startS5SListener(t, newS5STestConfig())
 	udpEcho := startUDPEcho(t)
 
-	pc, err := NewProxyClient(s5ClientTestConfig(t, serverAddr, "", ""))
+	pc, err := socks5.NewProxyClient(s5ClientTestConfig(t, serverAddr, "", ""))
 	if err != nil {
-		t.Fatalf("NewProxyClient: %v", err)
+		t.Fatalf("socks5.NewProxyClient: %v", err)
 	}
 	target := fmt.Sprintf("127.0.0.1:%d", udpEcho.Port)
 	conn, err := pc.DialTimeout("udp", target, 10*time.Second)

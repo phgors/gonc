@@ -13,8 +13,8 @@ import (
 
 const modulePath = "github.com/threatexpert/gonc/v4"
 
-// allowedPkgEdges 是 pkg 内部跨包依赖白名单：包 → 允许引用的本仓 pkg 集合。
-// 工单 02/03 落地 mux/socks5 后按此白名单收口（mux→netx；socks5→acl,netx）。
+// allowedPkgEdges 是 pkg 内部跨包依赖白名单：包 → 允许引用的本仓 pkg 集合
+// （socks5→secure 源于链式上游的 TLS/KCP 协商与 UDP 中继加密）。
 var allowedPkgEdges = map[string]map[string]bool{
 	modulePath + "/pkg/easyp2p": {
 		modulePath + "/pkg/netx":   true,
@@ -29,8 +29,9 @@ var allowedPkgEdges = map[string]map[string]bool{
 		modulePath + "/pkg/netx": true,
 	},
 	modulePath + "/pkg/socks5": {
-		modulePath + "/pkg/acl":  true,
-		modulePath + "/pkg/netx": true,
+		modulePath + "/pkg/acl":    true,
+		modulePath + "/pkg/netx":   true,
+		modulePath + "/pkg/secure": true,
 	},
 }
 

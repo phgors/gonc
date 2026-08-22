@@ -2,12 +2,10 @@ package apps
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +13,7 @@ import (
 	"github.com/threatexpert/gonc/v4/pkg/acl"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // handleSocks5Proxy 是 :s5s 的 SOCKS5 协议入口：握手 → 按命令分发
@@ -22,18 +21,19 @@ import (
 func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
 	defer conn.Close()
 
-	s5config := Socks5uConfig{
-		Logger:     config.Logger,
-		Username:   config.Username,
-		Password:   config.Password,
-		ServerIP:   config.ServerIP,
-		Localbind:  config.Localbind,
-		AccessCtrl: config.AccessCtrl,
+	s5config := socks5.Socks5uConfig{
+		Logger:      config.Logger,
+		Username:    config.Username,
+		Password:    config.Password,
+		ServerIP:    config.ServerIP,
+		Localbind:   config.Localbind,
+		AccessCtrl:  config.AccessCtrl,
+		BindManager: globalBindManager,
 	}
 	if config.UpstreamClient != nil {
 		s5config.Outbound = config.UpstreamClient
 	}
-	s5auth := &Socks5AuthConfig{
+	s5auth := &socks5.Socks5AuthConfig{
 		AuthenticateUser: nil,
 	}
 	if config.Username != "" || config.Password != "" {
@@ -45,14 +45,14 @@ func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SCon
 	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 
 	// 1. SOCKS5 握手
-	err := handleSocks5Handshake(conn, s5auth)
+	err := socks5.HandleSocks5Handshake(conn, s5auth)
 	if err != nil {
 		config.Logger.Printf("SOCKS5 handshake failed for %s: %v", conn.RemoteAddr(), err)
 		return
 	}
 
 	// 2. SOCKS5 请求 (TCP CONNECT 、BIND 或 UDP ASSOCIATE)
-	req, err := handleSocks5Request(conn)
+	req, err := socks5.HandleSocks5Request(conn)
 	if err != nil {
 		config.Logger.Printf("SOCKS5 request failed for %s: %v", conn.RemoteAddr(), err)
 		return
@@ -64,17 +64,17 @@ func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SCon
 
 	if config.UpstreamClient != nil && req.Command != "CONNECT" {
 		config.Logger.Printf("SOCKS5 %s rejected for %s->%s: -x upstream mode supports CONNECT only", req.Command, conn.RemoteAddr(), reqTarget)
-		sendSocks5Response(conn, REP_COMMAND_NOT_SUPPORTED, "0.0.0.0", 0)
+		socks5.SendSocks5Response(conn, socks5.REP_COMMAND_NOT_SUPPORTED, "0.0.0.0", 0)
 		return
 	}
 
 	if req.Command == "CONNECT" && config.EnableConnect {
-		err = handleDirectTCPConnect(&s5config, conn, req.Host, req.Port)
+		err = socks5.HandleDirectTCPConnect(&s5config, conn, req.Host, req.Port)
 		if err != nil {
 			config.Logger.Printf("SOCKS5 TCP Connect failed for %s->%s: %v", conn.RemoteAddr(), reqTarget, err)
 		}
 	} else if req.Command == "BIND" && config.EnableBind {
-		err = handleTCPListen(&s5config, conn, req.Host, req.Port)
+		err = socks5.HandleTCPListen(&s5config, conn, req.Host, req.Port)
 		if err != nil {
 			config.Logger.Printf("SOCKS5 TCP Listen failed for %s->%s: %v", conn.RemoteAddr(), reqTarget, err)
 		}
@@ -84,7 +84,7 @@ func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SCon
 			config.Logger.Printf("SOCKS5 UDP Associate failed for %s: %v", conn.RemoteAddr(), err)
 		}
 	} else {
-		sendSocks5Response(conn, REP_COMMAND_NOT_SUPPORTED, "0.0.0.0", 0)
+		socks5.SendSocks5Response(conn, socks5.REP_COMMAND_NOT_SUPPORTED, "0.0.0.0", 0)
 	}
 
 	config.Logger.Printf("Disconnected from client %s (requested SOCKS5 command: %s->%s).", conn.RemoteAddr(), req.Command, reqTarget)
@@ -93,7 +93,7 @@ func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SCon
 // handleHTTPProxy 是 :s5s 的 HTTP 协议入口：CONNECT 隧道或普通转发
 // （上游代理链形态仅支持 CONNECT）。
 func handleHTTPProxy(conn *netx.BufferedConn, config *AppS5SConfig) {
-	req, err := handleHTTPProxyHandShake(conn, config.Username, config.Password)
+	req, err := socks5.HandleHTTPProxyHandShake(conn, config.Username, config.Password)
 	if err != nil {
 		config.Logger.Printf("HTTP proxy handshake failed for %s: %v", conn.RemoteAddr(), err)
 		return
@@ -121,60 +121,6 @@ func handleHTTPProxy(conn *netx.BufferedConn, config *AppS5SConfig) {
 		config.Logger.Printf("HTTP CONNECT failed for %s->%s: %v", conn.RemoteAddr(), req.Host, err)
 		return
 	}
-}
-
-// handleHTTPProxyHandShake 读取并鉴权 HTTP 代理请求（Basic
-// Proxy-Authorization，凭据不匹配回 407）。
-func handleHTTPProxyHandShake(conn *netx.BufferedConn, username, password string) (*http.Request, error) {
-	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
-
-	// 读取 HTTP 请求
-	req, err := http.ReadRequest(conn.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("read http request error: %w", err)
-	}
-
-	// 清除握手阶段的超时设置
-	conn.SetReadDeadline(time.Time{})
-
-	requiredAuth := ""
-	if len(username) > 0 || len(password) > 0 {
-		requiredAuth = fmt.Sprintf("%s:%s", username, password)
-	}
-	authField := req.Header.Get("Proxy-Authorization")
-	if len(authField) == 0 {
-		authField = req.Header.Get("Authorization")
-	}
-	if len(requiredAuth) > 0 {
-		authOK := false
-		if strings.HasPrefix(authField, "Basic ") {
-			// 解码 base64 编码的凭据
-			encodedCredentials := strings.TrimPrefix(authField, "Basic ")
-			encodedCredentials = strings.TrimSpace(encodedCredentials)
-			decodedCredentials, err := base64.StdEncoding.DecodeString(encodedCredentials)
-			if err != nil {
-				return nil, fmt.Errorf("failed to decode Proxy-Authorization header: %v", err)
-			}
-			if string(decodedCredentials) == requiredAuth {
-				authOK = true
-			}
-		}
-
-		if !authOK {
-			// 凭据不匹配，回 407 并附带 Basic 挑战
-			resp := &http.Response{
-				StatusCode: http.StatusProxyAuthRequired,
-				Proto:      "HTTP/1.1",
-				ProtoMajor: 1,
-				ProtoMinor: 1,
-				Header:     make(http.Header),
-			}
-			resp.Header.Set("Proxy-Authenticate", `Basic realm="Restricted"`)
-			resp.Write(conn)
-			return nil, fmt.Errorf("proxy authentication failed for %s", conn.RemoteAddr())
-		}
-	}
-	return req, nil
 }
 
 // handleHTTPForwardSimple 处理普通 HTTP 请求，不支持 Keep-Alive，并包含 ACL 和 Localbind 支持
@@ -247,7 +193,7 @@ func handleHTTPForwardSimple(clientConn net.Conn, req *http.Request, config *App
 	req.Header.Set("Proxy-Connection", "close")
 
 	// 7. 删除逐跳头部
-	delHopHeaders(req.Header)
+	socks5.DelHopHeaders(req.Header)
 
 	// 8. 发起请求 (使用自定义 Transport)
 	resp, err := tr.RoundTrip(req)
@@ -258,7 +204,7 @@ func handleHTTPForwardSimple(clientConn net.Conn, req *http.Request, config *App
 	defer resp.Body.Close()
 
 	// 9. 响应回写给客户端
-	delHopHeaders(resp.Header)
+	socks5.DelHopHeaders(resp.Header)
 
 	// 强制告诉客户端关闭连接
 	resp.Header.Set("Connection", "close")
@@ -270,24 +216,6 @@ func handleHTTPForwardSimple(clientConn net.Conn, req *http.Request, config *App
 	}
 
 	return nil
-}
-
-// 必须删除的头部，避免协议混乱
-func delHopHeaders(header http.Header) {
-	hopHeaders := []string{
-		"Connection",
-		"Keep-Alive",
-		"Proxy-Authenticate",
-		"Proxy-Authorization",
-		"Te",
-		"Trailers",
-		"Transfer-Encoding",
-		"Upgrade",
-		"Proxy-Connection",
-	}
-	for _, h := range hopHeaders {
-		header.Del(h)
-	}
 }
 
 // handleHTTPConnect 处理 HTTP CONNECT 隧道：经 ACL 解析目标后建立连接
@@ -308,7 +236,7 @@ func handleHTTPConnect(clientConn net.Conn, req *http.Request, config *AppS5SCon
 		}
 		defer targetConn.Close()
 		clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
-		bidirectionalCopy(clientConn, targetConn)
+		netx.BidirectionalCopy(clientConn, targetConn)
 		return nil
 	}
 
@@ -342,24 +270,24 @@ func handleHTTPConnect(clientConn net.Conn, req *http.Request, config *AppS5SCon
 	clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 
 	// 双向拷贝，直到一方断开
-	bidirectionalCopy(clientConn, targetConn)
+	netx.BidirectionalCopy(clientConn, targetConn)
 	return nil
 }
 
 // handleDirectUDPAssociate 处理 standalone SOCKS5 服务器的 UDP ASSOCIATE 命令
 // 不经过 tunnel/net.Pipe，直接在 clientUDP 和 targetUDP 之间转发
-func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keyingMaterial [32]byte, stats_in, stats_out *termout.ProgressStats) error {
+func handleDirectUDPAssociate(config *socks5.Socks5uConfig, clientConn net.Conn, keyingMaterial [32]byte, stats_in, stats_out *termout.ProgressStats) error {
 	// 1. 创建面向客户端的 UDP 监听
 	cliIP, _, _ := net.SplitHostPort(clientConn.LocalAddr().String())
 	localUDPAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(cliIP, "0"))
 	if err != nil {
-		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		socks5.SendSocks5Response(clientConn, socks5.REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("resolve local UDP addr error: %w", err)
 	}
 
 	localUDPConn, err := net.ListenUDP("udp", localUDPAddr)
 	if err != nil {
-		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		socks5.SendSocks5Response(clientConn, socks5.REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("listen local UDP error: %w", err)
 	}
 	defer localUDPConn.Close()
@@ -369,14 +297,14 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 	if len(config.Localbind) > 0 {
 		remoteBindAddr, err = net.ResolveUDPAddr("udp", net.JoinHostPort(config.Localbind[0], "0"))
 		if err != nil {
-			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+			socks5.SendSocks5Response(clientConn, socks5.REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 			return fmt.Errorf("resolve remote bind addr error: %w", err)
 		}
 	}
 
 	remoteUDPConn, err := net.ListenUDP("udp", remoteBindAddr)
 	if err != nil {
-		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		socks5.SendSocks5Response(clientConn, socks5.REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("listen remote UDP error: %w", err)
 	}
 	defer remoteUDPConn.Close()
@@ -384,7 +312,7 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 	// 3. 回复 SOCKS5 客户端成功响应
 	bindIP := config.ServerIP
 	bindPort := localUDPConn.LocalAddr().(*net.UDPAddr).Port
-	err = sendSocks5Response(clientConn, REP_SUCCEEDED, bindIP, bindPort)
+	err = socks5.SendSocks5Response(clientConn, socks5.REP_SUCCEEDED, bindIP, bindPort)
 	if err != nil {
 		return fmt.Errorf("send UDP associate response error: %w", err)
 	}
@@ -478,7 +406,7 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 			}
 			frag := buf[2]
 			atyp := buf[3]
-			if frag != SOCKS5_UDP_FRAG {
+			if frag != socks5.SOCKS5_UDP_FRAG {
 				continue
 			}
 
@@ -487,14 +415,14 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 			var dataOffset int
 
 			switch atyp {
-			case ATYP_IPV4:
+			case socks5.ATYP_IPV4:
 				if n < 10 {
 					continue
 				}
 				targetHost = net.IPv4(buf[4], buf[5], buf[6], buf[7]).String()
 				targetPort = int(buf[8])<<8 | int(buf[9])
 				dataOffset = 10
-			case ATYP_DOMAINNAME:
+			case socks5.ATYP_DOMAINNAME:
 				domainLen := int(buf[4])
 				if n < 5+domainLen+2 {
 					continue
@@ -502,7 +430,7 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 				targetHost = string(buf[5 : 5+domainLen])
 				targetPort = int(buf[5+domainLen])<<8 | int(buf[5+domainLen+1])
 				dataOffset = 5 + domainLen + 2
-			case ATYP_IPV6:
+			case socks5.ATYP_IPV6:
 				if n < 22 {
 					continue
 				}
@@ -567,17 +495,17 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 			}
 
 			// 在 frameBuf 中构造 SOCKS5 UDP 响应
-			frameBuf[0] = SOCKS5_UDP_RSV >> 8
-			frameBuf[1] = SOCKS5_UDP_RSV & 0xFF // RSV
-			frameBuf[2] = SOCKS5_UDP_FRAG       // FRAG
+			frameBuf[0] = socks5.SOCKS5_UDP_RSV >> 8
+			frameBuf[1] = socks5.SOCKS5_UDP_RSV & 0xFF // RSV
+			frameBuf[2] = socks5.SOCKS5_UDP_FRAG       // FRAG
 			off := 3
 
 			if ipv4 := udpSrcAddr.IP.To4(); ipv4 != nil {
-				frameBuf[off] = ATYP_IPV4
+				frameBuf[off] = socks5.ATYP_IPV4
 				off++
 				off += copy(frameBuf[off:], ipv4)
 			} else if ipv6 := udpSrcAddr.IP.To16(); ipv6 != nil {
-				frameBuf[off] = ATYP_IPV6
+				frameBuf[off] = socks5.ATYP_IPV6
 				off++
 				off += copy(frameBuf[off:], ipv6)
 			} else {

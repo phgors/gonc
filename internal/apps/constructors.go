@@ -15,6 +15,7 @@ import (
 	"github.com/threatexpert/gonc/v4/internal/termout"
 	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // constructorArgv0 是构造会话的日志前缀名（与 CLI 入口一致）。
@@ -293,11 +294,11 @@ func configureProxy(config *AppNetcatConfig, spec string) error {
 	if spec == "" {
 		return nil
 	}
-	if IsProxyURLFormat(spec) {
-		parts := splitProxyChain(spec)
+	if socks5.IsProxyURLFormat(spec) {
+		parts := socks5.SplitProxyChain(spec)
 		if len(parts) == 1 {
-			// 单跳 URL，转为 ProxyClientConfig 保持兼容
-			xconfig, err := ParseProxyURL(config.LogWriter, parts[0])
+			// 单跳 URL，转为 socks5.ProxyClientConfig 保持兼容
+			xconfig, err := socks5.ParseProxyURL(config.LogWriter, parts[0])
 			if err != nil {
 				return fmt.Errorf("error parse proxy URL: %w", err)
 			}
@@ -305,7 +306,7 @@ func configureProxy(config *AppNetcatConfig, spec string) error {
 			return nil
 		}
 		// 多跳链式代理
-		chainClient, err := ParseProxyChainURL(config.LogWriter, spec)
+		chainClient, err := socks5.ParseProxyChainURL(config.LogWriter, spec)
 		if err != nil {
 			return fmt.Errorf("error parse proxy chain: %w", err)
 		}

@@ -27,6 +27,7 @@ import (
 	"github.com/threatexpert/gonc/v4/pkg/mux"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // AppNetcatConfig 是一次会话的完整配置（原跨包可变全局量在去全局化后
@@ -51,8 +52,8 @@ type AppNetcatConfig struct {
 	// 运行期经注册表 Spawn 启动。
 	runApp            *BuiltinApp
 	runAppConfig      any
-	arg_proxyc_Config *ProxyClientConfig
-	arg_proxyc_Client *ProxyClient // 预构建的代理客户端（用于链式代理）
+	arg_proxyc_Config *socks5.ProxyClientConfig
+	arg_proxyc_Client *socks5.ProxyClient // 预构建的代理客户端（用于链式代理）
 	fallbackRelayMode bool
 
 	accessControl *acl.ACL
@@ -442,7 +443,7 @@ func startUDPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 
 // retrySocks5Bind 经代理发起 SOCKS5 BIND 监听，失败按指数退避重试
 // （keep-open 形态持续重试，上限 60 秒间隔）。
-func retrySocks5Bind(ncconfig *AppNetcatConfig, proxyClient *ProxyClient, network, listenAddr string) (net.Listener, error) {
+func retrySocks5Bind(ncconfig *AppNetcatConfig, proxyClient *socks5.ProxyClient, network, listenAddr string) (net.Listener, error) {
 	retryDelay := 5 * time.Second
 	maxDelay := 60 * time.Second
 
@@ -518,7 +519,7 @@ func startTCPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 		if listener.Addr().Network() == "unix" {
 			ncconfig.Logger.Printf("Warning: -pp is ignored on unix-domain sockets\n")
 		} else {
-			listener = NewPPListener(listener)
+			listener = socks5.NewPPListener(listener)
 			ncconfig.Logger.Printf("PROXY protocol v1/v2 acceptance enabled (strict)\n")
 		}
 	}
@@ -677,7 +678,7 @@ func runDialMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, por
 		proxyRemoteAddr := ""
 		if hasProxyConfig(ncconfig) {
 			if pktConn, ok := conn.(*netx.ConnFromPacketConn); ok {
-				if s5conn, ok := pktConn.PacketConn.(*Socks5UDPPacketConn); ok {
+				if s5conn, ok := pktConn.PacketConn.(*socks5.Socks5UDPPacketConn); ok {
 					proxyRemoteAddr = s5conn.GetUDPAssociateAddr().String()
 				}
 			}

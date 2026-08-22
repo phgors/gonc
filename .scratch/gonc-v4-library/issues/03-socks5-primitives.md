@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] pkg/socks5：编解码 + 三 handler 原语 + UDP 中继帧 + SOCKS5/HTTP 分流 + pp 剥离
-- [ ] 链式上游 client 族迁入（proxyclient）
-- [ ] internal/apps 改调 pkg/socks5，socks5 全部既有测试迁移/回归全绿
-- [ ] handler 原语不出现对 AppNetcatConfig/包级全局的依赖（编译期验证）
+- [x] pkg/socks5：编解码（握手/请求解析 CONNECT·BIND·UDP ASSOCIATE/响应，ATYP IPv4+IPv6）+ 三 handler 原语（直连与隧道两种挂法）+ UDP 中继帧 + SOCKS5/HTTP 首字节分流（ServeProxyOnTunnel）+ pp 剥离（pp.go + PROXY v2 构造/解析）+ HTTP 代理握手（HandleHTTPProxyHandShake/DelHopHeaders 单一来源）
+- [x] 链式上游 client 族迁入（proxyclient.go：ProxyClient/HttpConnectClient/Socks5Client/CreateSocks5UDPClient/ParseProxyURL/链式解析/SplitProxyChain）；BindManager/DNSForwardHook 经 Socks5uConfig 注入（globalBindManager 与 forwardDNSOverTCP 留 apps 胶水文件 socks5apps.go）；依赖 termout 的 ByCommandline/ByArgs 留 apps（proxyclient_apps.go）
+- [x] internal/apps 改调 pkg/socks5，socks5 全部既有测试原地回归全绿（s5c/s5s/mux_tunnel 特征化测试）；netx 新增 IsExpectedNetClose/BidirectionalCopy 收口共享拷贝语义
+- [x] handler 原语不出现对 AppNetcatConfig/包级全局的依赖（deps_invariants_test.go 闭包断言编译期+测试期验证；白名单补 socks5→secure 边，源于链式上游协商）

@@ -24,6 +24,7 @@ import (
 	"github.com/threatexpert/gonc/v4/pkg/easyp2p"
 	"github.com/threatexpert/gonc/v4/pkg/netx"
 	"github.com/threatexpert/gonc/v4/pkg/secure"
+	"github.com/threatexpert/gonc/v4/pkg/socks5"
 )
 
 // ─── 状态上报 sink ───
@@ -126,7 +127,7 @@ type P2PSessionOptions struct {
 	AutoPSK            bool
 	KeepOpen           bool
 	ShowProgress       bool
-	RelayConfig        *ProxyClientConfig // 中继回退的 SOCKS5 配置
+	RelayConfig        *socks5.ProxyClientConfig // 中继回退的 SOCKS5 配置
 	FallbackRelay      bool
 	NegotiationCfg     *secure.NegotiationConfig
 	StatusSink         P2PStatusSink
@@ -577,7 +578,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 		// ─── 经信令交换地址后的 NAT 穿透（STUN/中继回退）───
 		opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
 		var relayConn *easyp2p.RelayPacketConn
-		socks5UDPClient, err := CreateSocks5UDPClient(opts.RelayConfig)
+		socks5UDPClient, err := socks5.CreateSocks5UDPClient(opts.RelayConfig)
 		if err != nil {
 			opts.reportStatus(reportSessionID, fmt.Sprintf("error: socks5: %v", err), opts.Network, "", "")
 			return nil, fmt.Errorf("prepare socks5 UDP client failed: %v", err)
@@ -628,7 +629,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	if nconn.IsUDP {
 		proxyRemoteAddr := ""
 		if pktConn, ok := rawconn.(*netx.ConnFromPacketConn); ok {
-			if s5conn, ok := pktConn.PacketConn.(*Socks5UDPPacketConn); ok {
+			if s5conn, ok := pktConn.PacketConn.(*socks5.Socks5UDPPacketConn); ok {
 				proxyRemoteAddr = s5conn.GetUDPAssociateAddr().String()
 			}
 		}
