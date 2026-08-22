@@ -2,10 +2,8 @@ package apps
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -388,17 +386,9 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	}
 
 	if config.p2pSessionKey != "" {
-		if config.p2pWithLanMode {
-			if config.useMQTTWait {
-				if !config.keepOpen {
-					config.Logger.Printf("Passive P2P with LAN mode requires -keep-open\n")
-					return 1
-				}
-				return runP2PAndLanPassiveMode(console, config)
-			}
-			return runP2PAndLanActiveMode(console, config)
-		}
-		return runP2PMode(console, config)
+		// P2P 编排（模式选择、竞速、上报、会合、中继、密码套件）整体
+		// 收敛在 p2p_orchestration.go；此处只做模式分派。
+		return RunP2PSession(console, newP2PSessionOptions(config))
 	} else {
 		if config.listenMode {
 			return runListenMode(console, config, config.network, config.host, config.port)
@@ -785,475 +775,6 @@ func configureDNS(ncconfig *AppNetcatConfig) {
 			}
 		}
 		setDns(googleDNS, ncconfig.localbindIP)
-	}
-}
-
-// runP2PMode 处理建立和维护P2P连接的逻辑
-func runP2PMode(console net.Conn, ncconfig *AppNetcatConfig) int {
-	stats_in := misc.NewProgressStats()
-	stats_out := misc.NewProgressStats()
-	if ncconfig.progressEnabled {
-		wg := &sync.WaitGroup{}
-		done := make(chan bool)
-		defer func() {
-			done <- true
-			wg.Wait()
-		}()
-		showProgress(ncconfig, stats_in, stats_out, done, wg)
-	}
-
-	if ncconfig.keepOpen {
-		for {
-			select {
-			case <-ncconfig.ctx.Done():
-				ncconfig.Logger.Printf("P2P stopped\n")
-				return 0
-			default:
-			}
-
-			nconn, err := do_P2P_multipath(ncconfig, ncconfig.useMutilPath)
-			if err != nil {
-				if ncconfig.ctx.Err() != nil {
-					ncconfig.Logger.Printf("P2P stopped\n")
-					return 0
-				}
-				ncconfig.Logger.Printf("P2P failed: %v\n", err)
-				ncconfig.Logger.Printf("Will retry in 10 seconds...\n")
-				select {
-				case <-ncconfig.ctx.Done():
-					ncconfig.Logger.Printf("P2P stopped\n")
-					return 0
-				case <-time.After(10 * time.Second):
-				}
-				continue
-			}
-
-			if ncconfig.useMQTTWait || ncconfig.useLANPassive {
-				go func(c *secure.NegotiatedConn) {
-					addr := c.RemoteAddr().String()
-					handleP2PConnection(console, ncconfig, c, stats_in, stats_out)
-					ncconfig.Logger.Printf("Disconnected from: %s\n", addr)
-				}(nconn)
-			} else {
-				addr := nconn.RemoteAddr().String()
-				handleP2PConnection(console, ncconfig, nconn, stats_in, stats_out)
-				ncconfig.Logger.Printf("Disconnected from: %s\n", addr)
-			}
-			select {
-			case <-ncconfig.ctx.Done():
-				ncconfig.Logger.Printf("P2P stopped\n")
-				return 0
-			case <-time.After(2 * time.Second):
-			}
-		}
-	} else {
-		nconn, err := do_P2P_multipath(ncconfig, ncconfig.useMutilPath)
-		if err != nil {
-			ncconfig.Logger.Printf("P2P failed: %v\n", err)
-			return 1
-		}
-		return handleP2PConnection(console, ncconfig, nconn, stats_in, stats_out)
-	}
-}
-
-type p2pAndLanPassivePathID uint8
-
-const (
-	p2pAndLanPassivePublicPath p2pAndLanPassivePathID = iota
-	p2pAndLanPassiveLANPath
-)
-
-type p2pAndLanPassivePath struct {
-	id              p2pAndLanPassivePathID
-	config          *AppNetcatConfig
-	quiet           bool
-	reportConnected bool
-}
-
-func runP2PAndLanPassiveMode(console net.Conn, ncconfig *AppNetcatConfig) int {
-	statsIn := misc.NewProgressStats()
-	statsOut := misc.NewProgressStats()
-	if ncconfig.progressEnabled {
-		wg := &sync.WaitGroup{}
-		done := make(chan bool)
-		defer func() {
-			done <- true
-			wg.Wait()
-		}()
-		showProgress(ncconfig, statsIn, statsOut, done, wg)
-	}
-	ncconfig.Logger.Printf("Parallel LAN discovery enabled (passive mode)\n")
-
-	ctx, cancel := context.WithCancel(ncconfig.ctx)
-	defer cancel()
-	publicPath, lanPath := newP2PAndLanPassivePaths(ctx, ncconfig)
-	publicCandidate := &pendingP2PCandidate{}
-
-	// Mux channels always use binary I/O. Set this once before either path can
-	// hand a connection to the application layer, while preserving console I/O
-	// for generic CLI passive sessions.
-	if isEnabledMuxMode(ncconfig) && ncconfig.ConsoleMode {
-		ncconfig.ConsoleMode = false
-	}
-
-	var sessionReadyOnce sync.Once
-	var paths sync.WaitGroup
-	paths.Add(2)
-	go func() {
-		defer paths.Done()
-		runP2PAndLanPassivePath(ctx, console, ncconfig, publicPath, statsIn, statsOut, &sessionReadyOnce, publicCandidate)
-	}()
-	go func() {
-		defer paths.Done()
-		runP2PAndLanPassivePath(ctx, console, ncconfig, lanPath, statsIn, statsOut, &sessionReadyOnce, publicCandidate)
-	}()
-
-	paths.Wait()
-	if ncconfig.ctx.Err() != nil {
-		ncconfig.Logger.Printf("P2P stopped\n")
-	}
-	return 0
-}
-
-func newP2PAndLanPassivePaths(ctx context.Context, ncconfig *AppNetcatConfig) (p2pAndLanPassivePath, p2pAndLanPassivePath) {
-	publicConfig := *ncconfig
-	publicConfig.ctx = ctx
-	publicConfig.p2pWithLanMode = false
-	publicConfig.useLAN = false
-	publicConfig.useLANPassive = false
-
-	lanConfig := *ncconfig
-	lanConfig.ctx = ctx
-	lanConfig.p2pWithLanMode = false
-	lanConfig.useMQTTWait = false
-	lanConfig.useMQTTHello = false
-	lanConfig.useLAN = true
-	lanConfig.useLANPassive = true
-	lanConfig.p2pReportURL = ""
-	lanConfig.LogWriter = io.Discard
-	lanConfig.Logger = log.New(io.Discard, "", 0)
-	if lanConfig.udpProtocol {
-		lanConfig.network = "udp4"
-	} else {
-		lanConfig.network = "tcp4"
-	}
-
-	return p2pAndLanPassivePath{
-			id:     p2pAndLanPassivePublicPath,
-			config: &publicConfig,
-		}, p2pAndLanPassivePath{
-			id:              p2pAndLanPassiveLANPath,
-			config:          &lanConfig,
-			quiet:           true,
-			reportConnected: true,
-		}
-}
-
-func runP2PAndLanPassivePath(
-	ctx context.Context,
-	console net.Conn,
-	ncconfig *AppNetcatConfig,
-	path p2pAndLanPassivePath,
-	statsIn *misc.ProgressStats,
-	statsOut *misc.ProgressStats,
-	sessionReadyOnce *sync.Once,
-	publicCandidate *pendingP2PCandidate,
-) {
-	for ctx.Err() == nil {
-		var nconn *secure.NegotiatedConn
-		var err error
-		if path.id == p2pAndLanPassivePublicPath {
-			nconn, err = doP2PWithCandidateControl(path.config, publicCandidate)
-		} else {
-			nconn, err = do_P2P(path.config)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if errors.Is(err, errP2PCandidateSuperseded) {
-				continue
-			}
-			if !path.quiet {
-				ncconfig.Logger.Printf("P2P failed: %v\n", err)
-				ncconfig.Logger.Printf("Will retry in 10 seconds...\n")
-			}
-			if err := netx.WaitContext(ctx, 10*time.Second); err != nil {
-				return
-			}
-			continue
-		}
-		publicCandidateCanceled := false
-		if path.id == p2pAndLanPassiveLANPath {
-			publicCandidateCanceled = publicCandidate.cancelCurrent(errP2PCandidateSuperseded)
-		}
-
-		sessionReadyOnce.Do(func() {
-			statsIn.ResetStart()
-			statsOut.ResetStart()
-			ncconfig.sessionReady = true
-		})
-
-		if path.reportConnected {
-			reportSessionID := newP2PReportSessionID()
-			network := nconn.LocalAddr().Network()
-			peer := nconn.RemoteAddr().String()
-			ncconfig.Logger.Printf("Connected to: %s (LAN)\n", peer)
-			if publicCandidateCanceled {
-				ncconfig.Logger.Printf("Pending MQTT P2P candidate canceled (LAN path connected)\n")
-			}
-			ReportP2PStatus(ncconfig, reportSessionID, "connected", network, "LAN", peer)
-			nconn.AddOnClose(func() {
-				ReportP2PStatus(ncconfig, reportSessionID, "disconnected", network, "LAN", peer)
-			})
-		}
-
-		go func(c *secure.NegotiatedConn) {
-			addr := c.RemoteAddr().String()
-			handleP2PConnection(console, ncconfig, c, statsIn, statsOut)
-			if path.reportConnected {
-				ncconfig.Logger.Printf("Disconnected from: %s (LAN)\n", addr)
-			} else {
-				ncconfig.Logger.Printf("Disconnected from: %s\n", addr)
-			}
-		}(nconn)
-
-		if err := netx.WaitContext(ctx, 2*time.Second); err != nil {
-			return
-		}
-	}
-}
-
-type p2pAndLanActivePathID uint8
-
-const (
-	p2pAndLanActivePublicPath p2pAndLanActivePathID = iota
-	p2pAndLanActiveLANPath
-)
-
-type p2pAndLanActivePath struct {
-	id     p2pAndLanActivePathID
-	config *AppNetcatConfig
-	quiet  bool
-}
-
-type p2pAndLanActiveResult struct {
-	path p2pAndLanActivePath
-	conn *secure.NegotiatedConn
-	err  error
-}
-
-type p2pAndLanActiveWinner struct {
-	path   p2pAndLanActivePath
-	conn   *secure.NegotiatedConn
-	cancel context.CancelFunc
-}
-
-type p2pConnectFunc func(*AppNetcatConfig) (*secure.NegotiatedConn, error)
-
-func runP2PAndLanActiveMode(console net.Conn, ncconfig *AppNetcatConfig) int {
-	statsIn := misc.NewProgressStats()
-	statsOut := misc.NewProgressStats()
-	if ncconfig.progressEnabled {
-		wg := &sync.WaitGroup{}
-		done := make(chan bool)
-		defer func() {
-			done <- true
-			wg.Wait()
-		}()
-		showProgress(ncconfig, statsIn, statsOut, done, wg)
-	}
-	ncconfig.Logger.Printf("Parallel LAN discovery enabled (active mode)\n")
-
-	for {
-		winner, err := establishP2PAndLANActiveConnection(ncconfig, ncconfig.keepOpen, do_P2P)
-		if err != nil {
-			if ncconfig.ctx.Err() != nil {
-				ncconfig.Logger.Printf("P2P stopped\n")
-				return 0
-			}
-			ncconfig.Logger.Printf("P2P with LAN failed: %v\n", err)
-			return 1
-		}
-
-		peer := winner.conn.RemoteAddr().String()
-		network := winner.conn.LocalAddr().Network()
-		lanWinner := winner.path.id == p2pAndLanActiveLANPath
-		reportSessionID := ""
-		if lanWinner {
-			reportSessionID = newP2PReportSessionID()
-			ncconfig.Logger.Printf("Connected to: %s (LAN)\n", peer)
-			ReportP2PStatus(ncconfig, reportSessionID, "connected", network, "LAN", peer)
-		}
-
-		result := handleP2PConnection(console, ncconfig, winner.conn, statsIn, statsOut)
-		winner.cancel()
-		if lanWinner {
-			ncconfig.Logger.Printf("Disconnected from: %s (LAN)\n", peer)
-			ReportP2PStatus(ncconfig, reportSessionID, "disconnected", network, "LAN", peer)
-		} else {
-			ncconfig.Logger.Printf("Disconnected from: %s\n", peer)
-		}
-
-		if !ncconfig.keepOpen {
-			return result
-		}
-		if err := netx.WaitContext(ncconfig.ctx, 2*time.Second); err != nil {
-			ncconfig.Logger.Printf("P2P stopped\n")
-			return 0
-		}
-	}
-}
-
-func establishP2PAndLANActiveConnection(
-	ncconfig *AppNetcatConfig,
-	retry bool,
-	connect p2pConnectFunc,
-) (p2pAndLanActiveWinner, error) {
-	publicCtx, cancelPublicCause := context.WithCancelCause(ncconfig.ctx)
-	cancelPublic := func() {
-		cancelPublicCause(nil)
-	}
-	lanCtx, cancelLAN := context.WithCancel(ncconfig.ctx)
-	publicPath, lanPath := newP2PAndLanActivePaths(publicCtx, lanCtx, ncconfig)
-
-	// A candidate changes ownership only when this unbuffered handoff completes.
-	// Late candidates remain in their worker and are closed when that path loses.
-	results := make(chan p2pAndLanActiveResult)
-	var workers sync.WaitGroup
-	workers.Add(2)
-	go func() {
-		defer workers.Done()
-		runP2PAndLanActivePath(publicCtx, ncconfig, publicPath, retry, connect, results)
-	}()
-	go func() {
-		defer workers.Done()
-		runP2PAndLanActivePath(lanCtx, ncconfig, lanPath, retry, connect, results)
-	}()
-
-	failures := make([]error, 0, 2)
-	for len(failures) < 2 {
-		select {
-		case <-ncconfig.ctx.Done():
-			cancelPublic()
-			cancelLAN()
-			workers.Wait()
-			return p2pAndLanActiveWinner{}, ncconfig.ctx.Err()
-		case result := <-results:
-			if result.err != nil {
-				failures = append(failures, result.err)
-				continue
-			}
-			if ncconfig.ctx.Err() != nil {
-				_ = result.conn.Close()
-				cancelPublic()
-				cancelLAN()
-				workers.Wait()
-				return p2pAndLanActiveWinner{}, ncconfig.ctx.Err()
-			}
-
-			winnerCancel := cancelPublic
-			if result.path.id == p2pAndLanActivePublicPath {
-				cancelLAN()
-			} else {
-				cancelPublicCause(errP2PCandidateSuperseded)
-				winnerCancel = cancelLAN
-			}
-			workers.Wait()
-			return p2pAndLanActiveWinner{
-				path:   result.path,
-				conn:   result.conn,
-				cancel: winnerCancel,
-			}, nil
-		}
-	}
-
-	cancelPublic()
-	cancelLAN()
-	workers.Wait()
-	return p2pAndLanActiveWinner{}, errors.Join(failures...)
-}
-
-func newP2PAndLanActivePaths(
-	publicCtx context.Context,
-	lanCtx context.Context,
-	ncconfig *AppNetcatConfig,
-) (p2pAndLanActivePath, p2pAndLanActivePath) {
-	publicConfig := *ncconfig
-	publicConfig.ctx = publicCtx
-	publicConfig.p2pWithLanMode = false
-	publicConfig.useLAN = false
-	publicConfig.useLANPassive = false
-
-	lanConfig := *ncconfig
-	lanConfig.ctx = lanCtx
-	lanConfig.p2pWithLanMode = false
-	lanConfig.useMQTTWait = false
-	lanConfig.useMQTTHello = false
-	lanConfig.useLAN = true
-	lanConfig.useLANPassive = false
-	lanConfig.p2pReportURL = ""
-	lanConfig.LogWriter = io.Discard
-	lanConfig.Logger = log.New(io.Discard, "", 0)
-	if lanConfig.udpProtocol {
-		lanConfig.network = "udp4"
-	} else {
-		lanConfig.network = "tcp4"
-	}
-
-	return p2pAndLanActivePath{
-			id:     p2pAndLanActivePublicPath,
-			config: &publicConfig,
-		}, p2pAndLanActivePath{
-			id:     p2pAndLanActiveLANPath,
-			config: &lanConfig,
-			quiet:  true,
-		}
-}
-
-func runP2PAndLanActivePath(
-	ctx context.Context,
-	ncconfig *AppNetcatConfig,
-	path p2pAndLanActivePath,
-	retry bool,
-	connect p2pConnectFunc,
-	results chan<- p2pAndLanActiveResult,
-) {
-	for ctx.Err() == nil {
-		nconn, err := connect(path.config)
-		if err == nil && nconn == nil {
-			err = fmt.Errorf("P2P path returned an empty connection")
-		}
-		if err == nil {
-			if ctx.Err() != nil {
-				_ = nconn.Close()
-				return
-			}
-			select {
-			case results <- p2pAndLanActiveResult{path: path, conn: nconn}:
-			case <-ctx.Done():
-				_ = nconn.Close()
-			}
-			return
-		}
-
-		if ctx.Err() != nil {
-			return
-		}
-		if !retry {
-			select {
-			case results <- p2pAndLanActiveResult{path: path, err: err}:
-			case <-ctx.Done():
-			}
-			return
-		}
-		if !path.quiet {
-			ncconfig.Logger.Printf("P2P failed: %v\n", err)
-			ncconfig.Logger.Printf("Will retry in 10 seconds...\n")
-		}
-		if err := netx.WaitContext(ctx, 10*time.Second); err != nil {
-			return
-		}
 	}
 }
 
@@ -1769,7 +1290,15 @@ func disableTLS(ncconfig *AppNetcatConfig) {
 	ncconfig.tls13_forced = false
 }
 
-func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressStats, done chan bool, wg *sync.WaitGroup) {
+// progressDisplayView 进度显示的宿主视图：输出目标、会话就绪与连接计数。
+// 主调度（监听/直连）与 P2P 编排模块共用同一渲染器，状态源各自适配。
+type progressDisplayView struct {
+	LogWriter io.Writer
+	Ready     func() bool
+	ConnCount func() int32
+}
+
+func showProgressView(v progressDisplayView, statsIn, statsOut *misc.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	wg.Add(1)
 	ticker := time.NewTicker(1 * time.Second)
 	go func() {
@@ -1777,7 +1306,7 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 		for {
 			select {
 			case <-ticker.C:
-				if ncconfig.sessionReady {
+				if v.Ready() {
 					now := time.Now()
 					in := statsIn.Stats(now, false)
 					out := statsOut.Stats(now, false)
@@ -1785,9 +1314,9 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 					h := elapsed / 3600
 					m := (elapsed % 3600) / 60
 					s := elapsed % 60
-					connCount := atomic.LoadInt32(&ncconfig.goroutineConnectionCounter)
+					connCount := v.ConnCount()
 					if connCount > 1 {
-						fmt.Fprintf(ncconfig.LogWriter,
+						fmt.Fprintf(v.LogWriter,
 							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %d | %02d:%02d:%02d\r",
 							misc.FormatBytes(in.TotalBytes), in.TotalBytes, misc.FormatBytes(int64(in.SpeedBps)),
 							misc.FormatBytes(out.TotalBytes), out.TotalBytes, misc.FormatBytes(int64(out.SpeedBps)),
@@ -1795,7 +1324,7 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 							h, m, s,
 						)
 					} else if connCount == 1 {
-						fmt.Fprintf(ncconfig.LogWriter,
+						fmt.Fprintf(v.LogWriter,
 							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d\r",
 							misc.FormatBytes(in.TotalBytes), in.TotalBytes, misc.FormatBytes(int64(in.SpeedBps)),
 							misc.FormatBytes(out.TotalBytes), out.TotalBytes, misc.FormatBytes(int64(out.SpeedBps)),
@@ -1807,7 +1336,7 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 
 			case <-done:
 				ticker.Stop()
-				if ncconfig.sessionReady {
+				if v.Ready() {
 					// 打印最终进度
 					now := time.Now()
 					in := statsIn.Stats(now, true)
@@ -1816,7 +1345,7 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 					h := elapsed / 3600
 					m := (elapsed % 3600) / 60
 					s := elapsed % 60
-					fmt.Fprintf(ncconfig.LogWriter,
+					fmt.Fprintf(v.LogWriter,
 						"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d\n",
 						misc.FormatBytes(in.TotalBytes), in.TotalBytes, misc.FormatBytes(int64(in.SpeedBps)),
 						misc.FormatBytes(out.TotalBytes), out.TotalBytes, misc.FormatBytes(int64(out.SpeedBps)),
@@ -1827,6 +1356,18 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 			}
 		}
 	}()
+}
+
+func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressStats, done chan bool, wg *sync.WaitGroup) {
+	showProgressView(progressDisplayView{
+		LogWriter: ncconfig.LogWriter,
+		Ready:     func() bool { return ncconfig.sessionReady },
+		ConnCount: func() int32 { return atomicLoadConnectionCount(ncconfig) },
+	}, statsIn, statsOut, done, wg)
+}
+
+func atomicLoadConnectionCount(ncconfig *AppNetcatConfig) int32 {
+	return atomic.LoadInt32(&ncconfig.goroutineConnectionCounter)
 }
 
 func conflictCheck(ncconfig *AppNetcatConfig) int {
@@ -2421,296 +1962,6 @@ func ShowPublicIP(ncconfig *AppNetcatConfig, network, bind string) error {
 	return nil
 }
 
-func Mqtt_ensure_ready(ncconfig *AppNetcatConfig, reportSessionID string) (string, *easyp2p.MQTTSignalSession, error) {
-	var err error
-	var salt string
-	var signal *easyp2p.MQTTSignalSession
-
-	if ncconfig.useMQTTWait {
-		ReportP2PStatus(ncconfig, reportSessionID, "wait", ncconfig.network, "", "")
-		salt, signal, err = easyp2p.MqttWaitSession(ncconfig.ctx, ncconfig.p2pSessionKey, ncconfig.localbindIP, 30*time.Minute, ncconfig.LogWriter)
-		if err != nil {
-			return "", nil, fmt.Errorf("mqtt-wait: %v", err)
-		}
-	}
-
-	if ncconfig.useMQTTHello {
-		ReportP2PStatus(ncconfig, reportSessionID, "wait", ncconfig.network, "", "")
-		salt, signal, err = easyp2p.MQTTHelloSession(ncconfig.ctx, ncconfig.p2pSessionKey, ncconfig.localbindIP, ncconfig.MQTTHelloPayload, 15*time.Second, ncconfig.LogWriter)
-		if err != nil {
-			return "", nil, fmt.Errorf("mqtt-hello: %v", err)
-		}
-	}
-	return salt, signal, nil
-}
-
-func do_P2P(ncconfig *AppNetcatConfig) (*secure.NegotiatedConn, error) {
-	return doP2PWithCandidateControl(ncconfig, nil)
-}
-
-func p2pCandidateHasGuaranteedHandshakeBoundary(ncconfig *AppNetcatConfig, cipherSuite string) bool {
-	switch cipherSuite {
-	case "", "tls":
-		// The selected transport will use TLS over TCP or DTLS over UDP.
-		return true
-	case "ss":
-		// Forced UDP guarantees KCP; automatic transport may choose handshake-free TCP.
-		return ncconfig.udpProtocol
-	case "plain":
-		// Plain P2P normally has no handshake, but honor an explicitly enabled KCP layer.
-		return isKCPEnabled(ncconfig)
-	default:
-		return false
-	}
-}
-
-func reportP2PPathError(ncconfig *AppNetcatConfig, ctx context.Context, reportSessionID string, err error) error {
-	if errors.Is(err, errP2PCandidateSuperseded) || errors.Is(context.Cause(ctx), errP2PCandidateSuperseded) {
-		return errP2PCandidateSuperseded
-	}
-	ReportP2PStatus(ncconfig, reportSessionID, fmt.Sprintf("error:%v", err), ncconfig.network, "", "")
-	return err
-}
-
-func rejectSupersededP2PConnection(ctx context.Context, nconn *secure.NegotiatedConn) error {
-	if !errors.Is(context.Cause(ctx), errP2PCandidateSuperseded) {
-		return nil
-	}
-	if nconn != nil {
-		_ = nconn.Close()
-	}
-	return errP2PCandidateSuperseded
-}
-
-func doP2PWithCandidateControl(ncconfig *AppNetcatConfig, candidate *pendingP2PCandidate) (*secure.NegotiatedConn, error) {
-	reportSessionID := newP2PReportSessionID()
-	//使用其他客户端push过来的salt，构建一个仅和对端单独共享的topic，避免P2P交换地址时有多个端点在一起错乱发生
-
-	topicSalt, mqttSignalSession, err := Mqtt_ensure_ready(ncconfig, reportSessionID)
-	if err != nil {
-		return nil, reportP2PPathError(ncconfig, ncconfig.ctx, reportSessionID, err)
-	}
-	if mqttSignalSession != nil {
-		defer mqttSignalSession.Close()
-	}
-
-	cipherSuite := ""
-	if ncconfig.plainTransport {
-		cipherSuite = "plain"
-	} else if ncconfig.shadowStream {
-		cipherSuite = "ss"
-	} else {
-		cipherSuite = "tls"
-	}
-
-	var helloPayload easyp2p.HelloPayload
-	if ncconfig.useMQTTWait && !ncconfig.useMQTTHello {
-		helloPayload = easyp2p.HelloPayloadFromString(topicSalt)
-
-		if cs, ok := helloPayload.GetControlValue("cs"); ok {
-			switch cs {
-			case "ss", "tls":
-				cipherSuite = cs
-			default:
-				return nil, fmt.Errorf("unsupported cipher suite from hello payload: %s", cs)
-			}
-		}
-	}
-
-	p2pCtx := ncconfig.ctx
-	p2pOptions := easyp2p.EasyP2PMPOptions{}
-	var candidateToken uint64
-	candidateControlled := candidate != nil && !ncconfig.useLAN
-	extendCandidateWindow := candidateControlled && p2pCandidateHasGuaranteedHandshakeBoundary(ncconfig, cipherSuite)
-	candidateOwnsPath := !candidateControlled
-	if candidateControlled {
-		candidateCtx, cancelCandidate := context.WithCancelCause(ncconfig.ctx)
-		candidateToken = candidate.arm(cancelCandidate)
-		p2pCtx = candidateCtx
-		if !extendCandidateWindow {
-			p2pOptions.OnAddressExchangeDone = func() {
-				candidateOwnsPath = candidate.disarm(candidateToken)
-			}
-		}
-		defer func() {
-			candidate.disarm(candidateToken)
-			cancelCandidate(nil)
-		}()
-	}
-
-	var connInfo *easyp2p.P2PConnInfo
-	statusMode := ""
-	if ncconfig.useLAN {
-		// ─── LAN 模式分支 ───
-		ReportP2PStatus(ncconfig, reportSessionID, "discovering", ncconfig.network, "", "")
-
-		transportPref := easyp2p.LANTransportFromConfig(ncconfig.udpProtocol)
-		if ncconfig.useLANPassive {
-			connInfo, err = easyp2p.Easy_P2P_LAN_Passive(ncconfig.ctx, ncconfig.p2pSessionKey+topicSalt, transportPref, 90*time.Second, ncconfig.LogWriter)
-		} else {
-			connInfo, err = easyp2p.Easy_P2P_LAN(ncconfig.ctx, ncconfig.p2pSessionKey+topicSalt, transportPref, 90*time.Second, ncconfig.LogWriter)
-		}
-		if err != nil {
-			ReportP2PStatus(ncconfig, reportSessionID, fmt.Sprintf("error:%v", err), ncconfig.network, "", "")
-			return nil, err
-		}
-		statusMode = "LAN"
-	} else {
-		// ─── STUN/NAT 打洞 ───
-		ReportP2PStatus(ncconfig, reportSessionID, "connecting", ncconfig.network, "", "")
-		var relayConn *easyp2p.RelayPacketConn
-		socks5UDPClient, err := CreateSocks5UDPClient(ncconfig.arg_proxyc_Config)
-		if err != nil {
-			ReportP2PStatus(ncconfig, reportSessionID, fmt.Sprintf("error: socks5: %v", err), ncconfig.network, "", "")
-			return nil, fmt.Errorf("prepare socks5 UDP client failed: %v", err)
-		} else if socks5UDPClient != nil {
-			relayConn = &easyp2p.RelayPacketConn{
-				PacketConn: socks5UDPClient,
-			}
-			if ncconfig.fallbackRelayMode {
-				relayConn.FallbackMode = true
-			}
-		}
-
-		//sessionKey+topicSalt组合成和对端单独共享的mqtt topic
-		p2pOptions.Bind = ncconfig.localbind
-		p2pOptions.RelayConn = relayConn
-		p2pOptions.LogWriter = ncconfig.LogWriter
-		p2pOptions.Signal = mqttSignalSession
-		connInfo, err = easyp2p.Easy_P2P_MPWithOptions(
-			p2pCtx,
-			ncconfig.network,
-			ncconfig.p2pSessionKey+topicSalt,
-			p2pOptions,
-		)
-		if err != nil {
-			if relayConn != nil {
-				relayConn.Close()
-			}
-			return nil, reportP2PPathError(ncconfig, p2pCtx, reportSessionID, err)
-		}
-		if extendCandidateWindow {
-			candidateOwnsPath = candidate.disarm(candidateToken)
-		}
-		if !candidateOwnsPath {
-			for _, conn := range connInfo.Conns {
-				if conn != nil {
-					_ = conn.Close()
-				}
-			}
-			if relayConn != nil {
-				_ = relayConn.Close()
-			}
-			return nil, errP2PCandidateSuperseded
-		}
-		if !connInfo.RelayUsed && relayConn != nil {
-			relayConn.Close()
-		}
-		statusMode = "P2P"
-		if connInfo.RelayMode {
-			statusMode = "Relay"
-		}
-	}
-
-	statusNetwork := strings.Join(connInfo.NetworksUsed, "+")
-	ReportP2PStatus(ncconfig, reportSessionID, "negotiating", statusNetwork, statusMode, connInfo.PeerAddress)
-
-	rawconn := connInfo.Conns[0]
-	nconn, err := p2pSecureNegotiation(ncconfig, connInfo, cipherSuite, ncconfig.useLAN)
-	if err != nil {
-		rawconn.Close()
-		return nil, reportP2PPathError(ncconfig, ncconfig.ctx, reportSessionID, err)
-	}
-	if err := rejectSupersededP2PConnection(ncconfig.ctx, nconn); err != nil {
-		return nil, err
-	}
-	if nconn.IsUDP {
-		proxyRemoteAddr := ""
-		if pktConn, ok := rawconn.(*netx.ConnFromPacketConn); ok {
-			if s5conn, ok := pktConn.PacketConn.(*Socks5UDPPacketConn); ok {
-				proxyRemoteAddr = s5conn.GetUDPAssociateAddr().String()
-			}
-		}
-		if proxyRemoteAddr != "" {
-			ncconfig.Logger.Printf("UDP ready for: %s -> %s -> %s\n", rawconn.LocalAddr().String(), proxyRemoteAddr, rawconn.RemoteAddr().String())
-		} else {
-			ncconfig.Logger.Printf("UDP ready for: %s -> %s\n", rawconn.LocalAddr().String(), rawconn.RemoteAddr().String())
-		}
-	} else {
-		ncconfig.Logger.Printf("Connected to: %s\n", rawconn.RemoteAddr().String())
-	}
-	ReportP2PStatus(ncconfig, reportSessionID, "connected", statusNetwork, statusMode, connInfo.PeerAddress)
-	nconn.AddOnClose(func() {
-		ReportP2PStatus(ncconfig, reportSessionID, "disconnected", statusNetwork, statusMode, connInfo.PeerAddress)
-	})
-	nconn.MQTTHelloCtrlPayload = helloPayload.CtrlString()
-	nconn.MQTTHelloAppPayload = helloPayload.AppString()
-	return nconn, nil
-}
-
-func p2pSecureNegotiation(ncconfig *AppNetcatConfig, connInfo *easyp2p.P2PConnInfo, cipherSuite string, lanMode bool) (*secure.NegotiatedConn, error) {
-	conn := connInfo.Conns[0]
-	config := *ncconfig.connConfig
-	config.IsClient = connInfo.IsClient
-
-	switch cipherSuite {
-	case "plain":
-		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
-			if strings.HasPrefix(config.SecureLayer, "tls") {
-				config.SecureLayer = "dtls"
-			} else if strings.HasPrefix(config.SecureLayer, "ss") {
-				config.SecureLayer = "dss"
-			}
-		}
-		if ncconfig.autoPSK {
-			config.Key = string(connInfo.SharedKey[:])
-			if lanMode {
-				config.KeyType = "PSK"
-			} else {
-				config.KeyType = "ECDHE"
-			}
-		}
-	case "ss":
-		config.Key = string(connInfo.SharedKey[:])
-		if lanMode {
-			config.KeyType = "PSK"
-		} else {
-			config.KeyType = "ECDHE"
-		}
-
-		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
-			config.KcpWithUDP = true
-			config.SecureLayer = "dss"
-		} else {
-			config.KcpWithUDP = false
-			config.SecureLayer = "ss"
-		}
-	case "", "tls":
-		config.Key = ncconfig.p2pSessionKey
-		config.KeyType = "PSK"
-
-		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
-			config.KcpWithUDP = true
-			config.SecureLayer = "dtls"
-		} else {
-			config.KcpWithUDP = false
-			config.SecureLayer = "tls13"
-		}
-	default:
-		return nil, fmt.Errorf("unsupported cipher suite: %s", cipherSuite)
-	}
-
-	return secure.DoNegotiationContext(ncconfig.ctx, &config, conn, ncconfig.Logger)
-}
-
-func do_P2P_multipath(ncconfig *AppNetcatConfig, enableMP bool) (*secure.NegotiatedConn, error) {
-	if !enableMP {
-		return do_P2P(ncconfig)
-	}
-	//建立多个连接，例如包含UDP TCP TCP6几个会话，然后封装为哪个协议快用哪个，规避Qos
-	return nil, fmt.Errorf("multipath not implemented yet")
-}
-
 func setDns(dnsServer string, localIP string) {
 	// 确保端口存在
 	if strings.Contains(dnsServer, ":") {
@@ -2785,68 +2036,4 @@ func cleanupUnixSocket(path string) error {
 		return fmt.Errorf("path %s exists but is not a Unix socket (mode: %s), refusing to remove it", path, fileInfo.Mode().String())
 	}
 	return nil
-}
-
-type P2PStatusReport struct {
-	Topic     string `json:"topic"`     // report session id; legacy field name
-	Status    string `json:"status"`    // wait / connecting / negotiating / connected / disconnected / error
-	Network   string `json:"network"`   // tcp / udp
-	Mode      string `json:"mode"`      // p2p / relay
-	Peer      string `json:"peer"`      // IP:port
-	Timestamp int64  `json:"timestamp"` // unix time
-	PID       int    `json:"pid"`       // process ID
-}
-
-func newP2PReportSessionID() string {
-	sessID, err := secure.GenerateSecureRandomString(10)
-	if err == nil {
-		return "p2p-" + sessID
-	}
-	return fmt.Sprintf("p2p-%d-%d", time.Now().UnixNano(), os.Getpid())
-}
-
-func ReportP2PStatus(ncconfig *AppNetcatConfig, sessionID, status, network, mode, peer string) {
-	if ncconfig.p2pReportURL == "" {
-		return
-	}
-
-	report := P2PStatusReport{
-		Topic:     sessionID,
-		Status:    status,
-		Network:   network,
-		Mode:      mode,
-		Peer:      peer,
-		Timestamp: time.Now().Unix(),
-		PID:       os.Getpid(),
-	}
-
-	body, err := json.Marshal(report)
-	if err != nil {
-		ncconfig.Logger.Printf("ReportP2PStatus: marshal report: %v\n", err)
-		return
-	}
-
-	req, err := http.NewRequest("POST", ncconfig.p2pReportURL, bytes.NewReader(body))
-	if err != nil {
-		ncconfig.Logger.Printf("ReportP2PStatus: create request: %v\n", err)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{
-		Timeout: 5 * time.Second, // 控制整个请求过程
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		ncconfig.Logger.Printf("ReportP2PStatus: http post: %v\n", err)
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		//respBody, _ := io.ReadAll(resp.Body)
-		ncconfig.Logger.Printf("ReportP2PStatus: server returned %d\n", resp.StatusCode)
-		return
-	}
 }

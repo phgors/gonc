@@ -69,20 +69,20 @@ func TestPendingP2PCandidateIgnoresStaleDisarm(t *testing.T) {
 func TestP2PCandidateHasGuaranteedHandshakeBoundary(t *testing.T) {
 	tests := []struct {
 		name        string
-		config      AppNetcatConfig
+		opts        P2PSessionOptions
 		cipherSuite string
 		want        bool
 	}{
 		{name: "TLS auto transport", cipherSuite: "tls", want: true},
-		{name: "DTLS forced UDP", config: AppNetcatConfig{udpProtocol: true}, cipherSuite: "tls", want: true},
+		{name: "DTLS forced UDP", opts: P2PSessionOptions{UDPTransport: true}, cipherSuite: "tls", want: true},
 		{name: "default TLS suite", want: true},
 		{name: "shadow stream auto transport", cipherSuite: "ss", want: false},
-		{name: "shadow stream KCP", config: AppNetcatConfig{udpProtocol: true}, cipherSuite: "ss", want: true},
+		{name: "shadow stream KCP", opts: P2PSessionOptions{UDPTransport: true}, cipherSuite: "ss", want: true},
 		{name: "plain TCP", cipherSuite: "plain", want: false},
-		{name: "plain UDP", config: AppNetcatConfig{udpProtocol: true}, cipherSuite: "plain", want: false},
+		{name: "plain UDP", opts: P2PSessionOptions{UDPTransport: true}, cipherSuite: "plain", want: false},
 		{
 			name:        "plain explicit KCP",
-			config:      AppNetcatConfig{udpProtocol: true, kcpEnabled: true},
+			opts:        P2PSessionOptions{UDPTransport: true, KCPEnabled: true},
 			cipherSuite: "plain",
 			want:        true,
 		},
@@ -91,7 +91,7 @@ func TestP2PCandidateHasGuaranteedHandshakeBoundary(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := p2pCandidateHasGuaranteedHandshakeBoundary(&tt.config, tt.cipherSuite); got != tt.want {
+			if got := p2pCandidateHasGuaranteedHandshakeBoundary(&tt.opts, tt.cipherSuite); got != tt.want {
 				t.Fatalf("p2pCandidateHasGuaranteedHandshakeBoundary() = %v, want %v", got, tt.want)
 			}
 		})
