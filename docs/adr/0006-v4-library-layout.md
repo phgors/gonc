@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # 升级 v4：能力包公共化，gonc 转为基础库
@@ -17,3 +17,10 @@ CLI 配置的资产，导出会把 AppNetcatConfig 形态的配置泄漏进公�
 0003 的"实现细节进 internal"收窄为"编排与 CLI 进 internal"；xmlinker 以本地 replace
 起步、推 tag 后语义化引用。调研全文见 `docs/v4-library.md`，工单册
 `.scratch/gonc-v4-library/`。
+
+**实施结果（2026-08-23）**：按工单册 01–06 落地——module 升 `/v4`，四能力包
+git mv 入 `pkg/`，`pkg/mux`/`pkg/socks5` 原语拆出（编排与 `GlobalPortRegistry`/
+`globalBindManager`/DNS 旁路留 internal/apps），secure 补 `kcp-under-tls`、
+RSA2048 PSK 派生、套件白名单三旋钮（默认行为不变），接入示例
+`examples/xmlinker-minimal` 回环跑通；依赖不变式由仓库根
+`deps_invariants_test.go` 守护（实测补记：socks5 → secure 边源于链式上游协商）。

@@ -24,6 +24,24 @@ README in [中文](./README_zh.md) 、 [English](./README.md)
 
 ---
 
+## Use as a Library (v4)
+
+Since v4, gonc is also a reusable P2P/proxy library: capability packages live under
+`pkg/` (`easyp2p` hole punching, `secure` encrypted negotiation, `mux` multiplexing,
+`socks5` primitives, `netx` transports, `acl`), while the CLI and orchestration
+remain in `internal/` as reference implementations.
+
+```text
+require github.com/threatexpert/gonc/v4 v4.0.0
+```
+
+A runnable minimal chain (signaling -> hole punching -> `kcp-under-tls` ->
+yamux -> SOCKS5 CONNECT over a mux stream) ships in
+[`examples/xmlinker-minimal`](examples/xmlinker-minimal/). See
+[作为库使用 / Library usage](https://www.gonc.cc/docs/library-usage/) for details.
+
+---
+
 ## Usage Examples
 
 ### Basic Usage

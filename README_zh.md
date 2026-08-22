@@ -24,6 +24,22 @@ README in [English](./README.md) 、 [中文](./README_zh.md)
 
 ---
 
+## 作为库使用（v4）
+
+自 v4 起，gonc 同时是一个可复用的 P2P/代理基础库：能力包位于 `pkg/`
+（`easyp2p` 打洞、`secure` 加密协商、`mux` 多路复用、`socks5` 原语、
+`netx` 传输底座、`acl` 访问控制），CLI 与编排留在 `internal/` 作参考实现。
+
+```text
+require github.com/threatexpert/gonc/v4 v4.0.0
+```
+
+可运行的最小链路（信令 → 打洞 → `kcp-under-tls` → yamux → SOCKS5 CONNECT
+挂流）见 [`examples/xmlinker-minimal`](examples/xmlinker-minimal/)，
+详细说明见[作为库使用](https://www.gonc.cc/docs/library-usage/)。
+
+---
+
 ## 使用示例
 
 ### 基本用法

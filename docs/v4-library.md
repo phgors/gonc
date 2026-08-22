@@ -184,10 +184,10 @@ import (
 
 // 1) 信令：先用 MQTT 参考实现跑通；自有 WSS 信令就绪后按 SignalingSession
 //    接缝注入自研 adapter（EasyP2PMPOptions.Signal）
-opts := easyp2p.EasyP2PMPOptions{ /* SessionKey/Settings/Signal… */ }
+opts := easyp2p.EasyP2PMPOptions{ /* Signal/LogWriter…（会话口令经入参） */ }
 
 // 2) 打洞：内部完成 STUN 判型→加密地址交换(ECDHE)→规划器→TCP/UDP 执行器
-connInfo, err := easyp2p.Easy_P2P_MPWithOptions(ctx, opts)
+connInfo, err := easyp2p.Easy_P2P_MPWithOptions(ctx, "udp4", sessionKey, opts)
 
 // 3) 加密协商：TCP 直连走 tls12+；UDP 打洞成功走 KCP-底/TLS-上组合（v4 新增）
 ncfg := secure.NewNegotiationConfig()
@@ -197,7 +197,7 @@ nconn, err := secure.DoNegotiationContext(ctx, ncfg, connInfo.Conns[0], logger)
 
 // 4) 多路复用：显式选 yamux 引擎
 sess, err := mux.NewSession(nconn, mux.Config{Engine: mux.EngineYamux})
-stream, _ := sess.OpenStream()
+stream, _ := sess.Open()
 
 // 5) 数据面：SOCKS5 原语直接挂在 stream 上（CONNECT/UDP ASSOCIATE），
 //    流协议/生命周期/端口仲裁等编排由 xmlinker 自建（参考 internal/apps）
