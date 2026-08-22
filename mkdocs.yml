@@ -53,6 +53,7 @@ extra_javascript:
 nav:
   - 首页: index.md
   - 核心概念: concepts.md
+  - 架构总览: architecture.md
   - 安装指南: install.md
   - 常用场景: cookbook.md
   - 命令参考:

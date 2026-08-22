@@ -231,9 +231,8 @@ type portRange struct {
 	end   uint16
 }
 
-// endpointAllowlist stores exact IP/domain hosts and their allowed port ranges.
-// Host wildcards and CIDRs are intentionally unsupported here: allowlist entries
-// must identify one concrete host.
+// endpointAllowlist 保存精确 IP/域名主机及其允许的端口范围。
+// 有意不支持主机通配符与 CIDR：白名单条目必须指向具体主机。
 type endpointAllowlist struct {
 	ranges map[string][]portRange
 }
@@ -459,9 +458,8 @@ func (a *ACL) ShouldDeny(address string, direction string) bool {
 	return false
 }
 
-// ShouldDenyOutbound checks an outbound target using its original host and
-// destination port. Effective deny_outbound rules take precedence over the
-// allow_outbound whitelist.
+// ShouldDenyOutbound 以原始 host 与目的端口检查出站目标：
+// deny_outbound 规则优先于 allow_outbound 白名单。
 func (a *ACL) ShouldDenyOutbound(host string, port int) bool {
 	if a == nil {
 		return false
@@ -469,8 +467,8 @@ func (a *ACL) ShouldDenyOutbound(host string, port int) bool {
 
 	_, normalizedHost, err := normalizeEndpointHost(host)
 	if err != nil {
-		// Invalid hosts cannot match a whitelist. In legacy deny-only mode the
-		// dial/resolve path will report the malformed host as before.
+		// 非法主机不可能匹配白名单；传统 deny-only 形态下，
+		// 拨号/解析路径会照旧报出该主机格式错误。
 		return a.outboundAllowEnabled
 	}
 	if a.ShouldDeny(normalizedHost, "outbound") {
@@ -482,8 +480,8 @@ func (a *ACL) ShouldDenyOutbound(host string, port int) bool {
 	return !a.outboundAllow.match(normalizedHost, port)
 }
 
-// ShouldDenyOutboundAddress is a convenience wrapper for callers that have a
-// canonical host:port target, including upstream proxy paths.
+// ShouldDenyOutboundAddress 是持有规范 host:port 目标（含上游代理路径）
+// 的调用方的便捷封装。
 func (a *ACL) ShouldDenyOutboundAddress(address string) bool {
 	if a == nil {
 		return false

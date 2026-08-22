@@ -1,6 +1,6 @@
 # Spec · 代码注释工程（code-commentary）
 
-Status: in-progress
+Status: done
 Created: 2026-08-23
 
 ## Problem Statement
