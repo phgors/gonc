@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v2/secure"
+	"github.com/threatexpert/gonc/v3/internal/secure"
 )
 
 func TestSocks5ServerDoesNotEnableP2PWithLANMode(t *testing.T) {

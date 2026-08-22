@@ -19,8 +19,7 @@ go env GOROOT
 REM === Application name ===
 set app=gonc
 
-REM === Initialize module and dependencies ===
-go mod init %app% 2>nul
+REM === Dependencies ===
 go mod tidy
 
 REM === Build flags ===
@@ -32,20 +31,20 @@ set GOARCH=386
 set CGO_ENABLED=0
 
 echo Building binary for %GOOS%_%GOARCH% (Win7)...
-go build %BUILD_FLAGS% -ldflags="%LDFLAGS%" -o bin\%app%_%GOARCH%.exe
+go build %BUILD_FLAGS% ./cmd/gonc -ldflags="%LDFLAGS%" -o bin\%app%_%GOARCH%.exe
 
 @REM set GOOS=windows
 @REM set GOARCH=amd64
 @REM set CGO_ENABLED=0
 
 @REM echo Building binary for %GOOS%_%GOARCH% (Win7)...
-@REM go build %BUILD_FLAGS% -ldflags="%LDFLAGS%" -o bin\%app%.exe
+@REM go build %BUILD_FLAGS% ./cmd/gonc -ldflags="%LDFLAGS%" -o bin\%app%.exe
 
 @REM SET GOOS=windows
 @REM SET GOARCH=arm64
 @REM SET CGO_ENABLED=0
 @REM echo Building binary for %GOOS%_%GOARCH% (Win7)...
-@REM go build %BUILD_FLAGS% -ldflags="%LDFLAGS%" -o bin/%app%_%GOARCH%.exe
+@REM go build %BUILD_FLAGS% ./cmd/gonc -ldflags="%LDFLAGS%" -o bin/%app%_%GOARCH%.exe
 
 build.bat
 

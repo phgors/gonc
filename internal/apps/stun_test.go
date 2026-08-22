@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/threatexpert/gonc/v2/easyp2p"
+	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
 
 func TestFirstSuccessfulSTUNResultSkipsFailures(t *testing.T) {

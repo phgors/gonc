@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threatexpert/gonc/v2/netx"
+	"github.com/threatexpert/gonc/v3/internal/netx"
 )
 
 const (

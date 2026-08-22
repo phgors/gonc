@@ -1,4 +1,4 @@
-module github.com/threatexpert/gonc/v2
+module github.com/threatexpert/gonc/v3
 
 go 1.25.0
 
@@ -24,13 +24,8 @@ require (
 	github.com/pion/transport/v4 v4.0.2 // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/mobile v0.0.0-20260611195102-4dd8f1dbf5d2 // indirect
-	golang.org/x/mod v0.37.0 // indirect
 	golang.org/x/sync v0.21.0 // indirect
 	golang.org/x/term v0.44.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
-	golang.org/x/tools v0.46.0 // indirect
 	rsc.io/qr v0.2.0 // indirect
 )
-
-tool golang.org/x/mobile/cmd/gobind

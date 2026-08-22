@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threatexpert/gonc/v2/acl"
-	"github.com/threatexpert/gonc/v2/netx"
-	"github.com/threatexpert/gonc/v2/secure"
+	"github.com/threatexpert/gonc/v3/internal/acl"
+	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/internal/secure"
 )
 
 // SOCKS5 协议常量

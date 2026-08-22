@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v2/misc"
+	"github.com/threatexpert/gonc/v3/internal/misc"
 )
 
 // startS5SListener 在回环地址上启动真实的 :s5s 服务端，返回监听地址。

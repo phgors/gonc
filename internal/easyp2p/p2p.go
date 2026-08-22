@@ -28,9 +28,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v2/misc"
-	"github.com/threatexpert/gonc/v2/netx"
-	"github.com/threatexpert/gonc/v2/secure"
+	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/internal/secure"
 )
 
 const DefaultPunchingShortTTL = 5

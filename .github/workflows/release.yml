@@ -24,7 +24,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24.3'
+          go-version: '1.25.0'
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -45,32 +45,32 @@ jobs:
           mkdir -p bin
           
           # Windows
-          GOOS=windows GOARCH=amd64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_windows_amd64.exe .
-          GOOS=windows GOARCH=arm64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_windows_arm64.exe .
+          GOOS=windows GOARCH=amd64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_windows_amd64.exe
+          GOOS=windows GOARCH=arm64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_windows_arm64.exe
           cp bin/gonc_windows_amd64.exe bin/gonc.exe
           cp bin/gonc_windows_arm64.exe bin/gonc_arm64.exe
           
           # Darwin (macOS)
-          GOOS=darwin GOARCH=amd64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_darwin_amd64 .
-          GOOS=darwin GOARCH=arm64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_darwin_arm64 .
+          GOOS=darwin GOARCH=amd64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_darwin_amd64
+          GOOS=darwin GOARCH=arm64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_darwin_arm64
           
           # Linux Common (PC & 64-bit ARM)
-          GOOS=linux GOARCH=amd64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_amd64 .
-          GOOS=linux GOARCH=386 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_386 .
-          GOOS=linux GOARCH=arm64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_arm64 .
+          GOOS=linux GOARCH=amd64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_amd64
+          GOOS=linux GOARCH=386 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_386
+          GOOS=linux GOARCH=arm64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_arm64
           
           # Linux ARM 32-bit (精细化区分 v5 和 v7 软/硬浮点)
-          GOOS=linux GOARCH=arm GOARM=5 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_armv5 .
-          GOOS=linux GOARCH=arm GOARM=7,softfloat go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_armv7_softfloat .
-          GOOS=linux GOARCH=arm GOARM=7 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_armv7hf .
+          GOOS=linux GOARCH=arm GOARM=5 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_armv5
+          GOOS=linux GOARCH=arm GOARM=7,softfloat go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_armv7_softfloat
+          GOOS=linux GOARCH=arm GOARM=7 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_armv7hf
           
           # Linux MIPS (Routers / 软路由)
-          GOOS=linux GOARCH=mips GOMIPS=softfloat go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_mips .
-          GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_mipsle .
-          GOOS=linux GOARCH=mips64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_linux_mips64 .
+          GOOS=linux GOARCH=mips GOMIPS=softfloat go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_mips
+          GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_mipsle
+          GOOS=linux GOARCH=mips64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_linux_mips64
           
           # Android
-          GOOS=android GOARCH=arm64 go build $BUILD_FLAGS -ldflags="$LDFLAGS" -o bin/gonc_android_arm64 .
+          GOOS=android GOARCH=arm64 go build $BUILD_FLAGS ./cmd/gonc -ldflags="$LDFLAGS" -o bin/gonc_android_arm64
 
       - name: Create Release
         uses: softprops/action-gh-release@v1

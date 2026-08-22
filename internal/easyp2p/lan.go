@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v2/misc"
+	"github.com/threatexpert/gonc/v3/internal/misc"
 	"golang.org/x/net/ipv4"
 )
 

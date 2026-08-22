@@ -12,7 +12,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
-	"github.com/threatexpert/gonc/v2/misc"
+	"github.com/threatexpert/gonc/v3/internal/misc"
 )
 
 type mqttSignalRecvPayload struct {

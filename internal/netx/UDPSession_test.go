@@ -10,7 +10,7 @@ import (
 	"time"
 
 	pkgerr "github.com/pkg/errors" // 引入 pkg/errors 来模拟错误包装
-	"github.com/threatexpert/gonc/v2/misc"
+	"github.com/threatexpert/gonc/v3/internal/misc"
 )
 
 func TestUDP1toN(t *testing.T) {

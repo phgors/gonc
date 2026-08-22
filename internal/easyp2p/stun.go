@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/pion/stun/v3"
-	"github.com/threatexpert/gonc/v2/misc"
-	"github.com/threatexpert/gonc/v2/netx"
+	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/netx"
 )
 
 var (
