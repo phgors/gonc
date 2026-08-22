@@ -35,17 +35,17 @@ client 经指定的 SOCKS5 代理出网连接目标。
 
 // socks5ServerOptions 收集 socks5 server 子命令的旗标值。
 type socks5ServerOptions struct {
-	auth         string
-	udp          bool
-	bind         bool
-	http         bool
-	upstream     string
-	outboundBind string
-	serverIP     string
-	acl          string
-	tls          bool
-	psk          string
-	kcp          bool
+	auth         string // 用户名/密码鉴权（user:pass），留空即免鉴权
+	udp          bool   // 允许 UDP ASSOCIATE（UDP 应用与 DNS 经代理出网）
+	bind         bool   // 允许 SOCKS5 BIND 命令
+	http         bool   // 同时启用 HTTP 代理
+	upstream     string // 上游代理链（仅 TCP CONNECT 转发），URL 逗号分隔
+	outboundBind string // 出站连接的本地源地址，逗号分隔多个
+	serverIP     string // BIND/UDP ASSOCIATE 对外通告的服务器 IP
+	acl          string // ACL 文件，约束出网目标
+	tls          bool   // 监听连接启用 TLS 加密
+	psk          string // 预共享密钥（与 --tls 搭配防中间人）
+	kcp          bool   // 监听连接使用 KCP（UDP）加速
 }
 
 // newSocks5ServerFlagSet 注册 server 旗标（命令绑定与帮助共用）。
@@ -79,6 +79,8 @@ func newSocks5ServerFlagSet(o *socks5ServerOptions) *pflag.FlagSet {
 	return fs
 }
 
+// newSocks5ServerCommand 构造 `gonc socks5 server <port>` 子命令：
+// 旗标绑进 Socks5ServerOptions，交给 apps.NewSocks5ServerConfig 组装。
 func newSocks5ServerCommand() *cobra.Command {
 	var o socks5ServerOptions
 	cmd := &cobra.Command{
@@ -123,10 +125,10 @@ func newSocks5ServerCommand() *cobra.Command {
 
 // socks5ClientOptions 收集 socks5 client 子命令的旗标值。
 type socks5ClientOptions struct {
-	proxy string
-	tls   bool
-	psk   string
-	kcp   bool
+	proxy string // SOCKS5 代理地址：socks5:// 或加密的 socks5s:// URL
+	tls   bool   // 到代理的连接启用 TLS
+	psk   string // 预共享密钥（与 --tls 搭配）
+	kcp   bool   // 到代理的连接使用 KCP（UDP）
 }
 
 // newSocks5ClientFlagSet 注册 client 旗标（命令绑定与帮助共用）。
@@ -143,6 +145,8 @@ func newSocks5ClientFlagSet(o *socks5ClientOptions) *pflag.FlagSet {
 	return fs
 }
 
+// newSocks5ClientCommand 构造 `gonc socks5 client` 子命令：--proxy 必填，
+// 位置参数为目标主机与端口，交给 apps.NewSocks5ClientConfig 组装。
 func newSocks5ClientCommand() *cobra.Command {
 	var o socks5ClientOptions
 	cmd := &cobra.Command{

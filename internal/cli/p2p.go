@@ -12,28 +12,28 @@ import (
 
 // p2pOptions 收集 p2p 子命令的旗标值。
 type p2pOptions struct {
-	lan           bool
-	lanPassive    bool
-	p2pWithLan    bool
-	wait, hello   bool
-	relay         string
-	relayFallback string
-	stun          string
-	broker        string
-	local         string
-	plain         bool
-	tls           bool
-	ss            bool
-	kcp           bool
-	udp           bool
-	acl           string
-	link          string
-	linkagent     bool
-	reportURL     string
-	qr            bool
-	progress      bool
-	quiet         bool
-	ipv4, ipv6    bool
+	lan           bool   // LAN 发现：同网段组播握手直连
+	lanPassive    bool   // 低频 LAN 发现模式，适合长期在线的应答端
+	p2pWithLan    bool   // 常规 P2P 与 LAN 发现并发竞速
+	wait, hello   bool   // 会合形态：等待对端 / 发起前打招呼
+	relay         string // SOCKS5 中继
+	relayFallback string // 中继回退：穿透失败后才经此 SOCKS5 转发
+	stun          string // STUN 服务器列表
+	broker        string // MQTT broker（信令）服务器列表
+	local         string // 本地出口绑定 ip:port
+	plain         bool   // 不启用默认加密
+	tls           bool   // 显式启用 TLS（UDP 下为 DTLS）
+	ss            bool   // shadow stream：轻量低特征加密传输
+	kcp           bool   // KCP（UDP 加速）传输
+	udp           bool   // UDP 传输
+	acl           string // ACL 文件，约束隧道内 SOCKS5 的出网行为
+	link          string // 链路隧道：本地 SOCKS5 入口
+	linkagent     bool   // 链路隧道的常驻端：接受对端多路复用流作为其出口
+	reportURL     string // P2P 状态上报 API
+	qr            bool   // 在终端打印会话密钥二维码
+	progress      bool   // 显示传输进度
+	quiet         bool   // 减少日志输出
+	ipv4, ipv6    bool   // 仅使用 IPv4 / IPv6
 }
 
 // newP2PFlagSet 注册 p2p 旗标（命令绑定与帮助共用）。

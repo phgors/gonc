@@ -42,6 +42,9 @@ func Execute(args []string) int {
 
 // runConfigured 以构造好的会话配置执行子命令（错误透传，stdio 适配内联于
 // 唯一执行点）。
+//
+// 退出码约定：RunParsed 返回的整数退出码包装为 AppExitError，
+// 由 Execute 经 apps.AppExitCode 统一解包；其它错误一律退出码 1。
 func runConfigured(cmd *cobra.Command, config *apps.AppNetcatConfig, err error) error {
 	if err != nil {
 		return err
@@ -106,6 +109,7 @@ func setGroupedUsage(cmd *cobra.Command) {
 	})
 }
 
+// flagGroup 是帮助输出中一个旗标分组的标题与渲染好的用法行。
 type flagGroup struct {
 	title string
 	usage string

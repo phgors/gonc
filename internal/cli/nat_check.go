@@ -12,11 +12,11 @@ import (
 
 // natCheckOptions 收集 nat-check 子命令的旗标值。
 type natCheckOptions struct {
-	stun  string
-	udp   bool
-	ipv4  bool
-	ipv6  bool
-	local string
+	stun  string // STUN 服务器列表，默认取 easyp2p 内置清单
+	udp   bool   // 仅探测 UDP 出口（默认探测全部）
+	ipv4  bool   // 仅 IPv4
+	ipv6  bool   // 仅 IPv6
+	local string // 指定出口网卡/本地绑定 ip:port（默认遍历全部出口）
 }
 
 // newNatCheckFlagSet 注册 nat-check 旗标（命令绑定与帮助共用）。
@@ -36,6 +36,8 @@ func newNatCheckFlagSet(o *natCheckOptions) *pflag.FlagSet {
 	return fs
 }
 
+// newNatCheckCommand 构造 `gonc nat-check` 子命令：STUN 探测公网映射与
+// NAT 类型，不建立会话。
 func newNatCheckCommand() *cobra.Command {
 	var o natCheckOptions
 	cmd := &cobra.Command{
