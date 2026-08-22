@@ -4,9 +4,10 @@
 
 **Blocked by:** 04 — 裁剪：KCP 桥、端口轮换与桥接回调摘除；05 — 裁剪：HTTP 文件共享与嵌入层
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] module 路径 v3，main 入口在 cmd/gonc，实现包在 internal/ 下
-- [ ] 仓内 import 全部改写，`go build` / `go test ./...` 绿
-- [ ] release 工作流与构建脚本指向新路径，坏味道清除
-- [ ] `go install` 新路径安装并冒烟运行成功（人工验证一次）
+- [x] module 路径 v3，main 入口在 cmd/gonc，实现包在 internal/ 下
+- [x] 仓内 import 全部改写，`go build` / `go test ./...` 绿
+- [x] release 工作流与构建脚本指向新路径，坏味道清除
+- [x] `go install` 新路径安装并冒烟运行成功（人工验证一次）
+  - 本地 `go install ./cmd/gonc` 安装并运行 `-h` 冒烟通过；远程 `@latest` 待推送打标后由维护者复验
