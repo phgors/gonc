@@ -1,8 +1,11 @@
 package acl
 
 import (
+	"context"
+	"encoding/binary"
 	"net"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -116,9 +119,15 @@ google.com
 		{"microsoft.com:443", "tcp4", "outbound", false}, // 不在列表中的域名
 	}
 
+	fakeDNSAddr = startFakeDNSServer(t)
+
 	defaultResolver := net.DefaultResolver
 	net.DefaultResolver = &net.Resolver{
-		PreferGo: true, //规避windows下，没有ipv6环境解析ipv6的报错：getaddrinfow: The requested name is valid, but no data of the requested type was found.
+		PreferGo: true, // 必须走 Go 解析器，自定义 Dial 才会生效
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "udp", fakeDNSAddr)
+		},
 	}
 	defer func() {
 		net.DefaultResolver = defaultResolver
@@ -144,4 +153,111 @@ google.com
 		})
 	}
 
+}
+
+// fakeDNSAddr 由 startFakeDNSServer 设置，测试内 net.DefaultResolver 指向它，
+// 使域名解析路径不依赖 nip.io/sslip.io 等真实公共 DNS 服务。
+var fakeDNSAddr string
+
+// fakeDNSAnswers 把查询名（带尾点、小写）映射到固定 IP。
+// A/AAAA 查询按映射 IP 的版本作答，版本不匹配则返回空答案，
+// 从而让 tcp/tcp4/tcp6 各自拿到确定的候选地址。
+var fakeDNSAnswers = map[string]string{
+	"8.8.8.8.sslip.io.":            "8.8.8.8",
+	"172.16.1.1.sslip.io.":         "172.16.1.1",
+	"2001-2222-1234--8888.nip.io.": "2001:2222:1234::8888",
+	"turn.cloudflare.com.":         "1.2.3.4",
+	"icanhazip.com.":               "2001:db8::1",
+	"microsoft.com.":               "1.2.3.4",
+}
+
+func startFakeDNSServer(t *testing.T) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("fake dns listen: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, addr, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if resp := buildFakeDNSResponse(buf[:n]); resp != nil {
+				_, _ = conn.WriteTo(resp, addr)
+			}
+		}
+	}()
+	return conn.LocalAddr().String()
+}
+
+// buildFakeDNSResponse 解析单个 UDP DNS 查询，构造零条或一条答案的响应。
+func buildFakeDNSResponse(query []byte) []byte {
+	if len(query) < 12 {
+		return nil
+	}
+	if binary.BigEndian.Uint16(query[4:6]) != 1 { // QDCOUNT
+		return nil
+	}
+	off := 12
+	var labels []string
+	for {
+		if off >= len(query) {
+			return nil
+		}
+		labelLen := int(query[off])
+		if labelLen == 0 {
+			off++
+			break
+		}
+		if labelLen > 63 || off+1+labelLen > len(query) {
+			return nil
+		}
+		labels = append(labels, string(query[off+1:off+1+labelLen]))
+		off += 1 + labelLen
+	}
+	if off+4 > len(query) {
+		return nil
+	}
+	qtype := binary.BigEndian.Uint16(query[off : off+2])
+	questionEnd := off + 4
+	qname := strings.ToLower(strings.Join(labels, ".") + ".")
+
+	var rdata []byte
+	if answer, ok := fakeDNSAnswers[qname]; ok {
+		ip := net.ParseIP(answer)
+		switch qtype {
+		case 1: // A
+			if v4 := ip.To4(); v4 != nil {
+				rdata = v4
+			}
+		case 28: // AAAA
+			if ip.To4() == nil && ip.To16() != nil {
+				rdata = ip.To16()
+			}
+		}
+	}
+
+	resp := make([]byte, 0, questionEnd+28)
+	resp = append(resp, query[:12]...)
+	resp[2] |= 0x80 // QR
+	resp[3] |= 0x80 // RA
+	resp = append(resp, query[12:questionEnd]...)
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
+	binary.BigEndian.PutUint16(resp[10:12], 0)
+	if rdata != nil {
+		rr := make([]byte, 12+len(rdata))
+		binary.BigEndian.PutUint16(rr[0:2], 0xC00C) // 指针指向问题区域名
+		binary.BigEndian.PutUint16(rr[2:4], qtype)
+		binary.BigEndian.PutUint16(rr[4:6], 1) // class IN
+		binary.BigEndian.PutUint32(rr[6:10], 0)
+		binary.BigEndian.PutUint16(rr[10:12], uint16(len(rdata)))
+		copy(rr[12:], rdata)
+		resp = append(resp, rr...)
+		binary.BigEndian.PutUint16(resp[6:8], 1)
+	}
+	return resp
 }
