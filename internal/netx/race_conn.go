@@ -57,6 +57,8 @@ func parseRaceAddress(address string) (host string, ports []string, err error) {
 // 策略 A: TCP 竞速 (Happy Eyeballs)
 // ==========================================
 
+// dialTCPRace 策略 A：Happy Eyeballs 式并发拨号全部端口，首条成功即胜
+// （其余在途拨号经 ctx 取消并关闭，防泄漏）。
 func dialTCPRace(ctx context.Context, network, host string, ports []string, dialer DialContextFunc) (net.Conn, error) {
 	// 创建一个可取消的上下文，一旦有一个成功，取消其他所有
 	ctx, cancel := context.WithCancel(ctx)
@@ -110,6 +112,8 @@ func dialTCPRace(ctx context.Context, network, host string, ports []string, dial
 // 策略 B: UDP 竞速 (RaceConn)
 // ==========================================
 
+// dialUDPRace 策略 B：先全部拨出（UDP 无握手代价），再以 RaceConn
+// 包装，首个收到回复的连接成为赢家。
 func dialUDPRace(ctx context.Context, network, host string, ports []string, dialer DialContextFunc) (net.Conn, error) {
 	var conns []net.Conn
 	var lastErr error
@@ -158,11 +162,14 @@ type RaceConn struct {
 	cancel      context.CancelFunc
 }
 
+// readResult 是一条汇聚到上层的读取结果（数据副本或错误）。
 type readResult struct {
 	data []byte
 	err  error
 }
 
+// startReaders 为每条底层连接起读协程：CAS 抢占赢家，此后只有赢家的
+// 数据上行、非赢家数据直接丢弃，连接关闭时各自回收。
 func (r *RaceConn) startReaders() {
 	for i, conn := range r.conns {
 		go func(index int32, c net.Conn) {
@@ -211,6 +218,7 @@ func (r *RaceConn) startReaders() {
 	}
 }
 
+// Read 读取赢家连接的数据（经汇聚通道）。
 func (r *RaceConn) Read(b []byte) (n int, err error) {
 	select {
 	case res := <-r.readCh:
@@ -224,6 +232,7 @@ func (r *RaceConn) Read(b []byte) (n int, err error) {
 	}
 }
 
+// Write 在赢家产生前向全部连接群发，赢家产生后仅向赢家发送。
 func (r *RaceConn) Write(b []byte) (n int, err error) {
 	winner := atomic.LoadInt32(&r.winnerIndex)
 
@@ -251,6 +260,7 @@ func (r *RaceConn) Write(b []byte) (n int, err error) {
 	return n, nil
 }
 
+// Close 停止后台读取并关闭全部底层连接（幂等）。
 func (r *RaceConn) Close() error {
 	var err error
 	r.closeOnce.Do(func() {

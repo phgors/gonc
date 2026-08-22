@@ -9,8 +9,11 @@ import (
 	"time"
 )
 
+// maxFrameSize 是单帧载荷上限（长度头 2 字节小端序）。
 const maxFrameSize = 65535
 
+// FramedConn 在任意双工流上叠加 2 字节长度帧：为无 EOF 语义的会话
+// （如 KCP）提供优雅半关闭——CloseWrite 发送 0 长度帧，对端读到即 EOF。
 type FramedConn struct {
 	sessR                io.ReadCloser
 	sessW                io.WriteCloser
@@ -25,7 +28,9 @@ type FramedConn struct {
 	closeErr             error
 }
 
+// FramedConnOptions 是帧层的可选行为开关。
 type FramedConnOptions struct {
+	// DisableGracefulClose 置位时 Close 不发送 EOF 帧直接关闭。
 	DisableGracefulClose bool
 }
 
@@ -43,6 +48,7 @@ func NewFramedConn(r io.ReadCloser, w io.WriteCloser) *FramedConn {
 	return NewFramedConnWithOptions(r, w, FramedConnOptions{})
 }
 
+// NewFramedConnWithOptions 以选项构造帧层连接。
 func NewFramedConnWithOptions(r io.ReadCloser, w io.WriteCloser, options FramedConnOptions) *FramedConn {
 	return &FramedConn{
 		sessR:                r,

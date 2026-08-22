@@ -11,12 +11,14 @@ import (
 	"time"
 )
 
+// BoundUDPConn 是绑定单一远端的 UDP 连接替身：包过滤只收绑定对端的
+// 数据，可选空闲超时与 socket 重建（打洞场景防火墙误伤后的自救）。
 type BoundUDPConn struct {
 	conn           net.PacketConn
 	connmu         sync.Mutex
-	supportRebuild bool
-	remoteAddr     net.Addr
-	keepOpen       bool
+	supportRebuild bool     // Read 与写协程的 Rebuild 竞争时以锁互斥
+	remoteAddr     net.Addr // nil 表示允许任意源地址
+	keepOpen       bool     // Close 时不关闭底层连接（共享 socket 场景）
 	closeChan      chan struct{}
 	closeOnce      sync.Once // 保护closeChan
 	connCloseOnce  sync.Once // 保护底层连接
@@ -68,14 +70,20 @@ func (b *BoundUDPConn) SetRemoteAddr(addr string) error {
 	return nil
 }
 
+// GetLastPacketRemoteAddr 返回最近一个收包的来源地址（打洞命中对端后
+// 以此动态绑定）。
 func (b *BoundUDPConn) GetLastPacketRemoteAddr() string {
 	return b.lastPacketAddr
 }
 
+// SetSupportRebuild 启用后 Read 与写协程对底层 socket 的访问以锁互斥
+// （写协程可能随时 Rebuild 替换 socket）。
 func (b *BoundUDPConn) SetSupportRebuild(support bool) {
 	b.supportRebuild = support
 }
 
+// Rebuild 关闭并按原地址重建底层 socket（同端口新 socket 绕开防火墙
+// 对旧 socket 的发包限制），返回新连接。
 func (b *BoundUDPConn) Rebuild() (*net.UDPConn, error) {
 	b.connmu.Lock()
 	defer b.connmu.Unlock()
@@ -98,6 +106,8 @@ func (b *BoundUDPConn) Rebuild() (*net.UDPConn, error) {
 	return c, nil
 }
 
+// Read 读取下一个来自绑定对端的包：先吐缓存首包，再以 250ms 轮询读
+// （配合重建锁与空闲超时），来源不符的包静默丢弃。
 func (b *BoundUDPConn) Read(p []byte) (int, error) {
 	select {
 	case <-b.closeChan:
@@ -175,6 +185,7 @@ func (b *BoundUDPConn) Write(p []byte) (int, error) {
 	return b.conn.WriteTo(p, b.remoteAddr)
 }
 
+// ReadFrom 语义同 Read，返回的地址恒为绑定对端。
 func (b *BoundUDPConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	n, err = b.Read(p)
 	if err == nil {
@@ -183,6 +194,7 @@ func (b *BoundUDPConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	return 0, nil, err
 }
 
+// WriteTo 仅允许向绑定对端发包（其他目标报错）。
 func (b *BoundUDPConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	if b.remoteAddr == nil {
 		return 0, fmt.Errorf("remote address not set")
@@ -245,11 +257,14 @@ func (b *BoundUDPConn) SetWriteDeadline(t time.Time) error {
 	return b.conn.SetWriteDeadline(t)
 }
 
+// PacketConnWrapper 把流式 net.Conn 伪装成 PacketConn（远端地址固定，
+// 供 DTLS 等需要包语义的层使用）。
 type PacketConnWrapper struct {
 	conn  net.Conn
 	raddr net.Addr
 }
 
+// NewPacketConnWrapper 构造流连接的包语义包装。
 func NewPacketConnWrapper(c net.Conn, r net.Addr) *PacketConnWrapper {
 	return &PacketConnWrapper{
 		conn:  c,
@@ -307,6 +322,7 @@ func NewConnFromPacketConn(pc net.PacketConn, supportNameUDPAddr bool, raddr str
 	return conn, nil
 }
 
+// Config 重设远端地址（中继共享连接复用适配层时调用）。
 func (c *ConnFromPacketConn) Config(supportNameUDPAddr bool, raddr string) error {
 	var remoteAddr net.Addr
 	if raddr != "" {
@@ -362,6 +378,8 @@ func (c *ConnFromPacketConn) RemoteAddr() net.Addr {
 	return c.remoteAddr
 }
 
+// isSameUDPAddress 判断两个地址是否同一 UDP 端点（IP+端口；非 UDPAddr
+// 时退化为字符串比较）。
 func isSameUDPAddress(addr1, addr2 net.Addr) bool {
 	daddr1, ok1 := addr1.(*net.UDPAddr)
 	daddr2, ok2 := addr2.(*net.UDPAddr)
@@ -375,6 +393,8 @@ func isSameUDPAddress(addr1, addr2 net.Addr) bool {
 	return true
 }
 
+// isSamePort 判断两个地址串的端口是否一致（域名远端解析后 IP 会变，
+// 仅比较端口）。
 func isSamePort(a, b string) bool {
 	_, portA, errA := net.SplitHostPort(a)
 	_, portB, errB := net.SplitHostPort(b)
@@ -384,6 +404,8 @@ func isSamePort(a, b string) bool {
 	return portA == portB
 }
 
+// IsConnRefused 判断错误链中是否为 ECONNREFUSED（UDP 场景意为先前
+// 发出的包被对端 ICMP 拒绝）。
 func IsConnRefused(err error) bool {
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
@@ -408,7 +430,7 @@ func isTimeout(err error) bool {
 	return false
 }
 
-// newTimeoutError (保持不变)
+// timeoutError 是实现 net.Error 的自定义超时错误。
 type timeoutError struct {
 	op      string
 	timeout bool
@@ -426,12 +448,15 @@ func (e *timeoutError) Temporary() bool {
 	return true
 }
 
+// newTimeoutError 构造超时错误。
 func newTimeoutError(op string, isTimeout bool) error {
 	return &timeoutError{op: op, timeout: isTimeout}
 }
 
+// NameUDPAddr 是以域名表达的 UDP 远端（域名无法解析为 IP 时保留原名，
+// 首个回复包到达后由包装层替换为实际地址）。
 type NameUDPAddr struct {
-	Net     string // "name"
+	Net     string // 固定为 "name"
 	Address string
 }
 

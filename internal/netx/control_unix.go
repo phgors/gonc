@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ControlTCP 是 Unix 的 TCP socket 控制器：设置 SO_REUSEADDR +
+// SO_REUSEPORT（打洞同端口并发监听/拨号的前提）。
 func ControlTCP(network, address string, c syscall.RawConn) error {
 	var err error
 	c.Control(func(fd uintptr) {
@@ -28,6 +30,7 @@ func ControlTCP(network, address string, c syscall.RawConn) error {
 	return err
 }
 
+// ControlUDP 是 Unix 的 UDP socket 控制器：设置 SO_REUSEADDR。
 func ControlUDP(network, address string, c syscall.RawConn) error {
 	var err error
 	c.Control(func(fd uintptr) {
@@ -39,6 +42,7 @@ func ControlUDP(network, address string, c syscall.RawConn) error {
 	return err
 }
 
+// SetUDPTTL 设置 UDP socket 的 IP TTL（打洞短 TTL 探测）。
 func SetUDPTTL(pconn net.PacketConn, ttl int) error {
 	conn, ok := pconn.(*net.UDPConn)
 	if !ok {

@@ -65,10 +65,13 @@ func (p *RefPacket) Release() {
 // 2. UDPSessionConn 定义与实现
 // ============================================================================
 
+// UDPSessionConn 是 UDPSessionDialer 分发出的单远端虚拟连接：读走专属
+// readCh（由 dialer 的 readLoop 分发），写直通共享 socket 的 WriteTo；
+// 对外呈现为普通 net.Conn。
 type UDPSessionConn struct {
 	dialer        *UDPSessionDialer
 	remoteAddr    net.Addr
-	readCh        chan *RefPacket // 修改: 传递引用计数包
+	readCh        chan *RefPacket // 引用计数包的分发通道
 	closeOnce     sync.Once
 	closed        chan struct{}
 	deadlineMu    sync.RWMutex
@@ -76,9 +79,10 @@ type UDPSessionConn struct {
 	writeDeadline time.Time
 	logger        *log.Logger
 	localIP       net.IP
-	accepted      bool
+	accepted      bool // 是否为被动接入（Accept 路径）创建
 }
 
+// Read 从分发通道取一包并拷贝到调用方缓冲；消费完即释放引用计数。
 func (c *UDPSessionConn) Read(b []byte) (n int, err error) {
 	c.deadlineMu.RLock()
 	readTimeout := c.readDeadline
@@ -121,6 +125,7 @@ func (c *UDPSessionConn) Read(b []byte) (n int, err error) {
 	}
 }
 
+// Write 直通共享 socket 向绑定远端发包（PacketConn 并发安全，无写循环）。
 func (c *UDPSessionConn) Write(b []byte) (n int, err error) {
 	c.deadlineMu.RLock()
 	writeTimeout := c.writeDeadline
@@ -141,6 +146,7 @@ func (c *UDPSessionConn) Write(b []byte) (n int, err error) {
 	return n, nil
 }
 
+// Close 关闭虚拟连接（不关共享 socket）并从 dialer 注销自己。
 func (c *UDPSessionConn) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.closed)
@@ -150,17 +156,16 @@ func (c *UDPSessionConn) Close() error {
 	return nil
 }
 
+// LocalAddr 返回本连接的本地地址（共享 socket 的端口 + 拨号推导出的本端 IP）。
 func (c *UDPSessionConn) LocalAddr() net.Addr {
 	listenerUDPAddr, ok := c.dialer.conn.LocalAddr().(*net.UDPAddr)
 	if !ok {
-		// Fallback if type assertion fails (shouldn't happen with net.ListenUDP)
+		// 类型断言失败的兜底（net.ListenUDP 下不应发生）
 		return c.dialer.conn.LocalAddr()
 	}
 
-	// Simplified Zone logic:
-	// Only consider Zone if both the listener's IP and the derived localIP are IPv6,
-	// and the listener's address explicitly has a zone (e.g., [::]%eth0).
-	// For most global IP usages (IPv4 or IPv6), Zone will remain empty, which is correct.
+	// Zone 处理：仅当监听地址与本端 IP 均为 IPv6 且监听地址显式携带
+	// zone（如 [::]%eth0）时继承；常规 IPv4/全局 IPv6 场景为空。
 	var zone string
 	if listenerUDPAddr.IP.To4() == nil && c.localIP.To4() == nil && listenerUDPAddr.Zone != "" {
 		zone = listenerUDPAddr.Zone
@@ -169,7 +174,7 @@ func (c *UDPSessionConn) LocalAddr() net.Addr {
 	return &net.UDPAddr{
 		IP:   c.localIP,
 		Port: listenerUDPAddr.Port,
-		Zone: zone, // Use the determined zone
+		Zone: zone,
 	}
 }
 
@@ -199,10 +204,13 @@ func (c *UDPSessionConn) SetWriteDeadline(t time.Time) error {
 // 3. UDPSessionDialer 定义与实现
 // ============================================================================
 
+// UDPSessionDialer 在单一 UDP socket 上实现"一洞多会话"：readLoop 按
+// 包的源地址分发到各虚拟连接，无匹配连接的包进入 Accept 队列（被动
+// 接入）。dial 出的连接互不串扰，共享同一底层 socket。
 type UDPSessionDialer struct {
 	conn              net.PacketConn
-	ownConn           bool
-	conns             map[string][]*UDPSessionConn
+	ownConn           bool                         // 是否拥有底层连接（Close 时随之关闭）
+	conns             map[string][]*UDPSessionConn // 源地址 → 虚拟连接（同址可多条）
 	mu                sync.RWMutex
 	maxPacketSize     int
 	closed            chan struct{}
@@ -210,10 +218,12 @@ type UDPSessionDialer struct {
 	logger            *log.Logger
 	acceptCh          chan net.Conn
 	listenerCloseOnce sync.Once
-	recentlyClosed    map[string]time.Time
+	recentlyClosed    map[string]time.Time // 近期关闭地址（抑制 10 秒内的快速重连干扰）
 	cleanupTicker     *time.Ticker
 }
 
+// NewUDPSessionDialer 在 localUDPConn 上启动会话分发器（ownConn 决定
+// Close 时是否连带关闭底层连接）。
 func NewUDPSessionDialer(localUDPConn net.PacketConn, ownConn bool, maxPacketSize int, logger *log.Logger) (*UDPSessionDialer, error) {
 	if localUDPConn == nil {
 		return nil, fmt.Errorf("localUDPConn cannot be nil")
@@ -239,6 +249,8 @@ func NewUDPSessionDialer(localUDPConn net.PacketConn, ownConn bool, maxPacketSiz
 	return d, nil
 }
 
+// DialUDP 向远端建立一个虚拟会话连接；监听为通配地址时以临时拨号
+// 探测实际本地出口 IP。
 func (d *UDPSessionDialer) DialUDP(network string, remoteAddr *net.UDPAddr) (net.Conn, error) {
 	if network != "udp" && network != "udp4" && network != "udp6" {
 		return nil, fmt.Errorf("unsupported network type: %s", network)
@@ -261,20 +273,18 @@ func (d *UDPSessionDialer) DialUDP(network string, remoteAddr *net.UDPAddr) (net
 		}
 	}
 	if localIP == nil {
-		// Step 1: Use net.Dial to determine the actual local IP that would be used
+		// 第一步：以临时拨号探测去往该远端实际使用的本地 IP
 		tmpConn, err := net.Dial(network, remoteAddr.String())
 		if err != nil {
 			d.logger.Printf("Failed to establish dummy connection to %s to determine local IP: %v", remoteAddr, err)
-			// Fallback: If we can't determine the specific local IP, use the listener's IP
-			// This might still be [::] or 0.0.0.0 if the listener is wildcard.
-			// Or, you could return an error here if precise local IP is critical.
+			// 无法确定本地 IP 即失败（精确本地地址对打洞语义关键）
 			listenerAddr := d.conn.LocalAddr().(*net.UDPAddr)
 			d.logger.Printf("Falling back to listener's IP (%s) for custom connection local address.", listenerAddr.IP)
 			return nil, fmt.Errorf("failed to determine local IP for outgoing connection: %w", err)
 		}
-		defer tmpConn.Close() // Close the temporary connection immediately
+		defer tmpConn.Close() // 立即关闭临时连接
 
-		// Get the local IP from the temporary connection
+		// 从临时连接取本地 IP
 		localIP = tmpConn.LocalAddr().(*net.UDPAddr).IP
 	}
 
@@ -300,6 +310,7 @@ func (d *UDPSessionDialer) DialUDP(network string, remoteAddr *net.UDPAddr) (net
 	return newConn, nil
 }
 
+// DialContext 实现 net.Dialer 风格的拨号（DNS 解析可被 ctx 取消）。
 func (d *UDPSessionDialer) DialContext(ctx context.Context, network string, address string) (net.Conn, error) {
 	// 保持原有的 DNS 解析逻辑不变
 	if network != "udp" && network != "udp4" && network != "udp6" {
@@ -502,6 +513,7 @@ func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *RefPacket, rem
 	pkt.Release()
 }
 
+// removeConn 注销一个虚拟连接并记录关闭时间（供近期关闭抑制）。
 func (d *UDPSessionDialer) removeConn(remoteAddrStr string, connToRemove *UDPSessionConn) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -525,6 +537,8 @@ func (d *UDPSessionDialer) removeConn(remoteAddrStr string, connToRemove *UDPSes
 	}
 }
 
+// Close 关闭分发器：打断 readLoop、清理全部虚拟连接与 Accept 队列；
+// 共享连接（ownConn=false）只打断读取不关闭底层 socket。
 func (d *UDPSessionDialer) Close() error {
 	d.logger.Printf("Closing UDPSessionDialer...")
 	select {
@@ -577,6 +591,7 @@ func (d *UDPSessionDialer) Close() error {
 	return err
 }
 
+// cleanupRecentlyClosedLoop 定期清理过期的"近期关闭"记录。
 func (d *UDPSessionDialer) cleanupRecentlyClosedLoop() {
 	for {
 		select {
@@ -609,11 +624,14 @@ func isClosedError(err error) bool {
 // 4. UDPSessionListener (包装器)
 // ============================================================================
 
+// UDPSessionListener 把 UDPSessionDialer 包装成 net.Listener 形态：
+// Accept 取无匹配会话的新来源包所创建的连接。
 type UDPSessionListener struct {
 	dialer *UDPSessionDialer
 	addr   net.Addr
 }
 
+// NewUDPSessionListener 在 UDP socket 上建立"一洞多会话"监听器。
 func NewUDPSessionListener(localUDPConn *net.UDPConn, maxPacketSize int, logger *log.Logger) (*UDPSessionListener, error) {
 	dialer, err := NewUDPSessionDialer(localUDPConn, false, maxPacketSize, logger)
 	if err != nil {
@@ -625,6 +643,7 @@ func NewUDPSessionListener(localUDPConn *net.UDPConn, maxPacketSize int, logger 
 	}, nil
 }
 
+// Accept 阻塞等待新的被动接入连接。
 func (l *UDPSessionListener) Accept() (net.Conn, error) {
 	select {
 	case conn, ok := <-l.dialer.acceptCh:
@@ -637,10 +656,12 @@ func (l *UDPSessionListener) Accept() (net.Conn, error) {
 	}
 }
 
+// Close 关闭监听器（连带分发器与全部会话连接）。
 func (l *UDPSessionListener) Close() error {
 	return l.dialer.Close()
 }
 
+// Addr 返回监听地址。
 func (l *UDPSessionListener) Addr() net.Addr {
 	return l.addr
 }

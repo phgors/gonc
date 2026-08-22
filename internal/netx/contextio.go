@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// WaitContext waits for delay or returns early when ctx is done.
+// WaitContext 等待 delay 时长；期间 ctx 结束则提前返回其错误。
 func WaitContext(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -22,22 +22,21 @@ func WaitContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-// ReadFullWithContext reads exactly len(buf) bytes while polling ctx through
-// temporary read deadlines. Cancellation latency is bounded by pollInterval
-// when conn honors deadlines. The read deadline is cleared before returning;
-// any deadline configured by the caller before this call is not preserved.
+// ReadFullWithContext 精确读满 len(buf)：以临时读超时轮询 ctx（连接
+// 支持超时时取消延迟上界为 pollInterval）。返回前清除读超时，不保留
+// 调用方此前设置的超时。
 func ReadFullWithContext(ctx context.Context, conn net.Conn, buf []byte, timeout, pollInterval time.Duration) (int, error) {
 	return transferFullWithContext(ctx, buf, timeout, pollInterval, conn.SetReadDeadline, conn.Read)
 }
 
-// WriteFullWithContext writes exactly len(buf) bytes while polling ctx through
-// temporary write deadlines. Cancellation latency is bounded by pollInterval
-// when conn honors deadlines. The write deadline is cleared before returning;
-// any deadline configured by the caller before this call is not preserved.
+// WriteFullWithContext 精确写满 len(buf)：轮询语义同 ReadFullWithContext。
 func WriteFullWithContext(ctx context.Context, conn net.Conn, buf []byte, timeout, pollInterval time.Duration) (int, error) {
 	return transferFullWithContext(ctx, buf, timeout, pollInterval, conn.SetWriteDeadline, conn.Write)
 }
 
+// transferFullWithContext 是读写共用的精确传输循环：每次以
+// min(pollInterval, 剩余超时, ctx 截止) 设临时超时推进，超时类错误
+// 在总超时内继续重试。
 func transferFullWithContext(
 	ctx context.Context,
 	buf []byte,

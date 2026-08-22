@@ -10,6 +10,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// ControlUDP 是 Windows 的 UDP socket 控制器：设置 SO_REUSEADDR
+// （Windows 无 SO_REUSEPORT）。
 func ControlUDP(network, address string, c syscall.RawConn) (err error) {
 	c.Control(func(fd uintptr) {
 		if err = windows.SetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, windows.SO_REUSEADDR, 1); err != nil {
@@ -20,8 +22,10 @@ func ControlUDP(network, address string, c syscall.RawConn) (err error) {
 	return
 }
 
+// ControlTCP 同 ControlUDP（Windows 下两者等价）。
 var ControlTCP = ControlUDP
 
+// SetUDPTTL 设置 UDP socket 的 IP TTL（打洞短 TTL 探测）。
 func SetUDPTTL(pconn net.PacketConn, ttl int) error {
 	conn, ok := pconn.(*net.UDPConn)
 	if !ok {
@@ -45,13 +49,12 @@ func SetUDPTTL(pconn net.PacketConn, ttl int) error {
 	return nil
 }
 
-// isMessageSizeError checks for the "message too long" error on Windows.
+// isMessageSizeError 检查是否为 Windows 的 "message too long"（WSAEMSGSIZE）。
 func isMessageSizeError(err error) bool {
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
 		var sysErr *os.SyscallError
 		if errors.As(opErr.Err, &sysErr) {
-			// On Windows, the error is WSAEMSGSIZE
 			return sysErr.Err == windows.WSAEMSGSIZE
 		}
 	}

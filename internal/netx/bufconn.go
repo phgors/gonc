@@ -21,6 +21,7 @@ func (c *BufferedConn) Read(p []byte) (n int, err error) {
 	return c.Reader.Read(p)
 }
 
+// CloseWrite 半关闭底层连接（不支持时报错）。
 func (c *BufferedConn) CloseWrite() error {
 	type closeWriter interface {
 		CloseWrite() error
@@ -39,7 +40,7 @@ func NewBufferedConn(c net.Conn) *BufferedConn {
 	}
 }
 
-// discardAndUnwrap 返回原始的 net.Conn，但会先处理掉缓冲区里剩余的数据
+// DiscardAndUnwrap 返回原始的 net.Conn，但会先处理掉缓冲区里剩余的数据
 // 注意：一旦调用这个，bufConn 就不能再用了
 func (bc *BufferedConn) DiscardAndUnwrap() net.Conn {
 	// 检查缓冲区里还有多少没读的数据
@@ -69,10 +70,12 @@ type PrefixConn struct {
 	reader io.Reader
 }
 
+// Read 先读前缀数据，读完再透传底层连接。
 func (c *PrefixConn) Read(p []byte) (n int, err error) {
 	return c.reader.Read(p)
 }
 
+// ReadString 逐字节读取直到分隔符（含）或 EOF，超过 maxLen 报错。
 func ReadString(conn io.Reader, delim byte, maxLen int) (string, error) {
 	var buf []byte
 	tmp := make([]byte, 1)
