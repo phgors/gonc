@@ -610,60 +610,24 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 	RemotePublicIPv6Count := countUniquePublicIPs(remotePayload.Addresses, "6")
 	relayAvailable := countRelayIPv4(myInfoForExchange.Addresses) > 0 || countRelayIPv4(remotePayload.Addresses) > 0
 
-	finalResults, lanProbeCandidates, haveCommonNetwork := buildBaseP2PCandidates(
-		myInfoForExchange.Addresses,
-		remotePayload.Addresses,
-		peerSupportsLANProbe,
-	)
-	if selected := selectLANProbeCandidate(lanProbeCandidates, peerSupportsCanonicalLANProbe); selected != nil {
-		finalResults = append(finalResults, selected)
-	}
+	plan := PlanSession(SessionPlanInput{
+		LocalAddresses:                 myInfoForExchange.Addresses,
+		RemoteAddresses:                remotePayload.Addresses,
+		PeerSupportsLANProbe:           peerSupportsLANProbe,
+		PeerSupportsCanonicalLANProbe:  peerSupportsCanonicalLANProbe,
+		LocalSupportsMultiExitUDPPunch: localSupportsMultiExitUDPPunch,
+		PeerSupportsMultiExitUDPPunch:  peerSupportsMultiExitUDPPunch,
+		LocalPublicIPv4Count:           LocalPublicIPv4Count,
+		LocalPublicIPv6Count:           LocalPublicIPv6Count,
+		RemotePublicIPv4Count:          RemotePublicIPv4Count,
+		RemotePublicIPv6Count:          RemotePublicIPv6Count,
+	})
+	finalResults := plan.Candidates
 	if len(finalResults) == 0 {
-		if !haveCommonNetwork {
+		if !plan.HaveCommonNetwork {
 			return nil, nil, fmt.Errorf("no common usable network types with peer")
 		} else {
 			return nil, nil, fmt.Errorf("no usable NAT types with peer")
-		}
-	}
-
-	// 为UDP条目填充 RemoteUDP4NATAlternative（对端的其他NAT地址）
-	remoteUDP4NATs := make(map[string]struct{})
-	for _, info := range finalResults {
-		if info.Network == "udp4" && !info.LANProbeOnly && info.LocalNATType != "relay" && info.RemoteNATType != "relay" {
-			remoteUDP4NATs[info.RemoteNAT] = struct{}{}
-		}
-	}
-	for _, info := range finalResults {
-		if info.Network == "udp4" && !info.LANProbeOnly && info.LocalNATType != "relay" && info.RemoteNATType != "relay" {
-			for addr := range remoteUDP4NATs {
-				if addr != info.RemoteNAT {
-					info.RemoteUDP4NATAlternative = append(info.RemoteUDP4NATAlternative, addr)
-				}
-			}
-		}
-	}
-
-	// 多出口UDP打洞模式：双方都支持且任一端有多个IPv4出口时，过滤掉tcp4候选
-	if localSupportsMultiExitUDPPunch && peerSupportsMultiExitUDPPunch {
-		bothHaveIPv6 := LocalPublicIPv6Count > 0 && RemotePublicIPv6Count > 0
-		eitherHasMultiIPv4 := LocalPublicIPv4Count > 1 || RemotePublicIPv4Count > 1
-		if !bothHaveIPv6 && eitherHasMultiIPv4 {
-			hasValidUDP4 := false
-			for _, info := range finalResults {
-				if info.Network == "udp4" && !info.LANProbeOnly && info.LocalNATType != "relay" && info.RemoteNATType != "relay" {
-					hasValidUDP4 = true
-					break
-				}
-			}
-			if hasValidUDP4 {
-				filtered := finalResults[:0]
-				for _, info := range finalResults {
-					if info.Network != "tcp4" || info.LANProbeOnly {
-						filtered = append(filtered, info)
-					}
-				}
-				finalResults = filtered
-			}
 		}
 	}
 
@@ -986,78 +950,70 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 		return nil, cause
 	}
 	// Do_autoP2PEx返回的p2pInfos是优先考虑建立TCP来排序的。
+	// 主循环只做一件事：问规划器、跑执行器。
 	var p2pInfo *P2PAddressInfo
-	var round int
 	var CorS []bool = []bool{false, true, false}
 	var role int = 0 // 0: unknown, 1: client, 2: server
 	var mconn []net.Conn
 	var relayMode bool
-	var relayModeAttempted int
 	var networksUsed []string
-	var maxRounds = 5
+	var history []AttemptOutcome
+	askPlanner := func() AttemptPlan {
+		return PlanNextAttempt(AttemptPlanInput{
+			Candidates:     p2pInfos,
+			RelayAvailable: sessCtx.RelayAvailable,
+			Multipath:      multipathEnabled,
+			History:        history,
+			RoleDebug:      os.Getenv("ROLE_DEBUG"),
+		})
+	}
 
-	for _, p2pInfo = range p2pInfos {
+	for {
+		decision := askPlanner()
+		if decision.Stop {
+			break
+		}
+
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if sessCtx.RelayAvailable && relayModeAttempted == 0 && round+1 >= maxRounds {
-			// 在最后一轮前至少尝试一次 relay 模式，如果还没有尝试过，并且后续的候选里有 relay 的话
-			if p2pInfo.LocalNATType != "relay" && p2pInfo.RemoteNATType != "relay" {
-				continue
-			}
-		}
+		p2pInfo = decision.Candidate
 
-		if p2pInfo.LocalNATType == "relay" || p2pInfo.RemoteNATType == "relay" {
-			relayModeAttempted += 1
-		}
-
+		var conn net.Conn
+		var err2 error
 		if strings.HasPrefix(p2pInfo.Network, "tcp") {
-			round += 1
-			conn, isRoleClient, err2 := Auto_P2P_TCP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, round, logWriter)
-			if err2 == nil {
-				mconn = append(mconn, conn)
-				if role == 0 {
-					if isRoleClient {
-						role = 1
-					} else {
-						role = 2
-					}
-				}
-				networksUsed = append(networksUsed, p2pInfo.Network)
-				if !multipathEnabled {
-					break
-				}
-				continue
-			}
-			err = err2
+			conn, _, err2 = Auto_P2P_TCP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, decision.Round, logWriter)
 		} else {
-			round += 1
-			conn, isRoleClient, _relayMode, err2 := Auto_P2P_UDP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, round, relayConn, logWriter)
-			if err2 == nil {
-				mconn = append(mconn, conn)
-				if role == 0 {
-					if isRoleClient {
-						role = 1
-					} else {
-						role = 2
-					}
-				}
-				if !relayMode {
-					relayMode = _relayMode
-				}
-				networksUsed = append(networksUsed, p2pInfo.Network)
-				if !multipathEnabled {
-					break
-				}
-				continue
+			var _relayMode bool
+			conn, _, _relayMode, err2 = Auto_P2P_UDP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, decision.Round, relayConn, logWriter)
+			if err2 == nil && !relayMode {
+				relayMode = _relayMode
 			}
-			err = err2
 		}
+
+		if err2 == nil {
+			mconn = append(mconn, conn)
+			if role == 0 {
+				// 角色以规划器的（候选、回合、角色）三元组为准；
+				// 执行器内部的同一角色矩阵与之恒等。
+				if decision.IsClient {
+					role = 1
+				} else {
+					role = 2
+				}
+			}
+			networksUsed = append(networksUsed, p2pInfo.Network)
+			history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex})
+			continue
+		}
+
+		history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex, Err: err2})
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		p2pLogf(logWriter, "ERROR: %v\n", err)
-		if IsUnRetryable(err) || round >= maxRounds {
+		p2pLogf(logWriter, "ERROR: %v\n", err2)
+		// 规划器判定继续才等待重试节奏
+		if askPlanner().Stop {
 			break
 		}
 		if err := netx.WaitContext(ctx, time.Second); err != nil {

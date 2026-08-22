@@ -1,0 +1,173 @@
+package easyp2p
+
+// 候选规划器：两端收敛于同一（候选、回合、角色）三元组的决胜单一来源。
+// 确定性排序、镜像挑选、多出口过滤、角色矩阵、回合推进与 relay 保留全部是
+// 纯数据决策；候选主循环退化为"问规划器、跑执行器"。
+
+// SessionPlanInput 是一次 P2P 会话的候选决胜输入（两端各自构造，互为镜像）。
+type SessionPlanInput struct {
+	LocalAddresses                 []PunchingAddressInfo
+	RemoteAddresses                []PunchingAddressInfo
+	PeerSupportsLANProbe           bool
+	PeerSupportsCanonicalLANProbe  bool
+	LocalSupportsMultiExitUDPPunch bool
+	PeerSupportsMultiExitUDPPunch  bool
+	LocalPublicIPv4Count           int
+	LocalPublicIPv6Count           int
+	RemotePublicIPv4Count          int
+	RemotePublicIPv6Count          int
+}
+
+// SessionPlan 是规划出的候选列表。
+type SessionPlan struct {
+	Candidates        []*P2PAddressInfo
+	HaveCommonNetwork bool
+}
+
+// PlanSession 把地址对与能力收敛为确定性排序的候选列表（含镜像挑选的
+// LANProbeOnly 候选、多出口 UDP 过滤与远端 NAT 备选地址填充）。
+func PlanSession(in SessionPlanInput) SessionPlan {
+	finalResults, lanProbeCandidates, haveCommonNetwork := buildBaseP2PCandidates(
+		in.LocalAddresses,
+		in.RemoteAddresses,
+		in.PeerSupportsLANProbe,
+	)
+	if selected := selectLANProbeCandidate(lanProbeCandidates, in.PeerSupportsCanonicalLANProbe); selected != nil {
+		finalResults = append(finalResults, selected)
+	}
+
+	// 为UDP条目填充 RemoteUDP4NATAlternative（对端的其他NAT地址）
+	remoteUDP4NATs := make(map[string]struct{})
+	for _, info := range finalResults {
+		if isPunchableUDP4(info) {
+			remoteUDP4NATs[info.RemoteNAT] = struct{}{}
+		}
+	}
+	for _, info := range finalResults {
+		if isPunchableUDP4(info) {
+			for addr := range remoteUDP4NATs {
+				if addr != info.RemoteNAT {
+					info.RemoteUDP4NATAlternative = append(info.RemoteUDP4NATAlternative, addr)
+				}
+			}
+		}
+	}
+
+	// 多出口UDP打洞模式：双方都支持且任一端有多个IPv4出口时，过滤掉tcp4候选
+	if in.LocalSupportsMultiExitUDPPunch && in.PeerSupportsMultiExitUDPPunch {
+		bothHaveIPv6 := in.LocalPublicIPv6Count > 0 && in.RemotePublicIPv6Count > 0
+		eitherHasMultiIPv4 := in.LocalPublicIPv4Count > 1 || in.RemotePublicIPv4Count > 1
+		if !bothHaveIPv6 && eitherHasMultiIPv4 {
+			hasValidUDP4 := false
+			for _, info := range finalResults {
+				if isPunchableUDP4(info) {
+					hasValidUDP4 = true
+					break
+				}
+			}
+			if hasValidUDP4 {
+				filtered := finalResults[:0]
+				for _, info := range finalResults {
+					if info.Network != "tcp4" || info.LANProbeOnly {
+						filtered = append(filtered, info)
+					}
+				}
+				finalResults = filtered
+			}
+		}
+	}
+
+	return SessionPlan{
+		Candidates:        SortP2PAddressInfos(finalResults),
+		HaveCommonNetwork: haveCommonNetwork,
+	}
+}
+
+// isPunchableUDP4 报告候选是否为可直接打洞的 udp4 条目。
+func isPunchableUDP4(info *P2PAddressInfo) bool {
+	return info.Network == "udp4" && !info.LANProbeOnly &&
+		info.LocalNATType != "relay" && info.RemoteNATType != "relay"
+}
+
+// AttemptOutcome 记录一次已执行的尝试（Err 为 nil 表示成功）。
+type AttemptOutcome struct {
+	CandidateIndex int
+	Err            error
+}
+
+// AttemptPlanInput 是下一次尝试的决策输入。
+type AttemptPlanInput struct {
+	Candidates     []*P2PAddressInfo // PlanSession 的输出
+	RelayAvailable bool
+	Multipath      bool
+	History        []AttemptOutcome
+	MaxRounds      int    // 0 表示默认 5
+	RoleDebug      string // 调试用角色覆盖（"C"/"S"），保持决策纯函数化
+}
+
+// AttemptPlan 是决策输出：要么给出下一次尝试的（候选、回合、角色）三元组，
+// 要么停止并携带成功/可重试语义。
+type AttemptPlan struct {
+	Stop           bool
+	Success        bool // Stop 且已获得连接
+	Retryable      bool // Stop 且整体值得重试
+	CandidateIndex int
+	Candidate      *P2PAddressInfo
+	Round          int
+	IsClient       bool
+}
+
+const defaultPlanMaxRounds = 5
+
+// PlanNextAttempt 决定下一次尝试或停止。
+func PlanNextAttempt(in AttemptPlanInput) AttemptPlan {
+	maxRounds := in.MaxRounds
+	if maxRounds <= 0 {
+		maxRounds = defaultPlanMaxRounds
+	}
+
+	if n := len(in.History); n > 0 {
+		last := in.History[n-1]
+		if last.Err == nil && !in.Multipath {
+			return AttemptPlan{Stop: true, Success: true}
+		}
+		if last.Err != nil && (IsUnRetryable(last.Err) || n >= maxRounds) {
+			return AttemptPlan{Stop: true, Retryable: !IsUnRetryable(last.Err)}
+		}
+	}
+
+	round := len(in.History) + 1
+	relayAttempted := 0
+	for _, outcome := range in.History {
+		if idx := outcome.CandidateIndex; idx >= 0 && idx < len(in.Candidates) {
+			c := in.Candidates[idx]
+			if c.LocalNATType == "relay" || c.RemoteNATType == "relay" {
+				relayAttempted++
+			}
+		}
+	}
+
+	for idx := len(in.History); idx < len(in.Candidates); idx++ {
+		c := in.Candidates[idx]
+		// 在最后一轮前至少保留一次 relay 尝试（若中继回退可用且尚未试过）
+		if in.RelayAvailable && relayAttempted == 0 && round >= maxRounds &&
+			c.LocalNATType != "relay" && c.RemoteNATType != "relay" {
+			continue
+		}
+		return AttemptPlan{
+			CandidateIndex: idx,
+			Candidate:      c,
+			Round:          round,
+			IsClient:       planRole(c, in.RoleDebug),
+		}
+	}
+	return AttemptPlan{Stop: true, Retryable: true}
+}
+
+// planRole 是角色矩阵的纯函数形态（SelectRole 的 env 调试覆盖被提升为参数）。
+func planRole(info *P2PAddressInfo, roleDebug string) bool {
+	if roleDebug == "C" || roleDebug == "S" {
+		return roleDebug == "C"
+	}
+	return SelectRole(info, &P2PSessionContext{})
+}
