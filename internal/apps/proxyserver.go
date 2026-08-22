@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
-func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *misc.ProgressStats) {
+func handleSocks5Proxy(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
 	defer conn.Close()
 
 	s5config := Socks5uConfig{
@@ -340,7 +340,7 @@ func handleHTTPConnect(clientConn net.Conn, req *http.Request, config *AppS5SCon
 
 // handleDirectUDPAssociate 处理 standalone SOCKS5 服务器的 UDP ASSOCIATE 命令
 // 不经过 tunnel/net.Pipe，直接在 clientUDP 和 targetUDP 之间转发
-func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keyingMaterial [32]byte, stats_in, stats_out *misc.ProgressStats) error {
+func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keyingMaterial [32]byte, stats_in, stats_out *termout.ProgressStats) error {
 	// 1. 创建面向客户端的 UDP 监听
 	cliIP, _, _ := net.SplitHostPort(clientConn.LocalAddr().String())
 	localUDPAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(cliIP, "0"))

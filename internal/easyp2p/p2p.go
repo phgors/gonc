@@ -28,9 +28,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 const DefaultPunchingShortTTL = 5
@@ -103,7 +103,7 @@ func p2pLogger(logWriter io.Writer) *log.Logger {
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
-	return misc.NewLog(logWriter, "[P2P] ", log.LstdFlags|log.Lmsgprefix)
+	return termout.NewLog(logWriter, "[P2P] ", log.LstdFlags|log.Lmsgprefix)
 }
 
 func p2pLogf(logWriter io.Writer, format string, args ...any) {
@@ -2399,7 +2399,7 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	clientID := MQTT_GenerateClientID(TopicDesc_Signal, sessionUid, 0)
-	logger := misc.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
+	logger := termout.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Waiting for event on topic: %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
@@ -2567,7 +2567,7 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	clientID := MQTT_GenerateClientID(TopicDesc_Signal, sessionUid, 0)
-	logger := misc.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
+	logger := termout.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix)
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Pushing Hello to topic %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 

@@ -24,9 +24,9 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	"github.com/threatexpert/gonc/v3/internal/acl"
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 type AppNetcatConfig struct {
@@ -158,12 +158,12 @@ func AppExitCode(err error) (int, bool) {
 
 // AppNetcatConfigByArgs 解析给定的 []string 参数，生成 AppNetcatConfig
 func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*AppNetcatConfig, error) {
-	var swriter *misc.SwitchableWriter
-	if sw, ok := logWriter.(*misc.SwitchableWriter); ok {
+	var swriter *termout.SwitchableWriter
+	if sw, ok := logWriter.(*termout.SwitchableWriter); ok {
 		// 复用，不再包一层
 		swriter = sw
 	} else {
-		swriter = misc.NewSwitchableWriter(logWriter, true)
+		swriter = termout.NewSwitchableWriter(logWriter, true)
 	}
 
 	config := &AppNetcatConfig{
@@ -265,7 +265,7 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 			if argv0 != "" {
 				prefix = fmt.Sprintf("[%s] ", argv0)
 			}
-			config.Logger = misc.NewLog(swriter, prefix, log.LstdFlags|log.Lmsgprefix)
+			config.Logger = termout.NewLog(swriter, prefix, log.LstdFlags|log.Lmsgprefix)
 			config.verboseWithTime = true
 		}
 	}
@@ -340,7 +340,8 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 }
 
 // RunParsed 以解析好的配置运行主执行管线，是 cobra 子命令的执行路径。
-func RunParsed(console *misc.ConsoleIO, config *AppNetcatConfig) int {
+// 入口直收 net.Conn——stdio 适配由调用方（cli 构造点）内联提供。
+func RunParsed(console net.Conn, config *AppNetcatConfig) int {
 	config.ConsoleMode = true
 	ensureSignalHandler()
 	return App_Netcat_main_withconfig(console, config)
@@ -522,7 +523,7 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 	case ncconfig.runCmd != "":
 		// -e 的用户输入在此切分一次；此后全链路只流转注册表席位与结构化参数。
 		var args []string
-		args, err = misc.ParseCommandLine(ncconfig.runCmd)
+		args, err = parseCommandLine(ncconfig.runCmd)
 		switch {
 		case err != nil:
 			err = fmt.Errorf("error parsing command: %w", err)
@@ -815,7 +816,7 @@ func startUDPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	uconn.SetWriteBuffer(512 * 1024)
 	ncconfig.Logger.Printf("Listening %s on %s\n", uconn.LocalAddr().Network(), uconn.LocalAddr().String())
 
-	logDiscard := misc.NewLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix)
+	logDiscard := termout.NewLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix)
 	usessListener, err := netx.NewUDPSessionListener(uconn, 65535, logDiscard)
 	if err != nil {
 		ncconfig.Logger.Printf("Error NewUDPSessionListener: %v\n", err)
@@ -824,8 +825,8 @@ func startUDPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	defer usessListener.Close()
 
 	if ncconfig.keepOpen {
-		stats_in := misc.NewProgressStats()
-		stats_out := misc.NewProgressStats()
+		stats_in := termout.NewProgressStats()
+		stats_out := termout.NewProgressStats()
 		if ncconfig.progressEnabled {
 			wg := &sync.WaitGroup{}
 			done := make(chan bool)
@@ -956,8 +957,8 @@ func startTCPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	}
 
 	if ncconfig.keepOpen {
-		stats_in := misc.NewProgressStats()
-		stats_out := misc.NewProgressStats()
+		stats_in := termout.NewProgressStats()
+		stats_out := termout.NewProgressStats()
 		if ncconfig.progressEnabled {
 			wg := &sync.WaitGroup{}
 			done := make(chan bool)
@@ -1291,7 +1292,7 @@ type progressDisplayView struct {
 	ConnCount func() int32
 }
 
-func showProgressView(v progressDisplayView, statsIn, statsOut *misc.ProgressStats, done chan bool, wg *sync.WaitGroup) {
+func showProgressView(v progressDisplayView, statsIn, statsOut *termout.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	wg.Add(1)
 	ticker := time.NewTicker(1 * time.Second)
 	go func() {
@@ -1311,16 +1312,16 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *misc.ProgressSta
 					if connCount > 1 {
 						fmt.Fprintf(v.LogWriter,
 							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %d | %02d:%02d:%02d\r",
-							misc.FormatBytes(in.TotalBytes), in.TotalBytes, misc.FormatBytes(int64(in.SpeedBps)),
-							misc.FormatBytes(out.TotalBytes), out.TotalBytes, misc.FormatBytes(int64(out.SpeedBps)),
+							termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),
+							termout.FormatBytes(out.TotalBytes), out.TotalBytes, termout.FormatBytes(int64(out.SpeedBps)),
 							connCount,
 							h, m, s,
 						)
 					} else if connCount == 1 {
 						fmt.Fprintf(v.LogWriter,
 							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d\r",
-							misc.FormatBytes(in.TotalBytes), in.TotalBytes, misc.FormatBytes(int64(in.SpeedBps)),
-							misc.FormatBytes(out.TotalBytes), out.TotalBytes, misc.FormatBytes(int64(out.SpeedBps)),
+							termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),
+							termout.FormatBytes(out.TotalBytes), out.TotalBytes, termout.FormatBytes(int64(out.SpeedBps)),
 							h, m, s,
 						)
 					}
@@ -1340,8 +1341,8 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *misc.ProgressSta
 					s := elapsed % 60
 					fmt.Fprintf(v.LogWriter,
 						"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d\n",
-						misc.FormatBytes(in.TotalBytes), in.TotalBytes, misc.FormatBytes(int64(in.SpeedBps)),
-						misc.FormatBytes(out.TotalBytes), out.TotalBytes, misc.FormatBytes(int64(out.SpeedBps)),
+						termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),
+						termout.FormatBytes(out.TotalBytes), out.TotalBytes, termout.FormatBytes(int64(out.SpeedBps)),
 						h, m, s,
 					)
 				}
@@ -1351,7 +1352,7 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *misc.ProgressSta
 	}()
 }
 
-func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressStats, done chan bool, wg *sync.WaitGroup) {
+func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	showProgressView(progressDisplayView{
 		LogWriter: ncconfig.LogWriter,
 		Ready:     func() bool { return ncconfig.sessionReady },
@@ -1433,7 +1434,7 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 }
 
 // 用于在数据传输时显示进度
-func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, blocksize int, bufferedReader bool, stats *misc.ProgressStats, readIdleTimeout int) error {
+func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, blocksize int, bufferedReader bool, stats *termout.ProgressStats, readIdleTimeout int) error {
 	bufsize := blocksize
 	if bufsize < 32*1024 {
 		bufsize = 32 * 1024 // reader 缓冲区更大，提高吞吐
@@ -1497,7 +1498,7 @@ func copyWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, b
 	return err1
 }
 
-func copyCharDeviceWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, stats *misc.ProgressStats) {
+func copyCharDeviceWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io.Reader, stats *termout.ProgressStats) {
 	var n int
 	var err, err1 error
 	var line string
@@ -1603,7 +1604,7 @@ func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationCon
 	return config, nil
 }
 
-func handleMuxChannelConnection(console net.Conn, ncconfig *AppNetcatConfig, channel net.Conn, stats_in, stats_out *misc.ProgressStats) int {
+func handleMuxChannelConnection(console net.Conn, ncconfig *AppNetcatConfig, channel net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	nconn := &secure.NegotiatedConn{
 		Config:     secure.NewNegotiationConfig(),
 		ConnLayers: []net.Conn{channel},
@@ -1613,7 +1614,7 @@ func handleMuxChannelConnection(console net.Conn, ncconfig *AppNetcatConfig, cha
 	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
 }
 
-func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in, stats_out *misc.ProgressStats) int {
+func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in, stats_out *termout.ProgressStats) int {
 	defer atomic.AddInt32(&ncconfig.goroutineConnectionCounter, -1)
 	atomic.AddInt32(&ncconfig.goroutineConnectionCounter, 1)
 
@@ -1745,8 +1746,8 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 }
 
 func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.Conn) int {
-	stats_in := misc.NewProgressStats()
-	stats_out := misc.NewProgressStats()
+	stats_in := termout.NewProgressStats()
+	stats_out := termout.NewProgressStats()
 
 	if ncconfig.progressEnabled {
 		wg := &sync.WaitGroup{}
@@ -1761,7 +1762,7 @@ func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn ne
 	return handleConnection(console, ncconfig, ncconfig.connConfig, conn, stats_in, stats_out)
 }
 
-func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.NegotiationConfig, conn net.Conn, stats_in, stats_out *misc.ProgressStats) int {
+func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.NegotiationConfig, conn net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	nconn, err := secure.DoNegotiationContext(ncconfig.ctx, cfg, conn, ncconfig.Logger)
 	if err != nil {
 		conn.Close()
@@ -1776,7 +1777,7 @@ func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.N
 	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
 }
 
-func handleP2PConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in *misc.ProgressStats, stats_out *misc.ProgressStats) int {
+func handleP2PConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in *termout.ProgressStats, stats_out *termout.ProgressStats) int {
 	ctrlPayload := easyp2p.HelloPayloadFromString(nconn.MQTTHelloCtrlPayload)
 
 	muxVal, _ := ctrlPayload.GetControlValue("mux")
@@ -1826,7 +1827,7 @@ func runMuxLocalListener(ncconfig *AppNetcatConfig, session interface{}, doneCha
 	}
 }
 
-func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.Conn, stats_in, stats_out *misc.ProgressStats) int {
+func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	defer conn.Close()
 	isClient := false
 	if isLocalMuxMode(ncconfig) {

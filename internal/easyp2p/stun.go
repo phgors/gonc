@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/pion/stun/v3"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 func NetworksForStun(network string) ([]string, error) {
@@ -112,7 +112,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			basedUDPConn = sharedUDPConn
 		}
 
-		logDiscard := misc.NewLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
+		logDiscard := termout.NewLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
 		UDPDialer, err = netx.NewUDPSessionDialer(basedUDPConn, false, 4096, logDiscard)
 		if err != nil {
 			return nil, err

@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 type fakeAppConfig struct {
@@ -25,7 +26,7 @@ type fakeAppConfig struct {
 
 type fakeAppSpawnRecord struct {
 	config   *fakeAppConfig
-	pipeConn *misc.PipeConn
+	pipeConn *netx.PipeConn
 }
 
 var fakeAppSpawns = make(chan fakeAppSpawnRecord, 1)
@@ -41,7 +42,7 @@ func init() {
 			ncconfig.runAppConfig = &fakeAppConfig{args: args}
 			return nil
 		},
-		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
 			fakeAppSpawns <- fakeAppSpawnRecord{
 				config:   ncconfig.runAppConfig.(*fakeAppConfig),
 				pipeConn: pipeConn,
@@ -93,7 +94,7 @@ func TestBuiltinRegistryFakeAppDispatch(t *testing.T) {
 		runAppConfig: &fakeAppConfig{args: []string{"dispatch"}},
 	}
 
-	pipeConn, err := spawnBuiltinApp(config, nconn, misc.NewProgressStats(), misc.NewProgressStats())
+	pipeConn, err := spawnBuiltinApp(config, nconn, termout.NewProgressStats(), termout.NewProgressStats())
 	if err != nil {
 		t.Fatalf("spawnBuiltinApp: %v", err)
 	}

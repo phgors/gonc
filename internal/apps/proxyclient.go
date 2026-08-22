@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 type Dialer interface {
@@ -248,7 +248,7 @@ func IsSecureNegotiationNeeded(config *ProxyClientConfig) bool {
 }
 
 func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, commandline string) (*ProxyClientConfig, error) {
-	args, err := misc.ParseCommandLine(commandline)
+	args, err := parseCommandLine(commandline)
 	if err != nil {
 		return nil, fmt.Errorf("parse command line failed: %v", err)
 	}
@@ -283,7 +283,7 @@ func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, comman
 
 func ProxyClientConfigByArgs(logWriter io.Writer, args []string) (*ProxyClientConfig, error) {
 	config := &ProxyClientConfig{
-		Logger:  misc.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
+		Logger:  termout.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
 		Network: "tcp", // 默认值
 	}
 
@@ -433,7 +433,7 @@ func ParseProxyURL(logWriter io.Writer, rawURL string) (*ProxyClientConfig, erro
 	}
 
 	config := &ProxyClientConfig{
-		Logger:  misc.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
+		Logger:  termout.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
 		Network: "tcp",
 	}
 

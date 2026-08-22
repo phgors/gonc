@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // ─── 状态上报 sink ───
@@ -132,7 +132,7 @@ type P2PSessionOptions struct {
 	LogWriter          io.Writer
 
 	// HandleConnection 把协商连接交付宿主应用层（mux 分发/内置应用/stdio）。
-	HandleConnection func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *misc.ProgressStats) int
+	HandleConnection func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int
 	// 以下为宿主运行态回调（进度显示与会话就绪回写）。
 	SessionReady     func() bool
 	ConnectionCount  func() int32
@@ -190,7 +190,7 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		StatusSink:         newP2PReportSink(ncconfig.p2pReportURL, ncconfig.Logger),
 		Logger:             ncconfig.Logger,
 		LogWriter:          ncconfig.LogWriter,
-		HandleConnection: func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *misc.ProgressStats) int {
+		HandleConnection: func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int {
 			return handleP2PConnection(console, ncconfig, nconn, statsIn, statsOut)
 		},
 		SessionReady:     func() bool { return ncconfig.sessionReady },
@@ -218,7 +218,7 @@ func RunP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 }
 
 // startP2PProgress 按选项启动进度显示；返回的 stop 须在会话结束时调用。
-func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *misc.ProgressStats) func() {
+func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *termout.ProgressStats) func() {
 	if !opts.ShowProgress {
 		return func() {}
 	}
@@ -233,8 +233,8 @@ func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *misc.ProgressS
 
 // runP2PSession 建立和维护P2P连接的逻辑
 func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
-	statsIn := misc.NewProgressStats()
-	statsOut := misc.NewProgressStats()
+	statsIn := termout.NewProgressStats()
+	statsOut := termout.NewProgressStats()
 	defer startP2PProgress(opts, statsIn, statsOut)()
 
 	if opts.KeepOpen {
@@ -308,8 +308,8 @@ type p2pAndLanPassivePath struct {
 }
 
 func runP2PSessionAndLanPassive(console net.Conn, opts *P2PSessionOptions) int {
-	statsIn := misc.NewProgressStats()
-	statsOut := misc.NewProgressStats()
+	statsIn := termout.NewProgressStats()
+	statsOut := termout.NewProgressStats()
 	defer startP2PProgress(opts, statsIn, statsOut)()
 	opts.Logger.Printf("Parallel LAN discovery enabled (passive mode)\n")
 
@@ -386,8 +386,8 @@ func runP2PAndLanPassivePath(
 	console net.Conn,
 	opts *P2PSessionOptions,
 	path p2pAndLanPassivePath,
-	statsIn *misc.ProgressStats,
-	statsOut *misc.ProgressStats,
+	statsIn *termout.ProgressStats,
+	statsOut *termout.ProgressStats,
 	sessionReadyOnce *sync.Once,
 	publicCandidate *pendingP2PCandidate,
 ) {
@@ -486,8 +486,8 @@ type p2pAndLanActiveWinner struct {
 type p2pConnectFunc func(*P2PSessionOptions) (*secure.NegotiatedConn, error)
 
 func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
-	statsIn := misc.NewProgressStats()
-	statsOut := misc.NewProgressStats()
+	statsIn := termout.NewProgressStats()
+	statsOut := termout.NewProgressStats()
 	defer startP2PProgress(opts, statsIn, statsOut)()
 	opts.Logger.Printf("Parallel LAN discovery enabled (active mode)\n")
 

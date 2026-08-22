@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/internal/netx"
 )
 
 type RunOptions struct {
@@ -86,13 +87,8 @@ type discardConn struct{}
 func (discardConn) Read(p []byte) (int, error)         { return 0, io.EOF }
 func (discardConn) Write(p []byte) (int, error)        { return len(p), nil }
 func (discardConn) Close() error                       { return nil }
-func (discardConn) LocalAddr() net.Addr                { return dummyAddr("library") }
-func (discardConn) RemoteAddr() net.Addr               { return dummyAddr("library") }
+func (discardConn) LocalAddr() net.Addr                { return netx.DummyAddr("library") }
+func (discardConn) RemoteAddr() net.Addr               { return netx.DummyAddr("library") }
 func (discardConn) SetDeadline(t time.Time) error      { return nil }
 func (discardConn) SetReadDeadline(t time.Time) error  { return nil }
 func (discardConn) SetWriteDeadline(t time.Time) error { return nil }
-
-type dummyAddr string
-
-func (d dummyAddr) Network() string { return string(d) }
-func (d dummyAddr) String() string  { return string(d) }

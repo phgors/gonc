@@ -10,8 +10,9 @@ import (
 	"io"
 	"strings"
 
-	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // BuiltinApp 是注册表的一席。
@@ -26,7 +27,7 @@ type BuiltinApp struct {
 
 	// Spawn 在协商连接上启动应用：pipeConn 是应用的替身输入输出。
 	// 由调度统一以 goroutine 启动。
-	Spawn func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats)
+	Spawn func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats)
 
 	// Usage 把本应用的用法打印到 w，帮助输出统一由注册表驱动；
 	// 未提供则跳过该应用的帮助行。
@@ -92,14 +93,14 @@ func selectBuiltinApp(ncconfig *AppNetcatConfig, name string, args []string) err
 
 // spawnBuiltinApp 为所选应用建立替身输入输出并经注册表启动 Spawn。
 // 返回的 PipeConn 由调用方在连接结束时 Close。
-func spawnBuiltinApp(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, statsIn, statsOut *misc.ProgressStats) (*misc.PipeConn, error) {
+func spawnBuiltinApp(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) (*netx.PipeConn, error) {
 	if ncconfig.runApp == nil {
 		return nil, fmt.Errorf("no builtin app selected")
 	}
 	if ncconfig.runAppConfig == nil {
 		return nil, fmt.Errorf("not initialized %s config", ncconfig.runApp.Name)
 	}
-	pipeConn := misc.NewPipeConn(nconn)
+	pipeConn := netx.NewPipeConn(nconn)
 	go ncconfig.runApp.Spawn(ncconfig, nconn, pipeConn, statsIn, statsOut)
 	return pipeConn, nil
 }

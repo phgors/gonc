@@ -17,9 +17,9 @@ import (
 
 	"github.com/hashicorp/yamux"
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 	"github.com/xtaci/smux"
 )
 
@@ -107,7 +107,7 @@ func (m *muxListener) Close() error {
 }
 
 func (m *muxListener) Addr() net.Addr {
-	return misc.DummyAddr("mux")
+	return netx.DummyAddr("mux")
 }
 
 type streamWrapper struct {
@@ -135,11 +135,11 @@ func (s *streamWrapper) CloseWrite() error {
 }
 
 func (s *streamWrapper) LocalAddr() net.Addr {
-	return misc.DummyAddr(s.laddr)
+	return netx.DummyAddr(s.laddr)
 }
 
 func (s *streamWrapper) RemoteAddr() net.Addr {
-	return misc.DummyAddr(s.raddr)
+	return netx.DummyAddr(s.raddr)
 }
 
 func (s *streamWrapper) SetDeadline(t time.Time) error {
@@ -204,7 +204,7 @@ func init() {
 			ncconfig.runAppConfig = config
 			return nil
 		},
-		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
 			App_mux_main_withconfig(pipeConn, ncconfig.runAppConfig.(*AppMuxConfig))
 		},
 		Usage: App_mux_usage,
@@ -213,7 +213,7 @@ func init() {
 
 func AppMuxConfigByArgs(logWriter io.Writer, args []string) (*AppMuxConfig, error) {
 	config := &AppMuxConfig{
-		Logger:           misc.NewLog(logWriter, "[:mux] ", log.LstdFlags|log.Lmsgprefix),
+		Logger:           termout.NewLog(logWriter, "[:mux] ", log.LstdFlags|log.Lmsgprefix),
 		Engine:           DefaultMuxEngine,
 		KeepAliveTimeout: DefaultVarMuxKeepAliveTimeout,
 	}

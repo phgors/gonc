@@ -12,7 +12,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
-	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 type mqttSignalRecvPayload struct {
@@ -103,7 +103,7 @@ func newMQTTSignalSession(ctx context.Context, brokerServers []string, clientID,
 		brokers:       append([]string(nil), brokerServers...),
 		clientID:      clientID,
 		localIP:       localIP,
-		logger:        misc.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix),
+		logger:        termout.NewLog(logWriter, "[MQTT] ", log.LstdFlags|log.Lmsgprefix),
 		subscriptions: make(map[string]byte),
 		subscribed:    make(map[string]map[int]struct{}),
 		loggedSubs:    make(map[string]struct{}),

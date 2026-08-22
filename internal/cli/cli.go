@@ -7,18 +7,22 @@ package cli
 
 import (
 	"fmt"
+	"net"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/threatexpert/gonc/v3/internal/apps"
-	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // Execute 是 gonc 的总入口：全部参数交给 cobra 命令树。
 func Execute(args []string) int {
-	misc.EnableVirtualTerminal()
+	termout.EnableVirtualTerminal()
 
 	root := NewRootCommand()
 	root.SetArgs(args)
@@ -41,9 +45,21 @@ func runViaLegacyArgs(cmd *cobra.Command, legacy []string) error {
 	if err != nil {
 		return err
 	}
-	console := &misc.ConsoleIO{}
-	return &apps.AppExitError{Code: apps.RunParsed(console, config)}
+	return &apps.AppExitError{Code: apps.RunParsed(stdioConn{}, config)}
 }
+
+// stdioConn 把标准输入输出呈现为 net.Conn（stdio 适配内联于唯一构造点，
+// 不再提供跨包共享的适配器类型）。
+type stdioConn struct{}
+
+func (stdioConn) Read(p []byte) (int, error)         { return os.Stdin.Read(p) }
+func (stdioConn) Write(p []byte) (int, error)        { return os.Stdout.Write(p) }
+func (stdioConn) Close() error                       { return nil }
+func (stdioConn) LocalAddr() net.Addr                { return netx.DummyAddr("stdio") }
+func (stdioConn) RemoteAddr() net.Addr               { return netx.DummyAddr("stdio") }
+func (stdioConn) SetDeadline(t time.Time) error      { return nil }
+func (stdioConn) SetReadDeadline(t time.Time) error  { return nil }
+func (stdioConn) SetWriteDeadline(t time.Time) error { return nil }
 
 // NewRootCommand 构造 gonc 根命令。根命令本身不定义旗标；
 // 无子命令参数时打印帮助。

@@ -92,7 +92,7 @@ func TestSocks5ClientSubcommandEquivalentToLegacy(t *testing.T) {
 }
 
 // TestSocks5ServerAuthWithSpacesSurvivesLegacyQuoting 验证含空格/引号的
-// --auth 值经引用后能完整穿过旧管线的命令行切分（misc.ParseCommandLine）。
+// --auth 值经引用后能完整穿过旧管线的命令行切分（parseCommandLine）。
 func TestSocks5ServerAuthWithSpacesSurvivesLegacyQuoting(t *testing.T) {
 	const user, pass = "alice", "pa ss\"wo\\rd"
 	translated, err := cli.Socks5ServerLegacyArgs([]string{"1080", "--auth", user + ":" + pass})

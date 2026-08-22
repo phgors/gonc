@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // VERSION 1.1.0 (Refactored)
@@ -61,7 +61,7 @@ func s5sFlagSet(logWriter io.Writer, config *AppS5SConfig, authString, localBind
 // AppS5SConfigByArgs 解析给定的 []string 参数，生成 AppS5SConfig
 func AppS5SConfigByArgs(logWriter io.Writer, args []string) (*AppS5SConfig, error) {
 	config := &AppS5SConfig{
-		Logger: misc.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
+		Logger: termout.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
 	}
 
 	var authString string // 用于接收 -auth 的值
@@ -163,7 +163,7 @@ func init() {
 			ncconfig.runAppConfig = config
 			return nil
 		},
-		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
 			App_s5s_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5SConfig), statsIn, statsOut)
 		},
 		Usage: App_s5s_usage,
@@ -178,7 +178,7 @@ func init() {
 			ncconfig.runAppConfig = config
 			return nil
 		},
-		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *misc.PipeConn, statsIn, statsOut *misc.ProgressStats) {
+		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
 			App_s5c_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5CConfig), statsIn, statsOut)
 		},
 		Usage: App_s5c_usage,
@@ -186,7 +186,7 @@ func init() {
 }
 
 // stats_in, stats_out是为了针对UDP代理时，对UDP的流量进行统计。因为参数1的conn已经纳入统计了
-func App_s5s_main_withconfig(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *misc.ProgressStats) {
+func App_s5s_main_withconfig(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
 	defer conn.Close()
 
 	conn.SetReadDeadline(time.Now().Add(25 * time.Second))
@@ -250,7 +250,7 @@ func IPFromAddr(addr net.Addr) (net.IP, error) {
 }
 
 // App_s5c_main_withconfig 客户端入口
-func App_s5c_main_withconfig(connL net.Conn, keyingMaterial [32]byte, ncconfig *AppS5CConfig, stats_in, stats_out *misc.ProgressStats) int {
+func App_s5c_main_withconfig(connL net.Conn, keyingMaterial [32]byte, ncconfig *AppS5CConfig, stats_in, stats_out *termout.ProgressStats) int {
 	defer connL.Close()
 
 	var connR net.Conn
@@ -422,7 +422,7 @@ func App_s5c_main_withconfig(connL net.Conn, keyingMaterial [32]byte, ncconfig *
 //	nconnR: 已经建立好加密通道的远程 TCP 连接
 //	reqData: 已经从 connL 读取到的 SOCKS5 请求头数据
 //	localBindAddr: 用于建立 UDP 连接的本地绑定地址（可为 nil）
-func handleUDPProxy(connL net.Conn, keyingMaterial [32]byte, nconnR *secure.NegotiatedConn, ncconfig *AppS5CConfig, reqData []byte, localBindAddr net.Addr, stats_in, stats_out *misc.ProgressStats) int {
+func handleUDPProxy(connL net.Conn, keyingMaterial [32]byte, nconnR *secure.NegotiatedConn, ncconfig *AppS5CConfig, reqData []byte, localBindAddr net.Addr, stats_in, stats_out *termout.ProgressStats) int {
 	ncconfig.Logger.Println("Detected SOCKS5 UDP ASSOCIATE request ...")
 
 	// 1. 将请求原样转发给服务器 (因为需要服务器在远端准备 UDP 资源)

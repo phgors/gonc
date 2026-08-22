@@ -78,7 +78,7 @@ func newSocks5ServerFlagSet(o *socks5ServerOptions) *pflag.FlagSet {
 	return fs
 }
 
-// quoteLegacyValue 按配置管线的命令行切分语法（misc.ParseCommandLine：
+// quoteLegacyValue 按配置管线的命令行切分语法（parseCommandLine：
 // 空白分隔、双引号包裹、反斜杠转义）引用值，使含空格/引号的值完整穿过。
 func quoteLegacyValue(v string) string {
 	if !strings.ContainsAny(v, " 	\"\\") {

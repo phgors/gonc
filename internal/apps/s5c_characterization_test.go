@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // startS5SListener 在回环地址上启动真实的 :s5s 服务端，返回监听地址。
@@ -30,7 +30,7 @@ func startS5SListener(t *testing.T, cfg *AppS5SConfig) string {
 			if err != nil {
 				return
 			}
-			go App_s5s_main_withconfig(conn, [32]byte{}, cfg, misc.NewProgressStats(), misc.NewProgressStats())
+			go App_s5s_main_withconfig(conn, [32]byte{}, cfg, termout.NewProgressStats(), termout.NewProgressStats())
 		}
 	}()
 	return ln.Addr().String()

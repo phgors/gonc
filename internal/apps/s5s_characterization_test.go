@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/misc"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 func newS5STestConfig() *AppS5SConfig {
@@ -32,7 +32,7 @@ func newS5STestConfig() *AppS5SConfig {
 func startS5SOverPipe(t *testing.T, cfg *AppS5SConfig) net.Conn {
 	t.Helper()
 	clientConn, serverConn := net.Pipe()
-	go App_s5s_main_withconfig(serverConn, [32]byte{}, cfg, misc.NewProgressStats(), misc.NewProgressStats())
+	go App_s5s_main_withconfig(serverConn, [32]byte{}, cfg, termout.NewProgressStats(), termout.NewProgressStats())
 	t.Cleanup(func() { clientConn.Close() })
 	return clientConn
 }
