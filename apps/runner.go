@@ -8,36 +8,16 @@ import (
 	"io"
 	"net"
 	"time"
-
-	"github.com/threatexpert/gonc/v2/httpfileshare"
 )
 
 type RunOptions struct {
 	P2PWithLANMode bool
-	HTTPFileSource httpfileshare.FileSource
-	ProgressSink   func(ProgressSnapshot)
 }
 
 // RunNetcat runs the gonc engine from library callers without going through
-// main() or os.Args. It is intentionally thin so mobile integrations can first
-// reuse the battle-tested CLI path, then replace internals module by module.
+// main() or os.Args.
 func RunNetcat(ctx context.Context, console net.Conn, logWriter io.Writer, args []string) int {
 	return RunNetcatWithOptions(ctx, console, logWriter, args, RunOptions{})
-}
-
-func RunNetcatWithProgress(ctx context.Context, console net.Conn, logWriter io.Writer, args []string, progressSink func(ProgressSnapshot)) int {
-	return RunNetcatWithOptions(ctx, console, logWriter, args, RunOptions{ProgressSink: progressSink})
-}
-
-func RunNetcatP2PWithHTTPFileSource(ctx context.Context, console net.Conn, logWriter io.Writer, args []string, source httpfileshare.FileSource) int {
-	return RunNetcatWithOptions(ctx, console, logWriter, args, RunOptions{HTTPFileSource: source})
-}
-
-func RunNetcatP2PWithHTTPFileSourceAndProgress(ctx context.Context, console net.Conn, logWriter io.Writer, args []string, source httpfileshare.FileSource, progressSink func(ProgressSnapshot)) int {
-	return RunNetcatWithOptions(ctx, console, logWriter, args, RunOptions{
-		HTTPFileSource: source,
-		ProgressSink:   progressSink,
-	})
 }
 
 func RunNetcatWithOptions(ctx context.Context, console net.Conn, logWriter io.Writer, args []string, options RunOptions) int {
@@ -83,17 +63,10 @@ func PrepareNetcatConfigWithOptions(ctx context.Context, logWriter io.Writer, ar
 	}
 	config.ctx = ctx
 	config.ConsoleMode = false
-	config.ProgressSink = options.ProgressSink
 	if options.P2PWithLANMode && config.useLAN {
 		return nil, fmt.Errorf("error preparing P2P with LAN mode: -lan selects LAN-only mode")
 	}
 	config.p2pWithLanMode = options.P2PWithLANMode
-	if options.HTTPFileSource != nil {
-		if config.app_mux_Config == nil || config.app_mux_Config.AppMode != "httpserver" {
-			return nil, fmt.Errorf("error preparing P2P HTTP file source: P2P httpserver mode is required")
-		}
-		config.app_mux_Config.HttpFileSource = options.HTTPFileSource
-	}
 
 	return config, nil
 }
@@ -110,8 +83,8 @@ type discardConn struct{}
 func (discardConn) Read(p []byte) (int, error)         { return 0, io.EOF }
 func (discardConn) Write(p []byte) (int, error)        { return len(p), nil }
 func (discardConn) Close() error                       { return nil }
-func (discardConn) LocalAddr() net.Addr                { return dummyAddr("mobile") }
-func (discardConn) RemoteAddr() net.Addr               { return dummyAddr("mobile") }
+func (discardConn) LocalAddr() net.Addr                { return dummyAddr("library") }
+func (discardConn) RemoteAddr() net.Addr               { return dummyAddr("library") }
 func (discardConn) SetDeadline(t time.Time) error      { return nil }
 func (discardConn) SetReadDeadline(t time.Time) error  { return nil }
 func (discardConn) SetWriteDeadline(t time.Time) error { return nil }

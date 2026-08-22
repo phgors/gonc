@@ -27,7 +27,6 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	"github.com/threatexpert/gonc/v2/acl"
 	"github.com/threatexpert/gonc/v2/easyp2p"
-	"github.com/threatexpert/gonc/v2/httpfileshare"
 	"github.com/threatexpert/gonc/v2/misc"
 	"github.com/threatexpert/gonc/v2/netx"
 	"github.com/threatexpert/gonc/v2/secure"
@@ -41,7 +40,6 @@ type AppNetcatConfig struct {
 	ConsoleMode                bool
 	Logger                     *log.Logger
 	LogWriter                  io.Writer
-	ProgressSink               func(ProgressSnapshot)
 	goroutineConnectionCounter int32
 
 	ctx                          context.Context
@@ -61,8 +59,6 @@ type AppNetcatConfig struct {
 	arg_proxyc_Config     *ProxyClientConfig
 	arg_proxyc_Client     *ProxyClient // 预构建的代理客户端（用于链式代理）
 	fallbackRelayMode     bool
-	app_httpserver_args   string
-	app_httpserver_Config *AppHttpServerConfig
 
 	accessControl *acl.ACL
 
@@ -111,9 +107,6 @@ type AppNetcatConfig struct {
 	useIPv4              bool
 	useIPv6              bool
 	useDNS               string
-	runAppFileServ       string
-	runAppFileGet        string
-	downloadSubPath      string
 	appMuxListenMode     bool
 	appMuxListenOn       string
 	appMuxSocksMode      bool
@@ -127,7 +120,6 @@ type AppNetcatConfig struct {
 	featureModulesRun    []string
 	Args                 []string
 	natchecker           bool
-	httpdownload         bool
 	verbose              bool
 	verboseWithTime      bool
 	muxEnabled           bool
@@ -135,16 +127,6 @@ type AppNetcatConfig struct {
 	muxLocalListener     net.Listener
 	dialreadTimeout      int
 	outputLogFile        string
-}
-
-type ProgressSnapshot struct {
-	InBytes   int64
-	OutBytes  int64
-	InBps     float64
-	OutBps    float64
-	Elapsed   int
-	ConnCount int
-	Final     bool
 }
 
 type AppExitError struct {
@@ -243,11 +225,6 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.useIPv4, "4", false, "Forces to use IPv4 addresses only")
 	fs.BoolVar(&config.useIPv6, "6", false, "Forces to use IPv4 addresses only")
 	fs.StringVar(&config.useDNS, "dns", "", "set DNS Server")
-	fs.StringVar(&config.runAppFileServ, "httpserver", "", "(mux tunnel mode)http server root directory")
-	fs.StringVar(&config.runAppFileGet, "download", "", "(mux tunnel mode)Enable directory download; specifies the local path where the remote directory will be saved")
-	fs.StringVar(&config.downloadSubPath, "download-subpath", "", "Remote directory to download (default: /); used together with -download")
-	fs.BoolVar(&config.appMuxListenMode, "httplocal", false, "(mux tunnel mode)local listen mode for remote httpserver")
-	fs.StringVar(&config.appMuxListenOn, "httplocal-port", "", "(mux tunnel mode)local listen port for remote httpserver")
 	fs.BoolVar(&config.appMuxSocksMode, "socks5server", false, "(mux tunnel mode)socks5 server")
 	fs.BoolVar(&config.appMuxLinkAgent, "linkagent", false, "(mux tunnel mode)dual proxy service")
 	fs.StringVar(&config.runAppLink, "link", "", "(mux tunnel mode)\"<L-Config>;<R-Config>\" (e.g. mux link \"1080;1080\")")
@@ -268,18 +245,13 @@ func AppNetcatConfigByArgs(logWriter io.Writer, argv0 string, args []string) (*A
 	fs.BoolVar(&config.keepOpen, "k", false, "alias for -keep-open")
 	fs.BoolVar(&config.appMuxListenMode, "socks5local", false, "(mux tunnel mode)local random port for remote socks5server")
 	fs.StringVar(&config.appMuxListenOn, "socks5local-port", "", "(mux tunnel mode)local listen port for remote socks5server")
-	fs.BoolVar(&config.appMuxListenMode, "browser", false, "alias for -httplocal")
 	fs.StringVar(&config.app_mux_args, ":mux", "-", "enable and config :mux for dynamic service")
 	fs.StringVar(&config.app_s5s_args, ":s5s", "-", "enable and config :s5s for dynamic service")
-	fs.StringVar(&config.app_httpserver_args, ":httpserver", "-", "enable and config :httpserver for dynamic service")
 	fs.BoolVar(&config.natchecker, "nat-checker", false, "detect NAT type and public IP")
-	fs.BoolVar(&config.httpdownload, "http-download", false, "<localDir> <urlPath>; download from gonc's (-httplocal-port) HTTP service")
 
 	//<----- Global flags
 	fs.StringVar(&config.stunSrv, "stunsrv", strings.Join(easyp2p.STUNServers, ","), "STUN server list, comma-separated (e.g. stun1,stun2) or '@<file>' or 'URL<http:// or https://>' with one server per line")
 	fs.StringVar(&config.mqttServers, "mqttsrv", strings.Join(easyp2p.MQTTBrokerServers, ","), "MQTT servers")
-	disableCompress := fs.Bool("no-compress", false, "disable compression for http download")
-	VarhttpDownloadNoCompress = disableCompress
 	fs.StringVar(&easyp2p.TopicExchange, "mqtt-nat-topic", easyp2p.TopicExchange, "")
 	fs.IntVar(&easyp2p.PunchingShortTTL, "punch-short-ttl", easyp2p.PunchingShortTTL, "")
 	fs.IntVar(&easyp2p.PunchingRandomPortCount, "punch-random-count", easyp2p.PunchingRandomPortCount, "")
@@ -592,9 +564,7 @@ func isPlainDial(ncconfig *AppNetcatConfig) bool {
 }
 
 func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
-	if ncconfig.runAppFileServ != "" ||
-		ncconfig.runAppFileGet != "" ||
-		ncconfig.appMuxSocksMode ||
+	if ncconfig.appMuxSocksMode ||
 		ncconfig.appMuxLinkAgent ||
 		ncconfig.appMuxListenMode || ncconfig.appMuxListenOn != "" ||
 		ncconfig.runAppLink != "" ||
@@ -608,40 +578,7 @@ func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
 func configureAppMode(ncconfig *AppNetcatConfig) error {
 	userSpecifiedRunCmd := ncconfig.runCmd != ""
 	appMode := false
-	if ncconfig.runAppFileServ != "" {
-		//使用了-httpserver 的情况，获取多余的参数都当作根目录添加进去。
-		rootPaths := []string{ncconfig.runAppFileServ}
-		if len(ncconfig.Args) > 0 {
-			if ncconfig.autoP2P != "" || //P2P模式
-				(ncconfig.listenMode && ncconfig.localbind != "") { //监听模式，但使用了-local而不是使用多余参数作为监听地址
-				rootPaths = append(rootPaths, ncconfig.Args...)
-				ncconfig.Args = nil
-			}
-		}
-		ncconfig.runCmd = ":mux httpserver"
-		for _, p := range rootPaths {
-			escapedPath := strings.ReplaceAll(p, "\\", "/")
-			ncconfig.runCmd += fmt.Sprintf(" \"%s\"", escapedPath)
-		}
-
-		ncconfig.useMQTTWait = true
-		ncconfig.progressEnabled = true
-		ncconfig.keepOpen = true
-		appMode = true
-	} else if ncconfig.runAppFileGet != "" {
-		escapedPath := strings.ReplaceAll(ncconfig.runAppFileGet, "\\", "/")
-		downloadSubPath := strings.ReplaceAll(ncconfig.downloadSubPath, "\\", "/")
-		ncconfig.runCmd = fmt.Sprintf(":mux httpclient \"%s\"", escapedPath)
-		if downloadSubPath != "" {
-			ncconfig.runCmd += fmt.Sprintf(" \"%s\"", downloadSubPath)
-		}
-		if ncconfig.appMuxListenOn != "" {
-			VarmuxLastListenAddress = ncconfig.appMuxListenOn
-		}
-		ncconfig.useMQTTHello = true
-		ncconfig.keepOpen = true
-		appMode = true
-	} else if ncconfig.appMuxSocksMode {
+	if ncconfig.appMuxSocksMode {
 		ncconfig.runCmd = ":mux socks5"
 		ncconfig.useMQTTWait = true
 		ncconfig.progressEnabled = true
@@ -670,8 +607,8 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 
 	if appMode && userSpecifiedRunCmd {
 		// appMode（-linkagent等） 需要替换runCmd， 如果本来用户配置了-e，则有冲突
-		ncconfig.Logger.Printf("Error: App modes (-httpserver, -linkagent, etc.) cannot be used with -e \n")
-		return fmt.Errorf("app modes (-httpserver, -linkagent, etc.) cannot be used with -e")
+		ncconfig.Logger.Printf("Error: App modes (-socks5server, -linkagent, etc.) cannot be used with -e \n")
+		return fmt.Errorf("app modes (-socks5server, -linkagent, etc.) cannot be used with -e")
 	}
 
 	var err error
@@ -683,9 +620,6 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 		}
 		if err == nil && ncconfig.app_s5s_args != "-" {
 			err = preinitBuiltinAppConfig(ncconfig, ":s5s "+ncconfig.app_s5s_args)
-		}
-		if err == nil && ncconfig.app_httpserver_args != "-" {
-			err = preinitBuiltinAppConfig(ncconfig, ":httpserver "+ncconfig.app_httpserver_args)
 		}
 	}
 	if err != nil {
@@ -738,9 +672,6 @@ func configureAppMode(ncconfig *AppNetcatConfig) error {
 	}
 	if ncconfig.natchecker {
 		ncconfig.featureModulesRun = append(ncconfig.featureModulesRun, "nat-checker")
-	}
-	if ncconfig.httpdownload {
-		ncconfig.featureModulesRun = append(ncconfig.featureModulesRun, "http-download")
 	}
 	return nil
 }
@@ -1786,60 +1717,11 @@ func runFeatureModules(console net.Conn, ncconfig *AppNetcatConfig) int {
 			if ret != 0 {
 				return ret
 			}
-		case "http-download":
-			ret = runHTTPDownload(console, ncconfig)
-			if ret != 0 {
-				return ret
-			}
 		default:
 			ncconfig.Logger.Printf("Unknown feature module: %s\n", module)
 			return 1
 		}
 	}
-	return 0
-}
-
-func runHTTPDownload(console net.Conn, ncconfig *AppNetcatConfig) int {
-	ctx, done := context.WithCancel(context.Background())
-	defer done()
-
-	if len(ncconfig.Args) < 2 {
-		ncconfig.Logger.Printf("not enough arguments\n")
-		ncconfig.Logger.Printf("Usage:\n")
-		ncconfig.Logger.Printf(" -http-download <localDir> <serverURL>\n")
-		return 1
-	}
-	localDir := ncconfig.Args[0]
-	serverURL := ncconfig.Args[1]
-	if !strings.HasPrefix(serverURL, "http://") && !strings.HasPrefix(serverURL, "https://") {
-		ncconfig.Logger.Printf("invalid serverURL, must start with http:// or https://\n")
-		return 1
-	}
-
-	httpcfg := httpfileshare.ClientConfig{
-		ServerURL:              serverURL,
-		LocalDir:               localDir,
-		Concurrency:            2,
-		Resume:                 true,
-		DryRun:                 false,
-		Verbose:                false,
-		LogLevel:               httpfileshare.LogLevelRepair,
-		LoggerOutput:           ncconfig.LogWriter,
-		ProgressOutput:         ncconfig.LogWriter,
-		ProgressUpdateInterval: 1 * time.Second,
-		NoCompress:             *VarhttpDownloadNoCompress,
-	}
-
-	c, err := httpfileshare.NewClient(httpcfg)
-	if err != nil {
-		ncconfig.Logger.Printf("Failed to create HTTP client: %v\n", err)
-		return 1
-	}
-	if err := c.Start(ctx); err != nil {
-		ncconfig.Logger.Printf("Client operation failed: %v\n", err)
-		return 1
-	}
-
 	return 0
 }
 
@@ -1991,17 +1873,6 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 					m := (elapsed % 3600) / 60
 					s := elapsed % 60
 					connCount := atomic.LoadInt32(&ncconfig.goroutineConnectionCounter)
-					if ncconfig.ProgressSink != nil {
-						ncconfig.ProgressSink(ProgressSnapshot{
-							InBytes:   in.TotalBytes,
-							OutBytes:  out.TotalBytes,
-							InBps:     in.SpeedBps,
-							OutBps:    out.SpeedBps,
-							Elapsed:   elapsed,
-							ConnCount: int(connCount),
-						})
-						continue
-					}
 					if connCount > 1 {
 						fmt.Fprintf(ncconfig.LogWriter,
 							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %d | %02d:%02d:%02d\r",
@@ -2029,18 +1900,6 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *misc.ProgressSta
 					in := statsIn.Stats(now, true)
 					out := statsOut.Stats(now, true)
 					elapsed := int(now.Sub(statsIn.StartTime()).Seconds())
-					if ncconfig.ProgressSink != nil {
-						ncconfig.ProgressSink(ProgressSnapshot{
-							InBytes:   in.TotalBytes,
-							OutBytes:  out.TotalBytes,
-							InBps:     in.SpeedBps,
-							OutBps:    out.SpeedBps,
-							Elapsed:   elapsed,
-							ConnCount: int(atomic.LoadInt32(&ncconfig.goroutineConnectionCounter)),
-							Final:     true,
-						})
-						return
-					}
 					h := elapsed / 3600
 					m := (elapsed % 3600) / 60
 					s := elapsed % 60
@@ -2064,7 +1923,6 @@ func usage_full(argv0 string, fs *flag.FlagSet) {
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":mux", "Stream-multiplexing proxy")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5s", "SOCKS5 server")
 	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":s5c", "SOCKS5 client")
-	fmt.Fprintf(fs.Output(), "  %-6s %s\n", ":httpserver", "HTTP file server")
 	fmt.Fprintln(fs.Output(), "")
 	fmt.Fprintln(fs.Output(), "To get help for a built-in command, run:")
 	fmt.Fprintf(fs.Output(), "  %s -e \":s5s -h\" -l 1080\n", argv0)
@@ -2118,10 +1976,6 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 	}
 	if ncconfig.useUNIXdomain && (ncconfig.useIPv6 || ncconfig.useIPv4 || ncconfig.useSTUN || ncconfig.udpProtocol || ncconfig.kcpEnabled || ncconfig.kcpSEnabled || ncconfig.localbind != "" || ncconfig.proxyAddr != "") {
 		ncconfig.Logger.Printf("-U and (-4 -6 -stun -u -kcp -kcps -bind -x) cannot be used together\n")
-		return 1
-	}
-	if ncconfig.runAppFileServ != "" && (ncconfig.appMuxListenMode || ncconfig.appMuxListenOn != "") {
-		ncconfig.Logger.Printf("-httpserver and (-httplocal -download) cannot be used together\n")
 		return 1
 	}
 	if (ncconfig.sslCertFile != "" && ncconfig.sslKeyFile == "") || (ncconfig.sslCertFile == "" && ncconfig.sslKeyFile != "") {
@@ -2188,8 +2042,6 @@ func preinitBuiltinAppConfig(ncconfig *AppNetcatConfig, commandline string) erro
 		}
 	case ":s5c":
 		ncconfig.app_s5c_Config, err = AppS5CConfigByArgs(ncconfig.LogWriter, args[1:])
-	case ":httpserver":
-		ncconfig.app_httpserver_Config, err = AppHttpServerConfigByArgs(ncconfig.LogWriter, args[1:])
 	default:
 		if strings.HasPrefix(builtinApp, ":") {
 			return fmt.Errorf("unknown built-in command: %s", builtinApp)
@@ -2487,16 +2339,6 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 			output = pipeConn.Out
 			defer pipeConn.Close()
 			go App_s5c_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.app_s5c_Config, stats_in, stats_out)
-		} else if builtinApp == ":httpserver" {
-			if ncconfig.app_httpserver_Config == nil {
-				ncconfig.Logger.Printf("Not initialized %s config\n", builtinApp)
-				return 1
-			}
-			pipeConn := misc.NewPipeConn(nconn)
-			input = pipeConn.In
-			output = pipeConn.Out
-			defer pipeConn.Close()
-			go App_HttpServer_main_withconfig(pipeConn, ncconfig.app_httpserver_Config)
 		} else if strings.HasPrefix(builtinApp, ":") {
 			ncconfig.Logger.Printf("Invalid service command: %s\n", builtinApp)
 			return 1

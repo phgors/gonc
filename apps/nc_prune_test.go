@@ -125,6 +125,50 @@ func TestRetainedKcpAndRelayFlagsStillAccepted(t *testing.T) {
 	}
 }
 
+func TestPrunedFileShareFlagsRejected(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"http server -httpserver", []string{"-httpserver", ".", "-p2p", pruneTestKey}},
+		{"download -download", []string{"-download", ".", "-p2p", pruneTestKey}},
+		{"http download module", []string{"-http-download", "dir", "http://127.0.0.1:1/x"}},
+		{"http local -httplocal", []string{"-httplocal", "-p2p", pruneTestKey}},
+		{"browser alias", []string{"-browser", "-p2p", pruneTestKey}},
+		{"builtin :httpserver flag", []string{"-:httpserver", ".", "-p2p", pruneTestKey}},
+		{"-e :httpserver command", []string{"-e", ":httpserver .", "-p2p", pruneTestKey}},
+		{"mux httpclient command", []string{"-e", ":mux httpclient . /x", "-p2p", pruneTestKey}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := AppNetcatConfigByArgs(io.Discard, "gonc", tt.args)
+			if err == nil {
+				t.Fatal("AppNetcatConfigByArgs accepted a pruned file-share flag")
+			}
+		})
+	}
+}
+
+func TestRetainedSocks5TunnelFlagsStillAccepted(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"socks5 server tunnel", []string{"-p2p", pruneTestKey, "-socks5server"}},
+		{"socks5 local entry", []string{"-p2p", pruneTestKey, "-socks5local"}},
+		{"socks5 local entry with port", []string{"-p2p", pruneTestKey, "-socks5local-port", "1080"}},
+		{"linkagent", []string{"-p2p", pruneTestKey, "-linkagent"}},
+		{"link", []string{"-p2p", pruneTestKey, "-link", "1080;none"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := AppNetcatConfigByArgs(io.Discard, "gonc", tt.args); err != nil {
+				t.Fatalf("retained socks5 tunnel flag rejected: %v", err)
+			}
+		})
+	}
+}
+
 func TestRetainedEntriesStillParse(t *testing.T) {
 	tests := []struct {
 		name string

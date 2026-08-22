@@ -17,7 +17,6 @@ import (
 
 	"github.com/hashicorp/yamux"
 	"github.com/threatexpert/gonc/v2/acl"
-	"github.com/threatexpert/gonc/v2/httpfileshare"
 	"github.com/threatexpert/gonc/v2/misc"
 	"github.com/threatexpert/gonc/v2/netx"
 	"github.com/threatexpert/gonc/v2/secure"
@@ -27,10 +26,9 @@ import (
 const DefaultVarMuxKeepAliveTimeout = 30
 
 var (
-	VarmuxEngine                    = "smux"
-	VarmuxLastListenAddress         = ""
-	VarhttpDownloadNoCompress *bool = new(bool)
-	VarMuxKeepAliveTimeout    int   = DefaultVarMuxKeepAliveTimeout
+	VarmuxEngine             = "smux"
+	VarmuxLastListenAddress  = ""
+	VarMuxKeepAliveTimeout   = DefaultVarMuxKeepAliveTimeout
 )
 
 var GlobalPortRegistry sync.Map
@@ -44,13 +42,9 @@ type AppMuxConfig struct {
 	Logger                  *log.Logger
 	Engine                  string
 	AppMode                 string
-	Port                    string   // listen port
-	LinkLocalConf           string   // for mux link L config
-	LinkRemoteConf          string   // for mux link R config
-	HttpServerVDirs         []string // for httpserver
-	HttpFileSource          httpfileshare.FileSource
-	HttpClientDir           string // for httpclient
-	DownloadPath            string
+	Port                    string // listen port
+	LinkLocalConf           string // for mux link L config
+	LinkRemoteConf          string // for mux link R config
 	AccessCtrl              *acl.ACL
 	KeepAliveTimeout        int
 	LinkAgentUpstreamConfig *ProxyClientConfig // for linkagent tunnel upstream
@@ -190,8 +184,6 @@ func App_mux_usage(logWriter io.Writer) {
 	fmt.Fprintln(logWriter, "   :mux socks5")
 	fmt.Fprintln(logWriter, "   :mux linkagent [-x <socks5-proxy>] [-dns <dns-server[:port]>]")
 	fmt.Fprintln(logWriter, "   :mux link <L-Config>;<R-Config> (e.g. mux link s5://127.0.0.1:8000;none)")
-	fmt.Fprintln(logWriter, "   :mux httpserver <rootDir1> <rootDir2>... (serve multiple dirs with virtual paths)")
-	fmt.Fprintln(logWriter, "   :mux httpclient <saveDir> <remotePath>")
 	fmt.Fprintln(logWriter, "   :mux -l listen_port")
 }
 
@@ -286,28 +278,6 @@ func AppMuxConfigByArgs(logWriter io.Writer, args []string) (*AppMuxConfig, erro
 		}
 		config.AppMode = "socks5"
 
-	case "httpserver":
-		config.AppMode = "httpserver"
-		if len(args) < 2 {
-			return nil, fmt.Errorf("usage: :mux httpserver <rootDir> ...(other dirs)")
-		} else {
-			config.HttpServerVDirs = args[1:]
-		}
-		err := validateRootPaths(config.HttpServerVDirs)
-		if err != nil {
-			return nil, err
-		}
-
-	case "httpclient":
-		if len(args) < 2 || len(args) > 3 {
-			return nil, fmt.Errorf("usage: :mux httpclient <saveDir> <remotePath>")
-		}
-		config.AppMode = "httpclient"
-		config.HttpClientDir = args[1]
-		if len(args) == 3 {
-			config.DownloadPath = args[2]
-		}
-
 	default:
 		return nil, fmt.Errorf("invalid arguments for :mux")
 	}
@@ -373,10 +343,6 @@ func handleMuxSession(cfg *MuxSessionConfig) error {
 		return handleSocks5uMode(cfg)
 	case "linkagent":
 		return handleLinkAgentMode(cfg)
-	case "httpserver":
-		return handleHTTPServerMode(cfg)
-	case "httpclient":
-		return handleHTTPClientMode(cfg)
 	default:
 		return fmt.Errorf("unsupported app mode: %s", cfg.AppMode)
 	}
@@ -433,10 +399,9 @@ func parseLinkConfig(conf string) (string, string, url.Values, error) {
 	}
 
 	// "s5" -> 本地 SOCKS5 监听
-	// "raw" -> raw bridge (internal use)
 	// "none" -> no operation (but might carry params)
-	if baseScheme != "s5" && baseScheme != "raw" && baseScheme != "none" {
-		return "", "", nil, fmt.Errorf("unknown scheme '%s', use s5:// or raw://", baseScheme)
+	if baseScheme != "s5" && baseScheme != "none" {
+		return "", "", nil, fmt.Errorf("unknown scheme '%s', use s5://", baseScheme)
 	}
 
 	user := u.User.Username()
@@ -470,9 +435,6 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 	var err error
 	var cert *tls.Certificate
 
-	actualListenAddr := ln.Addr().String()
-	_, actualListenPort, _ := net.SplitHostPort(actualListenAddr)
-
 	// 1. TLS 配置分析
 	if params.Get("_tls") == "1" {
 		cfg.UseTLS = true
@@ -499,11 +461,7 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 		if pp != "v2" {
 			return nil, fmt.Errorf("invalid pp value '%s', only 'v2' is supported", pp)
 		}
-		if scheme == "raw" {
-			muxcfg.Logger.Printf("[link] pp=v2 has no effect on raw scheme, ignored")
-		} else {
-			cfg.ProxyProto = pp
-		}
+		cfg.ProxyProto = pp
 	}
 
 	// 2. Scheme 特定配置分析
@@ -512,11 +470,6 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 		cfg.Username = params.Get("_user")
 		cfg.Password = params.Get("_password")
 		muxcfg.Logger.Printf("[link-s5] Listening on %s\n", ln.Addr().String())
-	case "raw":
-		muxcfg.Logger.Printf("[listen] Listening on %s\n", ln.Addr().String())
-		if params.Get("mode") == "httpserver" {
-			muxcfg.Logger.Printf("You can open http://127.0.0.1:%s in your browser\n", actualListenPort)
-		}
 	}
 
 	return cfg, nil
@@ -565,11 +518,6 @@ func runLinkListener(muxcfg *MuxSessionConfig, session interface{}, ln net.Liste
 		}
 		streamWithCloseWrite := newStreamWrapper(stream, muxSessionRemoteAddr(session), muxSessionLocalAddr(session))
 		defer streamWithCloseWrite.Close()
-
-		if scheme == "raw" {
-			bidirectionalCopy(c, streamWithCloseWrite)
-			return
-		}
 
 		// s5://：由 ServeProxyOnTunnel 与本地应用完成 SOCKS5 握手
 		var proxyHeader []byte
@@ -774,17 +722,12 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 		close(sessionDone)
 	}()
 
-	var scheme string
 	params := make(url.Values)
 
-	if strings.HasPrefix(peerModeStr, "socks5") {
-		scheme = "s5"
-	} else {
-		scheme = "raw"
-		if peerModeStr == "httpserver" {
-			params.Set("mode", "httpserver")
-		}
+	if !strings.HasPrefix(peerModeStr, "socks5") {
+		return fmt.Errorf("unsupported peer mode: %s", peerModeStr)
 	}
+	scheme := "s5"
 
 	ln, err := prepareLocalListener(cfg.Port)
 	if err != nil {
@@ -964,50 +907,6 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 // Legacy & Common Handlers
 // -----------------------------------------------------------------------------
 
-func handleHTTPClientMode(cfg *MuxSessionConfig) error {
-	cfg.Port = "0"
-	serverURL := ""
-	listenAddrChan := make(chan string, 1)
-	ctx, done := context.WithCancel(context.Background())
-	go handleListenMode(cfg, listenAddrChan, done)
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case webHost := <-listenAddrChan:
-		serverURL = fmt.Sprintf("http://%s/", webHost)
-		if cfg.DownloadPath != "" {
-			serverURL += strings.TrimLeft(cfg.DownloadPath, "/")
-		}
-		httpcfg := httpfileshare.ClientConfig{
-			ServerURL:              serverURL,
-			LocalDir:               cfg.HttpClientDir,
-			Concurrency:            2,
-			Resume:                 true,
-			DryRun:                 false,
-			Verbose:                false,
-			LogLevel:               httpfileshare.LogLevelRepair,
-			LoggerOutput:           cfg.Logger.Writer(),
-			ProgressOutput:         cfg.Logger.Writer(),
-			ProgressUpdateInterval: 1 * time.Second,
-			NoCompress:             *VarhttpDownloadNoCompress,
-		}
-
-		c, err := httpfileshare.NewClient(httpcfg)
-		if err != nil {
-			cfg.Logger.Printf("Failed to create HTTP client: %v\n", err)
-			return err
-		}
-		if err := c.Start(ctx); err != nil {
-			cfg.Logger.Printf("Client operation failed: %v\n", err)
-			return err
-		}
-		<-ctx.Done()
-		return ctx.Err()
-	}
-}
-
-// startRemoteStreamAcceptLoop 从 mux session 接受流并处理 SOCKS5 请求
 // expectProxyHeader：握手期协商出"对端是 listener 且开启了 pp=v2"则为 true，
 // 此时每条 stream 在 OK 之后会先收到一个完整的 PROXY v2 头部，本侧需消费并透传到 target。
 func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session interface{}, localbind string, drainOnly bool, expectProxyHeader bool, upstreamConfig *ProxyClientConfig) error {
@@ -1100,37 +999,6 @@ func handleSocks5uMode(cfg *MuxSessionConfig) error {
 	err = startRemoteStreamAcceptLoop(cfg, session, "", false, false, nil)
 	cfg.Logger.Printf("[socks5] finished(%s).", cfg.SessionConn.RemoteAddr().String())
 	return err
-}
-
-func handleHTTPServerMode(cfg *MuxSessionConfig) error {
-	if err := sendHello(cfg.SessionConn, cfg.AppMode); err != nil {
-		return err
-	}
-
-	session, err := createMuxSession(cfg.Engine, cfg.SessionConn, false)
-	if err != nil {
-		return err
-	}
-
-	ln := newMuxListener(session)
-	enableZstd := true
-
-	srvcfg := httpfileshare.ServerConfig{
-		RootPaths:    cfg.HttpServerVDirs,
-		FileSource:   cfg.HttpFileSource,
-		LoggerOutput: cfg.Logger.Writer(),
-		EnableZstd:   enableZstd,
-		Listener:     ln,
-	}
-
-	server, err := httpfileshare.NewServer(srvcfg)
-	if err != nil {
-		cfg.Logger.Fatalf("Failed to create server: %v", err)
-	}
-
-	cfg.Logger.Println("httpserver ready on mux")
-
-	return server.Start()
 }
 
 // supportedCaps 本进程对外宣告的能力位（写进 R 端的 ACK）。新增能力时追加到这里即可。

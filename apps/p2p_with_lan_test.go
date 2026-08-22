@@ -15,33 +15,33 @@ import (
 	"github.com/threatexpert/gonc/v2/secure"
 )
 
-func TestHTTPServerDoesNotEnableP2PWithLANMode(t *testing.T) {
+func TestSocks5ServerDoesNotEnableP2PWithLANMode(t *testing.T) {
 	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
 		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-httpserver", ".",
+		"-socks5server",
 	})
 	if err != nil {
 		t.Fatalf("AppNetcatConfigByArgs: %v", err)
 	}
 	if config.p2pWithLanMode {
-		t.Fatal("P2P HTTP file service enabled p2pWithLanMode without an explicit option")
+		t.Fatal("P2P SOCKS5 service enabled p2pWithLanMode without an explicit option")
 	}
 	if !config.useMQTTWait {
-		t.Fatal("P2P HTTP file service did not retain MQTT wait mode")
+		t.Fatal("P2P SOCKS5 service did not retain MQTT wait mode")
 	}
 }
 
-func TestHTTPServerEnablesP2PWithLANModeWhenExplicit(t *testing.T) {
+func TestSocks5ServerEnablesP2PWithLANModeWhenExplicit(t *testing.T) {
 	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
 		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-		"-httpserver", ".",
+		"-socks5server",
 		"-p2p-with-lan",
 	})
 	if err != nil {
 		t.Fatalf("AppNetcatConfigByArgs: %v", err)
 	}
 	if !config.p2pWithLanMode || !config.useMQTTWait || !config.keepOpen {
-		t.Fatal("explicit -p2p-with-lan did not retain the HTTP server's passive mode")
+		t.Fatal("explicit -p2p-with-lan did not retain the SOCKS5 service's passive mode")
 	}
 }
 
@@ -84,7 +84,7 @@ func TestP2PWithLANUsesActiveApplicationRole(t *testing.T) {
 	config, err := AppNetcatConfigByArgs(io.Discard, "gonc", []string{
 		"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
 		"-p2p-with-lan",
-		"-httplocal",
+		"-socks5local",
 	})
 	if err != nil {
 		t.Fatalf("AppNetcatConfigByArgs: %v", err)
@@ -100,7 +100,7 @@ func TestPrepareNetcatConfigEnablesEmbeddedActiveP2PWithLAN(t *testing.T) {
 		io.Discard,
 		[]string{
 			"-p2p", "A9f#K2m!Q7x@L4v$R8p%T6z",
-			"-httplocal",
+			"-socks5local",
 		},
 		RunOptions{P2PWithLANMode: true},
 	)
