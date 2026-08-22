@@ -98,9 +98,9 @@ func assertDerivedBehavior(t *testing.T, newC, oldC *apps.AppNetcatConfig) {
 	}
 }
 
-// assertP2PConfigsEquivalent 逐一深比较两份配置的全部字段（跳过清单见上），
+// assertConfigsEquivalent 逐一深比较两份配置的全部字段（跳过清单见上），
 // 私有字段经反射读取。同一解析管线对相同输入产出等值结构。
-func assertP2PConfigsEquivalent(t *testing.T, newC, oldC *apps.AppNetcatConfig) {
+func assertConfigsEquivalent(t *testing.T, newC, oldC *apps.AppNetcatConfig) {
 	t.Helper()
 	typ := reflect.TypeOf(*newC)
 	newV := reflect.ValueOf(newC).Elem()
@@ -187,7 +187,7 @@ func TestP2PSubcommandEquivalentToLegacy(t *testing.T) {
 				t.Fatalf("legacy entry parse %v: %v", tc.old, err)
 			}
 
-			assertP2PConfigsEquivalent(t, newConfig, oldConfig)
+			assertConfigsEquivalent(t, newConfig, oldConfig)
 		})
 	}
 }

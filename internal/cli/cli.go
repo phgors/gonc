@@ -40,9 +40,19 @@ func Execute(args []string) int {
 	return apps.App_Netcat_main(&misc.ConsoleIO{}, args)
 }
 
+// runViaLegacyArgs 是子命令共用的执行路径：翻译为旧旗标后经同一解析与执行管线。
+func runViaLegacyArgs(cmd *cobra.Command, legacy []string) error {
+	config, err := apps.AppNetcatConfigByArgs(cmd.ErrOrStderr(), "gonc", legacy)
+	if err != nil {
+		return err
+	}
+	console := &misc.ConsoleIO{}
+	return &apps.AppExitError{Code: apps.RunParsed(console, config)}
+}
+
 func isSubcommand(first string) bool {
 	switch first {
-	case "p2p":
+	case "p2p", "socks5", "nat-check":
 		return true
 	}
 	return false
@@ -59,6 +69,8 @@ func NewRootCommand() *cobra.Command {
 以会话密钥相认的双方直连（必要时中继），并在其上承载隧道化的 SOCKS5 代理。`,
 	}
 	root.AddCommand(newP2PCommand())
+	root.AddCommand(newSocks5Command())
+	root.AddCommand(newNatCheckCommand())
 	root.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
 			return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
@@ -98,7 +110,10 @@ type flagGroup struct {
 }
 
 // flagGroupOrder 定义组标题的展示顺序；未注解分组的旗标归入「其它」并置于最后。
-var flagGroupOrder = []string{"会合与发现:", "加密与传输:", "链路隧道:", "状态与输出:"}
+var flagGroupOrder = []string{
+	"会合与发现:", "加密与传输:", "链路隧道:", "状态与输出:",
+	"服务能力:", "监听与加密:", "代理:", "探测:",
+}
 
 // groupFlagTitles 把注解里的组名映射为展示标题。
 var groupFlagTitles = map[string]string{
@@ -106,6 +121,10 @@ var groupFlagTitles = map[string]string{
 	"crypto":     "加密与传输:",
 	"tunnel":     "链路隧道:",
 	"status":     "状态与输出:",
+	"service":    "服务能力:",
+	"listener":   "监听与加密:",
+	"proxy":      "代理:",
+	"probe":      "探测:",
 }
 
 // groupFlagsByAnnotation 按旗标的 group 注解聚合渲染；组间按 flagGroupOrder

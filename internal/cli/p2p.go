@@ -7,9 +7,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/threatexpert/gonc/v3/internal/apps"
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/misc"
 )
 
 // p2pOptions 收集 p2p 子命令的旗标值。
@@ -191,13 +189,7 @@ session-key 支持：
   gonc p2p @psk.txt --lan                # 同网段直连`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			legacy := o.legacyArgs(cmd.Flags(), args[0])
-			config, err := apps.AppNetcatConfigByArgs(cmd.ErrOrStderr(), "gonc", legacy)
-			if err != nil {
-				return err
-			}
-			console := &misc.ConsoleIO{}
-			return &apps.AppExitError{Code: apps.RunParsed(console, config)}
+			return runViaLegacyArgs(cmd, o.legacyArgs(cmd.Flags(), args[0]))
 		},
 	}
 	cmd.Flags().AddFlagSet(newP2PFlagSet(&o))
