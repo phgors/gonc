@@ -85,6 +85,46 @@ func TestServiceModeRejected(t *testing.T) {
 	}
 }
 
+func TestPrunedBridgeAndPortRotateFlagsRejected(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"kcp bridge -kcpbr", []string{"-kcpbr", "-p2p", pruneTestKey, "-socks5server"}},
+		{"port rotate -port-rotate", []string{"-port-rotate", "-p2p", pruneTestKey, "-socks5server"}},
+		{"builtin :pr flag", []string{"-:pr", "1080", "-p2p", pruneTestKey}},
+		{"builtin :br flag", []string{"-:br", "1080", "-p2p", pruneTestKey}},
+		{"-e :pr command", []string{"-e", ":pr 1080", "-p2p", pruneTestKey}},
+		{"-e :br command", []string{"-e", ":br -u 127.0.0.1 1080", "-p2p", pruneTestKey}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := AppNetcatConfigByArgs(io.Discard, "gonc", tt.args)
+			if err == nil {
+				t.Fatal("AppNetcatConfigByArgs accepted a pruned bridge/port-rotate flag")
+			}
+		})
+	}
+}
+
+func TestRetainedKcpAndRelayFlagsStillAccepted(t *testing.T) {
+	// -kcp（协商层 KCP 传输）与 -x/-x2（代理与中继回退）不在裁剪之列。
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"kcp transport", []string{"-kcp", "-p2p", pruneTestKey}},
+		{"relay fallback -x with -x2", []string{"-p2p", pruneTestKey, "-u", "-x", "socks5://127.0.0.1:1080", "-x2", "socks5://127.0.0.1:1081"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := AppNetcatConfigByArgs(io.Discard, "gonc", tt.args); err != nil {
+				t.Fatalf("retained flag rejected: %v", err)
+			}
+		})
+	}
+}
+
 func TestRetainedEntriesStillParse(t *testing.T) {
 	tests := []struct {
 		name string
