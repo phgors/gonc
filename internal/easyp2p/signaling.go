@@ -18,13 +18,19 @@ import (
 )
 
 const (
-	signalNoPreferredBroker      = -1
-	signalPublishSettleWindow    = 500 * time.Millisecond
+	signalNoPreferredBroker = -1 // 无定向 broker（风暴发布到全部）
+	// signalPublishSettleWindow 无定向发布时等待足够成功的收敛窗口。
+	signalPublishSettleWindow = 500 * time.Millisecond
+	// signalPublishPreferredWindow 定向发布（单 broker）的收敛窗口。
 	signalPublishPreferredWindow = 800 * time.Millisecond
-	signalPublishKeepAlive       = 5 * time.Second
-	signalPublishTickerInterval  = 2 * time.Second
+	// signalPublishKeepAlive 匹配成功后后台保活发布的持续时长。
+	signalPublishKeepAlive = 5 * time.Second
+	// signalPublishTickerInterval 保活发布的节奏。
+	signalPublishTickerInterval = 2 * time.Second
 )
 
+// signalPublishBurstDelays 是交换开始时的发布风暴延迟表
+// （200ms/800ms/2s 各补发一轮，对抗订阅尚未就绪的竞态）。
 var signalPublishBurstDelays = []time.Duration{
 	200 * time.Millisecond,
 	800 * time.Millisecond,
@@ -52,11 +58,13 @@ type signalTransport interface {
 	subscribedBrokers(topic string) int
 }
 
+// signalRecvPayload 是一条到达的信令消息及其 broker 序号。
 type signalRecvPayload struct {
 	data  string
 	index int
 }
 
+// signalWaiter 是一次 exchange 的等待方：自过滤载荷、匹配判定与结果通道。
 type signalWaiter struct {
 	selfPayload string
 	handler     func(string) (bool, error)
@@ -76,6 +84,7 @@ type signalCore struct {
 	pending map[string]signalRecvPayload
 }
 
+// newSignalCore 构造信令编排核心（prefix 为日志前缀，如 "[MQTT] "）。
 func newSignalCore(ctx context.Context, transport signalTransport, logWriter io.Writer, prefix string) *signalCore {
 	if logWriter == nil {
 		logWriter = io.Discard
@@ -89,10 +98,13 @@ func newSignalCore(ctx context.Context, transport signalTransport, logWriter io.
 	}
 }
 
+// prepareTopic 订阅 salt+uid 派生的信令主题（转发给具体传输）。
 func (c *signalCore) prepareTopic(ctx context.Context, topicSalt, sessionUid string) error {
 	return c.transport.subscribeTopic(ctx, topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid), 1)
 }
 
+// addWaiter 注册等待方并重放该主题的 pending 消息（先到后订阅不丢消息）；
+// 返回注销函数。
 func (c *signalCore) addWaiter(topic string, waiter *signalWaiter) func() {
 	c.mu.Lock()
 	if c.waiters[topic] == nil {
@@ -119,6 +131,8 @@ func (c *signalCore) addWaiter(topic string, waiter *signalWaiter) func() {
 	}
 }
 
+// dispatchMessage 把到达的消息分发给主题的全部等待方；无等待方时
+// 存入 pending 供后到的等待方重放。
 func (c *signalCore) dispatchMessage(topic string, index int, data string) {
 	c.mu.Lock()
 	waitersMap := c.waiters[topic]
@@ -141,6 +155,8 @@ func (c *signalCore) dispatchMessage(topic string, index int, data string) {
 	}
 }
 
+// deliverMessage 投递单条消息：过滤自己的回声，handler 判定不匹配即
+// 丢弃，匹配则送入等待方通道（非阻塞，等待方只收第一条）。
 func (c *signalCore) deliverMessage(waiter *signalWaiter, topic string, index int, data string) {
 	if data == waiter.selfPayload {
 		return
@@ -164,6 +180,14 @@ func (c *signalCore) deliverMessage(waiter *signalWaiter, topic string, index in
 	}
 }
 
+// exchange 是信令交换的编排核心：订阅 → 按形态发布（burst 风暴 + 保活
+// ticker 的后台发布器）→ 等待匹配消息或超时/取消。
+//
+// 上游: MQTT_SecureExchangeWithSession（加密交换）与各 adapter 的 exchange
+// 下游: signalTransport.subscribeTopic/publishTopic · addWaiter/dispatchMessage
+// 不变量: 自载荷一律过滤（多 broker 回声不误配）；匹配成功后仍保活发布
+//
+//	keepAlive 时长，让慢一拍的对端也能收到
 func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, keepAlive bool, err error) {
 	var qos byte = 1
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)

@@ -6,16 +6,16 @@ package easyp2p
 
 // SessionPlanInput 是一次 P2P 会话的候选决胜输入（两端各自构造，互为镜像）。
 type SessionPlanInput struct {
-	LocalAddresses                 []PunchingAddressInfo
-	RemoteAddresses                []PunchingAddressInfo
-	PeerSupportsLANProbe           bool
-	PeerSupportsCanonicalLANProbe  bool
-	LocalSupportsMultiExitUDPPunch bool
-	PeerSupportsMultiExitUDPPunch  bool
-	LocalPublicIPv4Count           int
-	LocalPublicIPv6Count           int
-	RemotePublicIPv4Count          int
-	RemotePublicIPv6Count          int
+	LocalAddresses                 []PunchingAddressInfo // 本端 STUN 探测地址
+	RemoteAddresses                []PunchingAddressInfo // 对端交换来的地址
+	PeerSupportsLANProbe           bool                  // 对端支持 LAN 直连探测
+	PeerSupportsCanonicalLANProbe  bool                  // 对端支持方向无关的探测候选挑选
+	LocalSupportsMultiExitUDPPunch bool                  // 本端支持多出口 UDP 并行打洞
+	PeerSupportsMultiExitUDPPunch  bool                  // 对端支持多出口 UDP 并行打洞
+	LocalPublicIPv4Count           int                   // 本端公网 IPv4 出口数
+	LocalPublicIPv6Count           int                   // 本端公网 IPv6 出口数
+	RemotePublicIPv4Count          int                   // 对端公网 IPv4 出口数
+	RemotePublicIPv6Count          int                   // 对端公网 IPv6 出口数
 }
 
 // SessionPlan 是规划出的候选列表。

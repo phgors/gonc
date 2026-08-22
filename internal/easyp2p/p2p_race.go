@@ -50,8 +50,10 @@ type RaceWinner[T any] struct {
 	Cancel func()
 }
 
+// raceRetryInterval 是可重试路径失败后的重试间隔。
 var raceRetryInterval = 10 * time.Second
 
+// raceResult 是 worker 交付的单条结果：连接或终局错误。
 type raceResult[T any] struct {
 	path  RacePath[T]
 	value T
@@ -73,6 +75,7 @@ type raceGroup[T any] struct {
 	inFlight map[string]context.CancelCauseFunc
 }
 
+// newRaceGroup 构造竞速组（inFlight 登记各路径在途拨号的取消函数）。
 func newRaceGroup[T any](ctx context.Context, logger *log.Logger) *raceGroup[T] {
 	return &raceGroup[T]{
 		ctx:      ctx,
@@ -81,6 +84,7 @@ func newRaceGroup[T any](ctx context.Context, logger *log.Logger) *raceGroup[T] 
 	}
 }
 
+// arm 登记路径本轮拨号的取消函数，并取消其上一轮的在途拨号。
 func (g *raceGroup[T]) arm(name string, cancel context.CancelCauseFunc) {
 	g.mu.Lock()
 	previous := g.inFlight[name]
@@ -92,6 +96,7 @@ func (g *raceGroup[T]) arm(name string, cancel context.CancelCauseFunc) {
 	}
 }
 
+// disarm 注销路径的在途拨号（拨号已自然结束）。
 func (g *raceGroup[T]) disarm(name string, cancel context.CancelCauseFunc) {
 	g.mu.Lock()
 	if g.inFlight[name] != nil {
@@ -100,6 +105,7 @@ func (g *raceGroup[T]) disarm(name string, cancel context.CancelCauseFunc) {
 	g.mu.Unlock()
 }
 
+// supersedeOthers 以类型化原因取消除胜者外全部在途拨号。
 func (g *raceGroup[T]) supersedeOthers(winner string) {
 	g.mu.Lock()
 	cancels := make([]context.CancelCauseFunc, 0, len(g.inFlight))
@@ -117,11 +123,14 @@ func (g *raceGroup[T]) supersedeOthers(winner string) {
 	}
 }
 
+// isSuperseded 判断错误（或取消原因）是否为竞速被取代。
 func isSuperseded(err error) bool {
 	var superseded *CandidateSupersededError
 	return errors.As(err, &superseded)
 }
 
+// run 是单条路径的 worker 主循环：拨号 → 被取代则立即重来 → 成功则交付
+// → 失败按 Retry 决定重试或终局退出。
 func (g *raceGroup[T]) run(path RacePath[T], results chan raceResult[T]) {
 	for {
 		if g.ctx.Err() != nil {

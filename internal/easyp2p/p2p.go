@@ -33,6 +33,8 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
+// DefaultPunchingShortTTL 是 UDP 打洞短 TTL 探测包的默认跳数上限
+// （每会话设置可覆盖，见 settings.go）。
 const DefaultPunchingShortTTL = 5
 
 // TopicDesc_Signal 信令客户端 ID 的用途标记（原包级 var，随去全局化转为常量；
@@ -44,37 +46,41 @@ const (
 	CapMultiExitUDPPunch = "multi-exit-udp-punch"
 )
 
-// P2PSessionContext 描述一次打洞会话的全局上下文（所有候选共享）
+// P2PSessionContext 描述一次打洞会话的全局上下文（所有候选共享）。
 type P2PSessionContext struct {
-	SharedKey             [32]byte
-	Signal                SignalingSession
-	LocalBindIP           string
-	LocalPublicIPv4Count  int // 本端公网IPv4出口数量，用于调整打洞策略
-	LocalPublicIPv6Count  int
-	RemotePublicIPv4Count int
-	RemotePublicIPv6Count int
-	RelayAvailable        bool
-	LocalCaps             []string
-	RemoteCaps            []string
+	SharedKey             [32]byte         // ECDHE 派生的会话共享密钥
+	Signal                SignalingSession // 本次会话复用的信令会话
+	LocalBindIP           string           // 本地绑定 IP（可空）
+	LocalPublicIPv4Count  int              // 本端公网IPv4出口数量，用于调整打洞策略
+	LocalPublicIPv6Count  int              // 本端公网 IPv6 出口数量
+	RemotePublicIPv4Count int              // 对端公网 IPv4 出口数量
+	RemotePublicIPv6Count int              // 对端公网 IPv6 出口数量
+	RelayAvailable        bool             // 两侧任一存在可用中继出口
+	LocalCaps             []string         // 本端能力列表
+	RemoteCaps            []string         // 对端能力列表（版本协商）
 }
 
+// P2PAddressInfo 是一条可尝试的打洞候选：同一网络协议下本端与对端
+// 地址的两两配对（经地址交换后派生）。
 type P2PAddressInfo struct {
-	Network                  string
-	LocalLAN                 string
-	LocalNAT                 string
-	LocalNATType             string
-	RemoteLAN                string
-	RemoteNAT                string
-	RemoteNATType            string
-	LANProbeOnly             bool
+	Network                  string   // 网络协议（tcp/tcp4/tcp6/udp/udp4/udp6）
+	LocalLAN                 string   // 本端局域网地址
+	LocalNAT                 string   // 本端 NAT 公网映射地址
+	LocalNATType             string   // 本端 NAT 类型（easy/hard/symm/relay）
+	RemoteLAN                string   // 对端局域网地址
+	RemoteNAT                string   // 对端 NAT 公网映射地址
+	RemoteNATType            string   // 对端 NAT 类型
+	LANProbeOnly             bool     // 仅 LAN 直连探测候选（公网打洞被策略排除）
 	RemoteUDP4NATAlternative []string // 对端的其他UDP4 NAT地址（多出口IP并行打洞用）
 }
 
+// securePayload 是信令信道的 AES-GCM 加密封包（nonce 与密文均 base64）。
 type securePayload struct {
 	Nonce string `json:"nonce"`
 	Data  string `json:"data"`
 }
 
+// UnRetryableError 包装"不应再重试"的失败：规划器见到它即放弃该候选。
 type UnRetryableError struct {
 	Err error
 }
@@ -87,6 +93,7 @@ func (e UnRetryableError) Unwrap() error {
 	return e.Err
 }
 
+// WrapUnRetryable 把错误标记为不可重试（nil 安全）。
 func WrapUnRetryable(err error) error {
 	if err == nil {
 		return nil
@@ -94,11 +101,13 @@ func WrapUnRetryable(err error) error {
 	return UnRetryableError{Err: err}
 }
 
+// IsUnRetryable 判断错误链中是否含不可重试标记。
 func IsUnRetryable(err error) bool {
 	var target UnRetryableError
 	return err != nil && errors.As(err, &target)
 }
 
+// p2pLogger 构造统一 [P2P] 前缀的日志器（nil writer 归一为 io.Discard）。
 func p2pLogger(logWriter io.Writer) *log.Logger {
 	if logWriter == nil {
 		logWriter = io.Discard
@@ -106,10 +115,13 @@ func p2pLogger(logWriter io.Writer) *log.Logger {
 	return termout.NewLog(logWriter, "[P2P] ", log.LstdFlags|log.Lmsgprefix)
 }
 
+// p2pLogf 以 [P2P] 前缀打一行日志。
 func p2pLogf(logWriter io.Writer, format string, args ...any) {
 	p2pLogger(logWriter).Printf(format, args...)
 }
 
+// encryptAES 以 AES-GCM 加密并封包为 base64 的 securePayload
+// （信令信道全部载荷的统一加密封套）。
 func encryptAES(key, plaintext []byte) (*securePayload, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -131,6 +143,7 @@ func encryptAES(key, plaintext []byte) (*securePayload, error) {
 	}, nil
 }
 
+// decryptAES 解开 encryptAES 的封包（先 base64 再 GCM 认证解密）。
 func decryptAES(key []byte, payload *securePayload) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -153,6 +166,8 @@ func decryptAES(key []byte, payload *securePayload) ([]byte, error) {
 	return gcm.Open(nil, nonce, ciphertext, nil)
 }
 
+// CalculateMD5 计算输入的 MD5 十六进制摘要（仅作非安全用途指纹，
+// 如 topic 与候选排序的确定性 tiebreaker）。
 func CalculateMD5(input string) string {
 	// 计算 MD5 哈希
 	hash := md5.Sum([]byte(input))
@@ -160,6 +175,7 @@ func CalculateMD5(input string) string {
 	return hex.EncodeToString(hash[:])
 }
 
+// deriveKeyForTopic 从 salt+uid 派生 topic 后缀（16 位 hex，非密钥用途）。
 func deriveKeyForTopic(salt, uid string) string {
 	h := sha256.New()
 	h.Write([]byte(salt))
@@ -167,6 +183,8 @@ func deriveKeyForTopic(salt, uid string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+// deriveKeyForPayload 派生打洞载荷指纹：ascii 输出 8 位 hex，否则输出
+// 原始 8 字节——UDP/TCP 打洞包内容的识别依据，非加密用途。
 func deriveKeyForPayload(uid string, ascii bool) string {
 	h := sha256.New()
 	h.Write([]byte("gonc-p2p-payload"))
@@ -178,6 +196,8 @@ func deriveKeyForPayload(uid string, ascii bool) string {
 	}
 }
 
+// deriveKey 以固定域分隔符组合 salt+uid 派生 32 字节 AES 密钥
+// （信令信道对称加密的密钥材料）。
 func deriveKey(salt, uid string) [32]byte {
 	salt0 := "nc-p2p-tool"
 	h := sha256.New()
@@ -188,12 +208,19 @@ func deriveKey(salt, uid string) [32]byte {
 }
 
 const (
-	EXMODE_mutual   int = 0
+	// EXMODE_mutual 双向交换：双方各发各收，任一方先到即配对。
+	EXMODE_mutual int = 0
+	// EXMODE_waitOnly 只收不发（等待会合形态）。
 	EXMODE_waitOnly int = 1
 
+	// exmodePublishOnly 只发不收（单向发布 ACK 类消息）。
 	exmodePublishOnly int = 2
 )
 
+// MQTT_SecureExchangeWithSession 在信令信道上完成一次 AES-GCM 加密的
+// 交换 / 等待 / 发布（形态由 exmode 决定）：加密密钥与 topic 后缀均由
+// sessionUid 绑定派生，messageFilter 在解密后筛选预期消息。
+// 返回对端载荷与命中的 broker 序号。
 func MQTT_SecureExchangeWithSession[T any](ctx context.Context, signal SignalingSession, exmode int, sendData any, topicSalt, sessionUid string, timeout time.Duration, messageFilter func(T) (bool, error)) (recvData T, recvIndex int, err error) {
 	var zero T
 	if signal == nil {
@@ -242,6 +269,8 @@ func MQTT_SecureExchangeWithSession[T any](ctx context.Context, signal Signaling
 	return remotePayload, srvIndex, err
 }
 
+// mqttSecurePublishWithSession 在信令信道上单向发布一条加密消息
+// （preferredBrokerIndex 可定向到此前命中的 broker）。
 func mqttSecurePublishWithSession(ctx context.Context, signal SignalingSession, sendData any, topicSalt, sessionUid string, timeout time.Duration, preferredBrokerIndex int) (int, error) {
 	if signal == nil {
 		return -1, fmt.Errorf("nil MQTT signal session")
@@ -255,11 +284,13 @@ func mqttSecurePublishWithSession(ctx context.Context, signal SignalingSession, 
 	return srvIndex, err
 }
 
+// topicFromSaltAndSessionUid 拼出会话设置前缀 + salt 派生后缀的完整 topic。
 func topicFromSaltAndSessionUid(ctx context.Context, topicSalt, sessionUid string) string {
 	return SessionSettingsFromContext(ctx).TopicExchange + deriveKeyForTopic(topicSalt, sessionUid)
 }
 
-// no longer than 23 characters
+// MQTT_GenerateClientID 生成信令客户端 ID（不超过 23 字符，MQTT 3.1 限制）：
+// 用途标记 + topic 派生前 8 位 + 种子随机 8 位。
 func MQTT_GenerateClientID(topicDesc, sessionUid string, seed int64) string {
 	if seed == 0 {
 		seed = secure.MakeSeed()
@@ -271,6 +302,8 @@ func MQTT_GenerateClientID(topicDesc, sessionUid string, seed int64) string {
 	return fmt.Sprintf("%s-%s-%s", topicDesc[:2], clientID_L8, uidNano_L8)
 }
 
+// PunchingAddressInfo 是 STUN 探测得到的一个网络出口描述（LAN/NAT 地址
+// 与 NAT 类型），地址交换的载荷单元。
 type PunchingAddressInfo struct {
 	Network string `json:"network"` // 网络名称, 例如 "tcp", "udp"
 	NatType string `json:"nattype"` // NAT 类型
@@ -278,6 +311,8 @@ type PunchingAddressInfo struct {
 	Nat     string `json:"nat"`     // 公网地址
 }
 
+// exchangeAddressPayload 是地址交换的加密载荷：地址列表、ECDHE 公钥与
+// 能力列表（老版本对端自动忽略未知字段）。
 type exchangeAddressPayload struct {
 	// 地址信息列表
 	Addresses []PunchingAddressInfo `json:"addrs"`
@@ -287,8 +322,10 @@ type exchangeAddressPayload struct {
 	Caps []string `json:"caps,omitempty"`
 }
 
+// RelayPacketConn 把 SOCKS5 中继的 UDP 会话包装成 PacketConn 参与打洞。
 type RelayPacketConn struct {
 	net.PacketConn
+	// FallbackMode 置位表示该中继仅在穿透失败后的回退场景启用。
 	FallbackMode bool
 }
 
@@ -302,12 +339,18 @@ func hasCap(caps []string, cap string) bool {
 	return false
 }
 
+// lanProbeCandidate 是被降级为"仅 LAN 探测"的候选及其两端原始顺序
+// （用于确定性挑选）。
 type lanProbeCandidate struct {
 	info        *P2PAddressInfo
 	localOrder  int
 	remoteOrder int
 }
 
+// buildBaseP2PCandidates 把本端与对端地址按同网络协议两两配对成候选并
+// 按双方 NAT 类型剪枝：TCP 且双侧均非 easy 的组合不可打，symm×symm 与
+// 非同网的例外降级为仅 LAN 探测候选（需对端支持且双侧皆私网地址）。
+// 返回常规候选、LAN 探测候选与是否存在共同网络。
 func buildBaseP2PCandidates(localAddresses, remoteAddresses []PunchingAddressInfo, peerSupportsLANProbe bool) (
 	finalResults []*P2PAddressInfo,
 	lanProbeCandidates []lanProbeCandidate,
@@ -378,6 +421,8 @@ func buildBaseP2PCandidates(localAddresses, remoteAddresses []PunchingAddressInf
 	return finalResults, lanProbeCandidates, haveCommonNetwork
 }
 
+// canonicalLANProbeCandidateKey 生成方向无关的候选键：两端各自计算得到
+// 同一键，取代旧版"按对端顺序"的挑选（需对端能力协商支持）。
 func canonicalLANProbeCandidateKey(info *P2PAddressInfo) string {
 	localEndpoint := info.LocalNATType + "\x00" + info.LocalLAN + "\x00" + info.LocalNAT
 	remoteEndpoint := info.RemoteNATType + "\x00" + info.RemoteLAN + "\x00" + info.RemoteNAT
@@ -387,6 +432,8 @@ func canonicalLANProbeCandidateKey(info *P2PAddressInfo) string {
 	return info.Network + "\x00" + localEndpoint + "\x00" + remoteEndpoint
 }
 
+// selectLANProbeCandidate 选出唯一的 LAN 探测候选：对端支持规范化挑选时
+// 按 canonical 键取最小，否则回退到按对端优先的顺序挑选。
 func selectLANProbeCandidate(candidates []lanProbeCandidate, peerSupportsCanonical bool) *P2PAddressInfo {
 	if len(candidates) == 0 {
 		return nil
@@ -414,10 +461,14 @@ func selectLANProbeCandidate(candidates []lanProbeCandidate, peerSupportsCanonic
 	return selected
 }
 
+// DetectNATAddressInfo 是 DetectNATAddressInfoContext 的后台上下文便捷形态。
 func DetectNATAddressInfo(networks []string, bind string, relayConn *RelayPacketConn, logWriter io.Writer) ([]PunchingAddressInfo, []*STUNResult, error) {
 	return DetectNATAddressInfoContext(context.Background(), networks, bind, relayConn, logWriter)
 }
 
+// DetectNATAddressInfoContext 经 STUN 探测各网络的公网出口与 NAT 类型；
+// relayConn 非 nil 时经中继探测，其 FallbackMode 下先直连后中继两轮
+// 探测合并。中继侧结果的 NatType 标记为 "relay" 参与后续规划。
 func DetectNATAddressInfoContext(ctx context.Context, networks []string, bind string, relayConn *RelayPacketConn, logWriter io.Writer) ([]PunchingAddressInfo, []*STUNResult, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, nil, cause
@@ -495,10 +546,23 @@ func DetectNATAddressInfoContext(ctx context.Context, networks []string, bind st
 	return Addresses, allResults, err
 }
 
+// Do_autoP2PEx 是 Do_autoP2PEx2 的后台上下文便捷形态（自建信令会话）。
 func Do_autoP2PEx(networks []string, sessionUid string, timeout time.Duration, needSharedKey bool, relayConn *RelayPacketConn, logWriter io.Writer) ([]*P2PAddressInfo, *P2PSessionContext, error) {
 	return Do_autoP2PEx2(context.Background(), networks, "", sessionUid, timeout, needSharedKey, relayConn, logWriter, nil)
 }
 
+// Do_autoP2PEx2 完成一次完整的地址交换与会话上下文构建：STUN 探测本端
+// 出口 → 加密交换地址/公钥/能力 → ECDHE 派生共享密钥 → 规划器剪枝出
+// 有序候选列表。
+//
+// 上游: Easy_P2P_MPWithOptions（主循环的地址准备阶段）
+// 下游: DetectNATAddressInfoContext · MQTT_SecureExchangeWithSession →
+//
+//	PlanSession → SortP2PAddressInfos
+//
+// 不变量: signal 由调用方传入时生命周期归调用方，本函数自建的会话
+//
+//	返回前必须 Close；两侧无共同网络或无可用 NAT 组合即报错
 func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid string, timeout time.Duration, needSharedKey bool, relayConn *RelayPacketConn, logWriter io.Writer, signal SignalingSession) ([]*P2PAddressInfo, *P2PSessionContext, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, nil, cause
@@ -646,6 +710,7 @@ func Do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 	return SortP2PAddressInfos(finalResults), sessCtx, nil
 }
 
+// Do_autoP2P 单网络便捷形态：交换地址并返回首个（最高优先级）候选。
 func Do_autoP2P(network string, sessionUid string, stunServers, brokerServers []string, timeout time.Duration, needSharedKey bool, logWriter io.Writer) (*P2PAddressInfo, *P2PSessionContext, error) {
 	p2pInfos, sessCtx, err := Do_autoP2PEx([]string{network}, sessionUid, timeout, needSharedKey, nil, logWriter)
 	if err != nil {
@@ -655,6 +720,7 @@ func Do_autoP2P(network string, sessionUid string, stunServers, brokerServers []
 	return p2pInfos[0], sessCtx, nil
 }
 
+// addressesPrint 逐行打印出口地址清单（LAN 与 NAT 相同时合并显示）。
 func addressesPrint(logWriter io.Writer, Addresses []PunchingAddressInfo) {
 	for _, info := range Addresses {
 		net := info.Network
@@ -669,7 +735,7 @@ func addressesPrint(logWriter io.Writer, Addresses []PunchingAddressInfo) {
 	}
 }
 
-// 提取 IP（去掉端口）
+// extractIP 提取地址串的 IP 部分（去掉端口）。
 func extractIP(addr string) string {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -682,6 +748,7 @@ func extractIP(addr string) string {
 	return host
 }
 
+// IsPeerSameLAN 判断连接的对端是否与本端同网段（取连接两侧 IP 比较）。
 func IsPeerSameLAN(conn net.Conn) bool {
 	localIP, _, err := net.SplitHostPort(conn.LocalAddr().String())
 	if err != nil {
@@ -694,6 +761,8 @@ func IsPeerSameLAN(conn net.Conn) bool {
 	return IsSameLAN(localIP, remoteIP)
 }
 
+// IsSameLAN 判断两个 IP 是否同网段：环回互通；IPv4 按私有段类别或
+// 前 24 位；IPv6 按私有时前 64 位前缀。
 func IsSameLAN(ip1, ip2 string) bool {
 	parsed1 := net.ParseIP(ip1)
 	parsed2 := net.ParseIP(ip2)
@@ -742,6 +811,8 @@ func IsSameLAN(ip1, ip2 string) bool {
 	return false
 }
 
+// CompareP2PAddresses 比较候选两侧：是否同一 NAT 出口（或 NAT IP 同网段）
+// 与两侧 LAN 是否同网段——共同决定 TCP 打洞的可行路径。
 func CompareP2PAddresses(info *P2PAddressInfo) (sameNATIP bool, similarLAN bool) {
 	natIP1 := extractIP(info.LocalNAT)
 	natIP2 := extractIP(info.RemoteNAT)
@@ -757,6 +828,7 @@ func CompareP2PAddresses(info *P2PAddressInfo) (sameNATIP bool, similarLAN bool)
 	return
 }
 
+// IsIPv6 判断 host:port 地址中的 IP 是否为 IPv6。
 func IsIPv6(addr string) bool {
 	ipStr, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -766,6 +838,9 @@ func IsIPv6(addr string) bool {
 	return ip != nil && ip.To4() == nil
 }
 
+// SelectRole 决定本端在打洞中的角色（true=客户端主动发包，false=服务端
+// 先等待）。easy/hard/symm 组合按矩阵定向（见下），对称情形以地址哈希
+// 决胜保证两端收敛到互补角色；ROLE_DEBUG=C/S 可强制覆盖。
 func SelectRole(p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext) bool {
 	role := os.Getenv("ROLE_DEBUG")
 	if role == "C" || role == "S" {
@@ -805,6 +880,7 @@ func SelectRole(p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext) bool {
 	}
 }
 
+// p2pInfoPrint 打印单条候选的连接详情（本端/对端 LAN 与 NAT 地址）。
 func p2pInfoPrint(logWriter io.Writer, p2pInfo *P2PAddressInfo) {
 	p2pLogf(logWriter, "  - %-14s: %s\n", "Network", p2pInfo.Network)
 	if p2pInfo.LocalLAN == p2pInfo.LocalNAT {
@@ -819,7 +895,8 @@ func p2pInfoPrint(logWriter io.Writer, p2pInfo *P2PAddressInfo) {
 	}
 }
 
-// 统计不含 relay 的独立公网出口 IP 数量
+// countUniquePublicIPs 统计不含 relay 的独立公网出口 IP 数量
+// （ver 取 "4"/"6" 收窄协议族）。
 func countUniquePublicIPs(infos []PunchingAddressInfo, ver string) int {
 	uniqueIPs := make(map[string]struct{})
 
@@ -840,6 +917,7 @@ func countUniquePublicIPs(infos []PunchingAddressInfo, ver string) int {
 	return len(uniqueIPs)
 }
 
+// countRelayIPv4 统计中继侧独立 IPv4 出口数量。
 func countRelayIPv4(infos []PunchingAddressInfo) int {
 	uniqueIPs := make(map[string]struct{})
 
@@ -860,33 +938,34 @@ func countRelayIPv4(infos []PunchingAddressInfo) int {
 	return len(uniqueIPs)
 }
 
+// P2PConnInfo 是一次成功穿透的结果：建立的连接、协商出的共享密钥与
+// 角色、中继使用情况。
 type P2PConnInfo struct {
-	Conns        []net.Conn
-	SharedKey    [32]byte
-	IsClient     bool
-	RelayUsed    bool
-	RelayMode    bool
-	NetworksUsed []string
-	PeerAddress  string
+	Conns        []net.Conn // 打洞成功的连接（普通形态 1 条，多路径多条）
+	SharedKey    [32]byte   // ECDHE 派生的会话共享密钥
+	IsClient     bool       // 本端是否为客户端角色
+	RelayUsed    bool       // 最终连接是否承载在中继上
+	RelayMode    bool       // 是否处于中继回退形态
+	NetworksUsed []string   // 实际使用的网络协议
+	PeerAddress  string     // 对端地址
 }
 
-// EasyP2PMPOptions configures optional dependencies and behavior for
-// Easy_P2P_MPWithOptions. Its zero value is valid.
+// EasyP2PMPOptions 是 Easy_P2P_MPWithOptions 的可选依赖与行为开关，
+// 零值合法。
 type EasyP2PMPOptions struct {
 	Bind             string
 	MultipathEnabled bool
 
-	// RelayConn is an optional caller-provided relay transport. It may back a
-	// returned connection or be closed during traversal cleanup, so callers must
-	// not assume it remains open after this call.
+	// RelayConn 是可选的调用方提供的中继传输。返回的连接可能由它承载，
+	// 也可能在穿透清理中被关闭——调用方不能假定调用结束后它仍然打开。
 	RelayConn *RelayPacketConn
-	// LogWriter receives diagnostics. Nil is normalized to io.Discard.
+	// LogWriter 接收诊断日志。nil 归一为 io.Discard。
 	LogWriter io.Writer
-	// Signal is caller-owned when non-nil. A nil value makes this API create
-	// and close an internal signaling session.
+	// Signal 非 nil 时归调用方所有；nil 时本 API 自建信令会话并负责关闭。
 	Signal SignalingSession
 }
 
+// normalized 补齐零值默认（LogWriter → io.Discard）。
 func (options EasyP2PMPOptions) normalized() EasyP2PMPOptions {
 	if options.LogWriter == nil {
 		options.LogWriter = io.Discard
@@ -894,6 +973,7 @@ func (options EasyP2PMPOptions) normalized() EasyP2PMPOptions {
 	return options
 }
 
+// Easy_P2P 单网络便捷形态（后台上下文、无中继、自建信令会话）。
 func Easy_P2P(network, sessionUid string, relayConn *RelayPacketConn, logWriter io.Writer) (*P2PConnInfo, error) {
 	connInfo, err := Easy_P2P_MP(context.Background(), network, "", sessionUid, false, relayConn, logWriter, nil)
 	if err != nil {
@@ -902,6 +982,7 @@ func Easy_P2P(network, sessionUid string, relayConn *RelayPacketConn, logWriter 
 	return connInfo, nil
 }
 
+// Easy_P2P_MP 显式参数形态，语义同 Easy_P2P_MPWithOptions。
 func Easy_P2P_MP(ctx context.Context, network, bind, sessionUid string, multipathEnabled bool, relayConn *RelayPacketConn, logWriter io.Writer, signal SignalingSession) (*P2PConnInfo, error) {
 	return Easy_P2P_MPWithOptions(ctx, network, sessionUid, EasyP2PMPOptions{
 		Bind:             bind,
@@ -912,6 +993,18 @@ func Easy_P2P_MP(ctx context.Context, network, bind, sessionUid string, multipat
 	})
 }
 
+// Easy_P2P_MPWithOptions 是打洞主循环：只做两件事——问规划器、跑执行器。
+// 规划器按（候选、回合、角色）三元组给出下一次尝试，TCP/UDP 执行器各按
+// 机制打洞，成功即收集；尝试历史喂回规划器直至其判定停止。
+//
+// 上游: apps/p2p_orchestration.go · dialP2P（P2P 编排的拨号核心）
+// 下游: NetworksForStun → Do_autoP2PEx2 → PlanNextAttempt（规划器）→
+//
+//	Auto_P2P_TCP_NAT_Traversal / Auto_P2P_UDP_NAT_Traversal
+//
+// 不变量: 至少一条连接成功才返回 P2PConnInfo；自建信令会话必须关闭；
+//
+//	角色以首次成功尝试的规划器决策为准
 func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, options EasyP2PMPOptions) (*P2PConnInfo, error) {
 	options = options.normalized()
 	bind := options.Bind
@@ -920,7 +1013,7 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 	logWriter := options.LogWriter
 	signal := options.Signal
 
-	// --- 1. Determine the ordered list of network protocols to attempt ---
+	// --- 1. 确定按序尝试的网络协议清单 ---
 	networksToTryStun, err := NetworksForStun(network)
 	if err != nil {
 		return nil, err
@@ -940,10 +1033,10 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 		defer signal.Close()
 	}
 
-	// --- 2. Get address information for all required networks in one go ---
+	// --- 2. 一次性取得全部所需网络的地址信息 ---
 	p2pInfos, sessCtx, err := Do_autoP2PEx2(ctx, networksToTryStun, bind, sessionUid, 25*time.Second, true, relayConn, logWriter, signal)
 	if err != nil {
-		// If we can't even get the address info, we can't proceed.
+		// 地址信息都拿不到，后面无从谈起。
 		return nil, fmt.Errorf("failed to exchange address info: %w", err)
 	}
 	if cause := context.Cause(ctx); cause != nil {
@@ -1037,6 +1130,8 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 	return nil, fmt.Errorf("direct P2P connection failed")
 }
 
+// generateRandomPorts 生成 count 个 1024–65535 的去重随机端口
+// （加密随机种子，熵源失败退回时间种子）。
 func generateRandomPorts(count int) []int {
 	const (
 		minPort = 1024
@@ -1064,6 +1159,19 @@ func generateRandomPorts(count int) []int {
 	return ports
 }
 
+// Auto_P2P_UDP_NAT_Traversal 单候选的 UDP 打洞执行器：绑定本端 UDP 口、
+// 信令同步回合后按角色互发打洞包（普通 PING / 随机源端口 RSP / 随机目的
+// 端口 RDP / LAN 探测 / 中继专属节奏），读到对端打洞载荷即完成类三次
+// 握手并重建为定向连接。
+//
+// 上游: Easy_P2P_MPWithOptions 主循环
+// 下游: planUDPAttempt（策略）→ syncPunchRound → netx.BoundUDPConn ·
+//
+//	CreateUDPConnFromAddr → handOverConn
+//
+// 不变量: 打洞包内容为 sessionUid 派生指纹；成功返回的连接必已向对端
+//
+//	发包打通本机防火墙；relayConn 为共享连接时不得关闭它
 func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext, round int, relayConn *RelayPacketConn, logWriter io.Writer) (net.Conn, bool, bool, error) {
 	isClient := SelectRole(p2pInfo, sessCtx)
 	settings := SessionSettingsFromContext(ctx)
@@ -1301,10 +1409,10 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 			randSrcPorts := generateRandomPorts(settings.PunchingRandomPortCount + 50)
 
-			// Pre-allocate a slice to store successful UDP connections
+			// Pre-allocate: 预分配保存绑定成功的连接
 			conns := make([]*net.UDPConn, 0, settings.PunchingRandomPortCount)
 
-			// Try binding ports until we get enough successful connections
+			// 绑定端口直到凑够数量（被占用的端口跳过）
 			for _, port := range randSrcPorts {
 				sa := &net.UDPAddr{
 					IP:   localAddr.IP,
@@ -1332,7 +1440,7 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				}
 			}
 
-			// Now perform hole punching with the successfully bound ports
+			// 用绑定成功的端口向全部远端地址发打洞包
 			for _, conn := range conns {
 				// Send punch packet to all remote addresses
 				sent := false
@@ -1622,6 +1730,8 @@ func Auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	return uconnBrandnew, isClient, relayMode, nil
 }
 
+// newConnFromPacketConn 把 PacketConn 适配为定向 net.Conn（中继共享连接
+// 复用既有适配层，不再嵌套包装）。
 func newConnFromPacketConn(uconn net.PacketConn, raddr string) (*netx.ConnFromPacketConn, error) {
 	//uconn如果已经是ConnFromPacketConn，修改配置后复用，不再嵌套
 	if rpconn, ok := uconn.(*RelayPacketConn); ok {
@@ -1637,6 +1747,8 @@ func newConnFromPacketConn(uconn net.PacketConn, raddr string) (*netx.ConnFromPa
 	return netx.NewConnFromPacketConn(uconn, false, raddr)
 }
 
+// CreateUDPConnFromAddr 以指定本地/远端地址建立定向 UDP 连接；
+// forcelyBind 时以"仅绑端口 + reuseport 拨号"重建（原 IP 可能已被占用）。
 func CreateUDPConnFromAddr(laddr, raddr net.Addr, forcelyBind bool) (net.Conn, error) {
 	// 类型断言：必须是 *net.UDPAddr
 	la, ok1 := laddr.(*net.UDPAddr)
@@ -1663,6 +1775,8 @@ func CreateUDPConnFromAddr(laddr, raddr net.Addr, forcelyBind bool) (net.Conn, e
 	return conn, nil
 }
 
+// Mqtt_P2P_Round_Sync 在信令信道上同步一次打洞回合（C#/S# 互换），
+// 确保两端在同一候选、同一节奏上开打。
 func Mqtt_P2P_Round_Sync(ctx context.Context, sessionUid string, sessCtx *P2PSessionContext, isClient bool, round int, timeout time.Duration, logWriter io.Writer) error {
 	var msgSend string
 	var msgNeed string
@@ -1693,6 +1807,8 @@ func Mqtt_P2P_Round_Sync(ctx context.Context, sessionUid string, sessCtx *P2PSes
 	return nil
 }
 
+// tcpActiveDialDelay 服务端侧主动拨号前的延迟：非客户端且非同网/探测
+// 场景等 2 秒，让客户端侧的洞先形成。
 func tcpActiveDialDelay(isClient, inSameLAN, lanProbeOnly bool) time.Duration {
 	if isClient || inSameLAN || lanProbeOnly {
 		return 0
@@ -1700,10 +1816,14 @@ func tcpActiveDialDelay(isClient, inSameLAN, lanProbeOnly bool) time.Duration {
 	return 2 * time.Second
 }
 
+// tcpUnsynchronizedSameLANRetryInterval 同网未同步场景的直连重试间隔。
 const tcpUnsynchronizedSameLANRetryInterval = 250 * time.Millisecond
 
+// tcpTraversalErrorGracePeriod 拨号侧终态错误的上报宽限期（给已完成打洞
+// ACK、尚未提交的 accept 连接赢得竞速的机会）。
 const tcpTraversalErrorGracePeriod = time.Second
 
+// reportTraversalError 经宽限期后上报穿透错误（宽限期内上下文取消则放弃）。
 func reportTraversalError(ctx context.Context, errCh chan<- error, err error, grace time.Duration) {
 	if err == nil {
 		return
@@ -1723,11 +1843,13 @@ func reportTraversalError(ctx context.Context, errCh chan<- error, err error, gr
 	}
 }
 
+// tcpPunchAckSelector 保证一次打洞只确认一条连接（双向 ACK 的单选闸）。
 type tcpPunchAckSelector struct {
 	mu       sync.Mutex
 	selected bool
 }
 
+// trySelect 争取唯一确认资格；confirm 非 nil 时先通过确认写再占用资格。
 func (s *tcpPunchAckSelector) trySelect(confirm func() error) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1744,6 +1866,7 @@ func (s *tcpPunchAckSelector) trySelect(confirm func() error) (bool, error) {
 	return true, nil
 }
 
+// tcpPunchAckWriteError 归一确认写的短写错误（确认必须完整写出）。
 func tcpPunchAckWriteError(written, expected int, writeErr error) error {
 	if written == expected {
 		return nil
@@ -1754,6 +1877,7 @@ func tcpPunchAckWriteError(written, expected int, writeErr error) error {
 	return io.ErrShortWrite
 }
 
+// tcpValidateThenHandshake 先验证对端身份再执行双向确认握手。
 func tcpValidateThenHandshake(validate, handshake func() error) error {
 	if err := validate(); err != nil {
 		return err
@@ -1761,6 +1885,7 @@ func tcpValidateThenHandshake(validate, handshake func() error) error {
 	return handshake()
 }
 
+// tcpTraversalTimeout 单次 TCP 尝试的总超时（LAN 探测与首回合同网更短）。
 func tcpTraversalTimeout(round int, inSameLAN, lanProbeOnly bool) time.Duration {
 	if lanProbeOnly {
 		return 5 * time.Second
@@ -1771,6 +1896,18 @@ func tcpTraversalTimeout(round int, inSameLAN, lanProbeOnly bool) time.Duration 
 	return 25 * time.Second
 }
 
+// Auto_P2P_TCP_NAT_Traversal 单候选的 TCP 打洞执行器：本端监听 + 按策略
+// 并发拨号（直连 / 随机目的端口 RDP / 随机源端口 RSP / LAN 探测），多条
+// 打通的连接经 punch-ACK 双向握手单选出唯一一条，其余关闭。
+//
+// 上游: Easy_P2P_MPWithOptions 主循环
+// 下游: planTCPAttempt（策略）→ syncPunchRound → tcpPunchAckSelector ·
+//
+//	netx.WriteFullWithContext/ReadFullWithContext → handOverConn
+//
+// 不变量: 非 LAN 场景端口整体 +100 以避开 STUN 会话残留的洞；仅一个
+//
+//	punchAckSelector 胜者能提交 connChan；提交成功即取消全部在途尝试
 func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext, round int, logWriter io.Writer) (net.Conn, bool, error) {
 	var err error
 	const (
@@ -1794,7 +1931,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	randomSrcPort, randomDstPort := plan.Ports.RandomSrc, plan.Ports.RandomDst
 	sameNAT, similarLAN := route.SameNAT, route.SimilarLAN
 
-	// Resolve addresses
+	// 解析本端与对端地址
 	localAddr, err := net.ResolveTCPAddr(network, p2pInfo.LocalLAN)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to resolve local address: %v", err)
@@ -1846,7 +1983,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 	timeoutMax := plan.TimeoutMax
 	timeoutPerconn := int(plan.PerConnTimeout.Seconds())
-	// Setup context and channels
+	// 建立尝试上下文与结果通道
 	parentCtx := ctx
 	attemptCtx, cancelAttempts := context.WithCancel(parentCtx)
 	defer cancelAttempts()
@@ -1857,17 +1994,16 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	connChan := make(chan ConnWithTag)
 	errChan := make(chan error, 1)
 	reportErr := func(err error) {
-		// Accept and dialing run concurrently. A dial-side terminal error can race
-		// with an accepted connection that has completed the punch ACK but has not
-		// yet been committed to connChan. Give every TCP traversal a short,
-		// cancelable grace period so that a successful commit wins that race.
+		// Accept 与拨号并发进行：拨号侧的终态错误可能与"已完成打洞 ACK、
+		// 尚未提交 connChan"的 accept 连接竞速。给每个 TCP 穿透一个短的、
+		// 可取消的宽限期，让成功的提交赢得这场竞速。
 		reportTraversalError(attemptCtx, errChan, err, tcpTraversalErrorGracePeriod)
 	}
 	punchAckPayload := []byte(deriveKeyForPayload(sessionUid, false))
 	var punchAckSelector tcpPunchAckSelector
 	var commitOnce sync.Once
 
-	// Start listener
+	// 启动监听
 	lc := net.ListenConfig{Control: netx.ControlTCP}
 	listener, err := lc.Listen(attemptCtx, network, localAddr.String())
 	if err != nil {
@@ -1880,9 +2016,9 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		return nil, false, err
 	}
 
-	// Print connection info
+	// 打印连接详情
 	p2pInfoPrint(logWriter, p2pInfo)
-	// [新增] 日志显示 LAN 探测状态
+	// LAN 探测状态随详情显示
 	if lanProbeEnabled {
 		if p2pInfo.LANProbeOnly {
 			p2pLogf(logWriter, "  - %-14s: enabled (LAN probe only mode)\n", "LAN Probe")
@@ -1975,7 +2111,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		return nil
 	}
 
-	// Start accepting connections in goroutine
+	// accept 循环：接连接、验对端身份、参与握手
 	doAccept := func() {
 		deadline := time.Now().Add(timeoutMax)
 		listener.(*net.TCPListener).SetDeadline(deadline)
@@ -2025,7 +2161,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		}
 	}
 
-	// Start concurrent dialing
+	// 并发拨号
 	doPunching := func() {
 		if activeDialDelay > 0 {
 			if err := netx.WaitContext(attemptCtx, activeDialDelay); err != nil {
@@ -2033,14 +2169,14 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			}
 		}
 
-		// Setup worker pool for concurrent dialing
+		// 工作池限制并发量
 		var wg sync.WaitGroup
-		workerChan := make(chan struct{}, MaxWorkers) // Semaphore for limiting concurrency
+		workerChan := make(chan struct{}, MaxWorkers) // 并发信号量
 
-		// Function to try a single connection
+		// 单连接尝试：拨号 → 握手 → 争取提交
 		tryConnect := func(targetAddr string, localAddr *net.TCPAddr, reuseaddr bool, timeout_sec int, isClient bool, tag string) bool {
 			defer wg.Done()
-			<-workerChan // Release worker slot when done
+			<-workerChan // 归还 worker 槽位
 
 			select {
 			case <-attemptCtx.Done():
@@ -2082,7 +2218,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			}
 			remoteLANAddr := p2pInfo.RemoteLAN
 			p2pLogf(logWriter, "  ↑ LAN probe: trying direct connect to peer LAN address %s ...\n", remoteLANAddr)
-			workerChan <- struct{}{} // Acquire worker slot
+			workerChan <- struct{}{} // 占用 worker 槽位
 			wg.Add(1)
 			go func() {
 				success := tryConnect(remoteLANAddr, localAddr, true, 3, isClient, "lan-probe")
@@ -2112,7 +2248,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				select {
 				case <-attemptCtx.Done():
 					return
-				case workerChan <- struct{}{}:
+				case workerChan <- struct{}{}: // 占用 worker 槽位
 				}
 				wg.Add(1)
 				if tryConnect(remoteAddr, localAddr, true, timeoutPerconn, isClient, "dial") {
@@ -2158,7 +2294,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 					select {
 					case <-attemptCtx.Done():
 						return
-					case workerChan <- struct{}{}: // Acquire worker slot
+					case workerChan <- struct{}{}: // 占用 worker 槽位
 						wg.Add(1)
 						targetAddr := net.JoinHostPort(remoteIP, strconv.Itoa(port))
 						go tryConnect(targetAddr, localAddr, true, timeoutPerconn, isClient, "RDP")
@@ -2184,7 +2320,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 					select {
 					case <-attemptCtx.Done():
 						return
-					case workerChan <- struct{}{}: // Acquire worker slot
+					case workerChan <- struct{}{}: // 占用 worker 槽位
 						if !triedDirectDial {
 							//第一个连接EASY目标可以稍等一下，万一对方没NAT没防火墙，是可以直接成功了，就不用并发打洞
 							triedDirectDial = true
@@ -2210,7 +2346,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				}
 			}
 
-			// Wait for all workers to complete
+			// 等待全部 worker 完成
 			wg.Wait()
 		}
 		select {
@@ -2224,7 +2360,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	go doAccept()
 	go doPunching()
 
-	// Wait for results
+	// 等待结果
 	timer := time.NewTimer(timeoutMax)
 	defer timer.Stop()
 	select {
@@ -2249,6 +2385,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	}
 }
 
+// MqttWait 是 MqttWaitSession 的便捷形态（信令会话延后 5 秒自动关闭）。
 func MqttWait(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer) (string, error) {
 	tid, signal, err := MqttWaitSession(ctx, sessionUid, localIP, timeout, logWriter)
 	if signal != nil {
@@ -2260,6 +2397,8 @@ func MqttWait(ctx context.Context, sessionUid, localIP string, timeout time.Dura
 	return tid, err
 }
 
+// MqttWaitSession 会合等待形态：在 wait 主题上等对端的 SYN@salt 并回复
+// ACK@salt；返回对端 salt（后续单对 topic 的原料）与保持打开的信令会话。
 func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
@@ -2306,12 +2445,15 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 	return tid, signal, err
 }
 
+// HelloPayload 是会合时随 salt 附带的双段载荷：控制键值对（cs 密码套件、
+// mux/lan 能力协商）与应用段（App::Param）。
 type HelloPayload struct {
-	Control []string
-	App     string
-	Param   string
+	Control []string // 控制段，"key=value" 列表
+	App     string   // 应用段名
+	Param   string   // 应用段参数
 }
 
+// String 序列化为 ";k=v;…|App::Param" 形态（无内容时返回空串）。
 func (h HelloPayload) String() string {
 	a := h.AppString()
 	if len(h.Control) == 0 && len(a) == 0 {
@@ -2328,6 +2470,7 @@ func (h HelloPayload) String() string {
 	}
 }
 
+// CtrlString 只输出控制段（";" 连接，无前导分号）。
 func (h HelloPayload) CtrlString() string {
 	if len(h.Control) == 0 {
 		return ""
@@ -2336,6 +2479,7 @@ func (h HelloPayload) CtrlString() string {
 	}
 }
 
+// AppString 只输出应用段（App::Param 形态）。
 func (h HelloPayload) AppString() string {
 	if h.App == "" {
 		return ""
@@ -2343,10 +2487,12 @@ func (h HelloPayload) AppString() string {
 	return h.App + "::" + h.Param
 }
 
+// SetControlValue 追加一个控制键值对。
 func (h *HelloPayload) SetControlValue(key, val string) {
 	h.Control = append(h.Control, key+"="+val)
 }
 
+// GetControlValue 取控制键值（键名大小写不敏感）。
 func (h HelloPayload) GetControlValue(key string) (string, bool) {
 	key = strings.ToLower(key)
 
@@ -2362,6 +2508,8 @@ func (h HelloPayload) GetControlValue(key string) (string, bool) {
 	return "", false
 }
 
+// HelloPayloadFromString 解析 wait 端收到的 salt 串：首段是真正的
+// topicSalt，其后 ";k=v" 为控制段，"|" 后为应用段。
 func HelloPayloadFromString(topicSalt string) HelloPayload {
 	var hp HelloPayload
 
@@ -2402,6 +2550,7 @@ func HelloPayloadFromString(topicSalt string) HelloPayload {
 	return hp
 }
 
+// ParseMQTTHelloPayload 拆出 hello 串的控制段、应用段与应用名前缀。
 func ParseMQTTHelloPayload(topicSalt string) (control, app, prefix string) {
 	parts := strings.SplitN(topicSalt, "|", 2)
 	if len(parts) != 2 {
@@ -2417,6 +2566,7 @@ func ParseMQTTHelloPayload(topicSalt string) (control, app, prefix string) {
 	return
 }
 
+// MQTTHello 是 MQTTHelloSession 的便捷形态（信令会话延后 5 秒自动关闭）。
 func MQTTHello(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer) (string, error) {
 	tid, signal, err := MQTTHelloSession(ctx, sessionUid, localIP, helloPayload, timeout, logWriter)
 	if signal != nil {
@@ -2428,6 +2578,8 @@ func MQTTHello(ctx context.Context, sessionUid, localIP string, helloPayload Hel
 	return tid, err
 }
 
+// MQTTHelloSession 会合发起形态：生成随机 salt 附带 hello 载荷，在 wait
+// 主题发布 SYN@salt 并等待 ACK@salt；返回 salt 与保持打开的信令会话。
 func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
@@ -2473,7 +2625,7 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 	return tid, signal, nil
 }
 
-// getNetworkPriority assigns a numerical priority to network types. Higher value means higher priority.
+// getNetworkPriority 网络协议的排序优先级（越大越优先，TCP 优先于 UDP）。
 func getNetworkPriority(network string) int {
 	switch network {
 	case "tcp6":
@@ -2485,11 +2637,11 @@ func getNetworkPriority(network string) int {
 	case "udp4":
 		return 1
 	default:
-		return 0 // Unknown network types have lowest priority
+		return 0 // 未知网络类型优先级最低
 	}
 }
 
-// getNATTypePriority assigns a numerical priority to NAT types. Higher value means higher priority.
+// getNATTypePriority NAT 类型的排序优先级（easy > hard > symm > relay）。
 func getNATTypePriority(natType string) int {
 	switch natType {
 	case "easy":
@@ -2501,32 +2653,31 @@ func getNATTypePriority(natType string) int {
 	case "relay":
 		return 1
 	default:
-		return 0 // Unknown NAT types have lowest priority
+		return 0 // 未知 NAT 类型优先级最低
 	}
 }
 
-// SortP2PAddressInfos takes a slice of *P2PAddressInfo pointers, sorts it based on the specified
-// priority, and returns the sorted slice. The original slice is not modified.
+// SortP2PAddressInfos 返回按优先级排序的候选副本（不动原切片）：先按
+// 网络协议、再按双方 NAT 类型组合分，最后以方向无关的地址序兜底，
+// 确保两端收敛到同一顺序。
 func SortP2PAddressInfos(addrs []*P2PAddressInfo) []*P2PAddressInfo {
-	// 创建一个副本进行排序，以避免修改原始切片（如果它被其他地方引用）。
-	// 如果你希望原地修改原始切片，可以跳过这一步，直接对 'addrs' 进行排序。
+	// 排序副本，避免改动调用方的原切片
 	sortedAddrs := make([]*P2PAddressInfo, len(addrs))
 	copy(sortedAddrs, addrs)
 
-	// 使用 sort.Slice 对指针切片进行排序
 	sort.Slice(sortedAddrs, func(i, j int) bool {
-		a := sortedAddrs[i] // 'a' 是 *P2PAddressInfo
-		b := sortedAddrs[j] // 'b' 是 *P2PAddressInfo
+		a := sortedAddrs[i]
+		b := sortedAddrs[j]
 
-		// 优雅地处理潜在的 nil 指针：nil 指针优先级最低
+		// nil 指针优先级最低
 		if a == nil {
-			return false // b (非nil) 在 a (nil) 之前
+			return false
 		}
 		if b == nil {
-			return true // a (非nil) 在 b (nil) 之前
+			return true
 		}
 
-		// 1. 主要排序：按网络类型优先级
+		// 1. 主要排序：网络类型优先级
 		netPriorityA := getNetworkPriority(a.Network)
 		netPriorityB := getNetworkPriority(b.Network)
 
@@ -2534,8 +2685,7 @@ func SortP2PAddressInfos(addrs []*P2PAddressInfo) []*P2PAddressInfo {
 			return netPriorityA > netPriorityB // 优先级高的在前
 		}
 
-		// 2. 次要排序：按 NAT 类型（如果网络类型相同）
-		// 结合本地和远程 NAT 类型的优先级分数
+		// 2. 次要排序：双方 NAT 类型的组合分
 		localNATPriorityA := getNATTypePriority(a.LocalNATType)
 		remoteNATPriorityA := getNATTypePriority(a.RemoteNATType)
 		combinedNATPriorityA := localNATPriorityA + remoteNATPriorityA
@@ -2548,8 +2698,7 @@ func SortP2PAddressInfos(addrs []*P2PAddressInfo) []*P2PAddressInfo {
 			return combinedNATPriorityA > combinedNATPriorityB // 组合分数高的在前
 		}
 
-		// 3. 确定性 tiebreaker：使用方向无关的地址排序，确保两端一致
-		// 对每个条目，取 local 和 remote 地址中较小的作为 key1，较大的作为 key2
+		// 3. 确定性 tiebreaker：方向无关的地址排序，两端算出同一顺序
 		addrA1, addrA2 := a.LocalNAT+"|"+a.LocalLAN, a.RemoteNAT+"|"+a.RemoteLAN
 		if addrA1 > addrA2 {
 			addrA1, addrA2 = addrA2, addrA1
@@ -2567,6 +2716,7 @@ func SortP2PAddressInfos(addrs []*P2PAddressInfo) []*P2PAddressInfo {
 	return sortedAddrs
 }
 
+// incPort 端口加法，越过 65535 回卷到 1024 起。
 func incPort(port, add int) int {
 	if port+add > 65535 {
 		return 1024 + (port+add)%65535
@@ -2574,6 +2724,8 @@ func incPort(port, add int) int {
 	return port + add
 }
 
+// ParseMQTTServerV3 解析 broker 规格：返回 paho 可用的 broker URL 与
+// 拆出的查询参数集（_host/_port/_scheme 注入查询集，原查询串剥离）。
 func ParseMQTTServerV3(input string) (string, url.Values, error) {
 	safeParams := make(url.Values)
 	u, err := url.Parse(input)

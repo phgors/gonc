@@ -805,17 +805,18 @@ func lanResponder(
 //
 // 流程: 组播发现(四步握手) → 构造 P2PAddressInfo → Auto_P2P_*(round=0)
 //
-// round=0 makes traversal skip Mqtt_P2P_Round_Sync because explicit LAN mode
-// has no MQTT signal session. The multicast handshake authenticates and
-// exchanges addresses, but it finishes before traversal binds TCP listeners.
-// TCP traversal therefore retries round-0 same-LAN direct dials while keeping
-// its accept path active.
+// round=0 让穿透函数跳过 Mqtt_P2P_Round_Sync：显式 LAN 模式没有 MQTT
+// 信令会话。组播握手已完成认证与地址交换，且在穿透绑定 TCP 监听之前
+// 结束——因此 TCP 穿透在 round=0 以同网直连重试推进，同时保持 accept
+// 路径在线。
 // ============================================================================
 
+// Easy_P2P_LAN 显式 LAN 发现形态：组播四步握手直连（主动端）。
 func Easy_P2P_LAN(ctx context.Context, sessionKey, transportPref string, timeout time.Duration, logWriter io.Writer) (*P2PConnInfo, error) {
 	return easyP2PLAN(ctx, sessionKey, transportPref, timeout, false, logWriter)
 }
 
+// Easy_P2P_LAN_Passive 显式 LAN 发现的被动应答形态（长期在线端）。
 func Easy_P2P_LAN_Passive(ctx context.Context, sessionKey, transportPref string, timeout time.Duration, logWriter io.Writer) (*P2PConnInfo, error) {
 	return easyP2PLAN(ctx, sessionKey, transportPref, timeout, true, logWriter)
 }

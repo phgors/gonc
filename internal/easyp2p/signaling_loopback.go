@@ -12,6 +12,7 @@ import (
 	"time"
 )
 
+// errLoopbackClosed 回环会话已关闭的哨兵错误。
 var errLoopbackClosed = errors.New("loopback signal session closed")
 
 // LoopbackSignalHub 把挂在它上面的信令会话连成一条进程内管道。
@@ -20,6 +21,7 @@ type LoopbackSignalHub struct {
 	sessions []*loopbackSignalSession
 }
 
+// NewLoopbackSignalHub 创建空回环 hub。
 func NewLoopbackSignalHub() *LoopbackSignalHub {
 	return &LoopbackSignalHub{}
 }
@@ -42,6 +44,7 @@ func (h *LoopbackSignalHub) NewSession(ctx context.Context, logWriter io.Writer)
 	return s, nil
 }
 
+// loopbackSignalSession 是挂在 hub 上的回环信令会话（adapter 本体）。
 type loopbackSignalSession struct {
 	hub        *LoopbackSignalHub
 	ctx        context.Context

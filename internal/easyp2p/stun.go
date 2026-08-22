@@ -15,6 +15,8 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
+// NetworksForStun 把用户给出的网络标识展开为按序探测的协议清单
+// （any 默认 tcp6/tcp4/udp4，TCP 优先）。
 func NetworksForStun(network string) ([]string, error) {
 	switch network {
 	case "any":
@@ -34,31 +36,30 @@ func NetworksForStun(network string) ([]string, error) {
 	}
 }
 
-// STUNResult struct holds the outcome of a single STUN request.
-// It's used both internally and as the return type for the function.
+// STUNResult 是一次 STUN 请求的结果（内部收集单元，也是对外返回类型）。
 type STUNResult struct {
-	Index   int // Original index of the STUN server in the input slice
-	Network string
-	Local   string // Local IP address and port used for the STUN request
-	Nat     string // NAT IP address and port returned by the STUN server
-	Remote  string // Stun Server address used
-	Elapsed time.Duration
-	Err     error // Error, if any, encountered during the STUN request
+	Index   int           // 该服务器在清单中的原始序号
+	Network string        // 探测协议（tcp4/udp6 等）
+	Local   string        // 本地 IP:port
+	Nat     string        // STUN 返回的 NAT 公网 IP:port
+	Remote  string        // STUN 服务器地址
+	Elapsed time.Duration // 耗时
+	Err     error         // 请求错误（成功为 nil）
 }
 
-// validateNatIP checks that the NAT IP returned by a STUN server is valid:
-// it must not be a private/reserved IP, and must not be the STUN server's own IP.
+// validateNatIP 校验 STUN 返回的 NAT IP：不得为私有/保留地址，
+// 也不得与 STUN 服务器自身 IP 相同（防伪结果）。
 func validateNatIP(natIP net.IP, remoteAddr net.Addr) error {
 	if natIP == nil {
 		return fmt.Errorf("NAT IP is nil")
 	}
 
-	// Check private/reserved ranges
+	// 私有/保留段检查
 	if natIP.IsPrivate() || natIP.IsLoopback() || natIP.IsLinkLocalUnicast() || natIP.IsLinkLocalMulticast() || natIP.IsUnspecified() {
 		return fmt.Errorf("NAT IP %s is a private/reserved address", natIP)
 	}
 
-	// Check if NAT IP equals the STUN server's IP
+	// NAT IP 与 STUN 服务器相同则视为无效
 	if remoteAddr != nil {
 		remoteHost, _, err := net.SplitHostPort(remoteAddr.String())
 		if err == nil {
@@ -72,13 +73,15 @@ func validateNatIP(natIP net.IP, remoteAddr net.Addr) error {
 	return nil
 }
 
-// GetPublicIPs attempts to discover public IP addresses using STUN servers.
-// It collects as many unique NAT IP addresses (by IP address only, ignoring port)
-// as possible within the specified timeout, and returns all results (unique successful ones and errors).
+// GetPublicIPs 是 GetPublicIPsContext 的后台上下文便捷形态。
 func GetPublicIPs(network, bind string, timeout time.Duration, natIPUniq bool, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	return GetPublicIPsContext(context.Background(), network, bind, timeout, natIPUniq, shPktCon)
 }
 
+// GetPublicIPsContext 向会话设置中的全部匹配协议的 STUN 服务器并发探测
+// 公网出口：UDP 共享单一 PacketConn（shPktCon 可注入中继），TCP 逐服务器
+// 拨号；natIPUniq 为真时按 NAT IP（不含端口）去重。超时未完成的服务器
+// 以超时错误入列。
 func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeout time.Duration, natIPUniq bool, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel() // Ensure cancel is called to release context resources
@@ -151,7 +154,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 		scheme := ""
 		addr := rawAddr
 
-		// Parse STUN server address scheme
+		// 解析 STUN 服务器地址的 scheme 前缀
 		if strings.HasPrefix(rawAddr, "udp://") {
 			scheme = "udp"
 			addr = strings.TrimPrefix(rawAddr, "udp://")
@@ -160,7 +163,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			addr = strings.TrimPrefix(rawAddr, "tcp://")
 		}
 
-		// Skip STUN servers that don't match the desired network protocol
+		// 跳过与目标协议不匹配的 STUN 服务器
 		if scheme != "" && scheme != netProto {
 			continue
 		}
@@ -175,13 +178,13 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 				resultsChan <- result
 			}
 
-			// Check if context is already canceled to avoid unnecessary dialing
+			// 上下文已取消则不再拨号
 			if ctx.Err() != nil {
 				return
 			}
 			var err error
 
-			// Get the network type (e.g., "udp4", "tcp6")
+			// 解析本地绑定地址（udp4/udp6/tcp4/tcp6）
 			useNetwork, laddr, err := resolveAddr(netProto)
 			if err != nil {
 				//logSTUN("stun resolve local addr: %s://%s err: %v\n", useNetwork, stunAddr, err)
@@ -209,9 +212,9 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 				sendResult(STUNResult{Index: index, Network: useNetwork, Err: fmt.Errorf("STUN dial failed: %v", err)})
 				return
 			}
-			defer conn.Close() // Ensure connection is closed when the goroutine finishes
+			defer conn.Close() // 协程结束时关闭连接
 
-			// For TCP connections, set linger to 0 for immediate close
+			// TCP 连接设置 linger=0，关闭即释放端口
 			if tcpConn, ok := conn.(*net.TCPConn); ok {
 				tcpConn.SetLinger(0)
 			}
@@ -221,7 +224,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 				sendResult(STUNResult{Index: index, Network: useNetwork, Err: fmt.Errorf("STUN NewClient failed: %v", err)})
 				return
 			}
-			defer client.Close() // Ensure client is closed when the goroutine finishes
+			defer client.Close() // 协程结束时关闭客户端
 			cancelCloseDone := make(chan struct{})
 			stopCancelClose := context.AfterFunc(ctx, func() {
 				_ = client.Close()
@@ -262,13 +265,13 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 				return
 			}
 
-			// Validate the returned NAT IP: reject private IPs and IPs matching the STUN server itself
+			// 校验返回的 NAT IP：拒绝私有地址与 STUN 服务器自身 IP
 			if err := validateNatIP(xorAddr.IP, conn.RemoteAddr()); err != nil {
 				sendResult(STUNResult{Index: index, Network: useNetwork, Err: fmt.Errorf("STUN result invalid from %s: %v", stunAddr, err)})
 				return
 			}
 
-			// Send the successful result to the channel
+			// 投递成功结果
 			sendResult(STUNResult{
 				Index:   index,
 				Network: useNetwork,
@@ -280,25 +283,25 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 
 		}(i, addr)
 
-		// The UDP SO_REUSEADDR optimization is no longer necessary as we are not binding to a fixed port.
-		// Each dial will get a new random ephemeral port.
+		// 不再需要 UDP SO_REUSEADDR 优化：未绑定固定端口，
+		// 每次拨号各自拿到随机临时端口。
 	}
 
-	// Goroutine to close the results channel once all workers are done
+	// 全部 worker 结束后关闭结果通道
 	go func() {
 		wg.Wait()
 		close(resultsChan)
 	}()
 
-	// --- Collect and filter results ---
+	// --- 收集并过滤结果 ---
 	collectedResults := make([]*STUNResult, 0)
-	// Use a map to track unique NAT IP addresses (excluding port)
+	// 按 NAT IP（不含端口）去重登记
 	uniqueNatIPs := make(map[string]bool)
 
 	for {
 		select {
 		case <-ctx.Done():
-			// Timeout or cancelled. Process collected results and exit.
+			// 超时或取消：把未完成的服务器记为超时结果后返回
 			for index := range pendingResults {
 				collectedResults = append(collectedResults, &STUNResult{
 					Index:   index,
@@ -307,10 +310,10 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 					Err:     ctx.Err(),
 				})
 			}
-			// Drain the channel to ensure all goroutines can finish (and their defers run).
+			// 排空通道，保证全部协程能结束（其 defer 得以执行）
 			go func() {
 				for range resultsChan {
-					// Simply drain; defers in goroutines handle connection/client closure
+					// 仅排空；连接/客户端的关闭由各协程的 defer 负责
 				}
 			}()
 			if cause := context.Cause(parentCtx); cause != nil {
@@ -324,8 +327,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 
 		case r, ok := <-resultsChan:
 			if !ok {
-				// Channel closed, all goroutines finished.
-				// Return the collected unique results.
+				// 通道关闭，全部协程结束，返回收集到的去重结果
 				if cause := context.Cause(parentCtx); cause != nil {
 					return collectedResults, cause
 				}
@@ -334,17 +336,15 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			delete(pendingResults, r.Index)
 
 			if r.Err == nil {
-				// Successfully got a STUN result.
-				// Extract the NAT IP address without the port for uniqueness check.
+				// 成功结果：按 NAT IP（不含端口）判断是否重复
 				natIP, _, err := net.SplitHostPort(r.Nat)
 				if err != nil {
-					// Handle cases where nat string might not be a valid host:port
-					// If SplitHostPort fails, assume the whole string is the IP for uniqueness.
+					// 非标准 host:port 时按整串参与去重
 					natIP = r.Nat
 				}
 				_, found := uniqueNatIPs[natIP]
 				if !natIPUniq || !found {
-					// This NAT IP is unique, add it to our collection.
+					// 新的 NAT IP，收录
 					uniqueNatIPs[natIP] = true
 					collectedResults = append(collectedResults, &STUNResult{
 						Index:   r.Index,
@@ -353,18 +353,18 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 						Nat:     r.Nat,
 						Remote:  r.Remote,
 						Elapsed: r.Elapsed,
-						Err:     nil, // No error for successful results
+						Err:     nil,
 					})
 				}
 			} else {
 				_, found := uniqueNatIPs[""]
 				if !natIPUniq || !found {
-					// If there's an error, still create one STUNResult for it.
+					// 失败也生成一条结果（Nat 可能为空或缺损）
 					collectedResults = append(collectedResults, &STUNResult{
 						Index:   r.Index,
 						Network: r.Network,
 						Local:   r.Local,
-						Nat:     r.Nat, // Might be empty or partial if error occurred early
+						Nat:     r.Nat,
 						Remote:  r.Remote,
 						Elapsed: r.Elapsed,
 						Err:     r.Err,
@@ -411,10 +411,14 @@ func GetFreePort() (int, error) {
 	return 0, fmt.Errorf("no free TCP/UDP ports available")
 }
 
+// GetNetworksPublicIPs 是 GetNetworksPublicIPsContext 的后台上下文便捷形态。
 func GetNetworksPublicIPs(networkList []string, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	return GetNetworksPublicIPsContext(context.Background(), networkList, bind, timeout, shPktCon)
 }
 
+// GetNetworksPublicIPsContext 对多个网络协议并发执行 GetPublicIPsContext
+// 并合并结果；未指定 bind 时自动挑选 TCP/UDP 双可绑定的端口（多轮 UDP
+// 探测各自换端口避免冲突）。
 func GetNetworksPublicIPsContext(ctx context.Context, networkList []string, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, cause
@@ -495,40 +499,43 @@ func GetNetworksPublicIPsContext(ctx context.Context, networkList []string, bind
 	}
 }
 
+// AnalyzedStunResult 是 NAT 类型分析后的出口结论。
 type AnalyzedStunResult struct {
-	NATType string `json:"nattype"` // "easy", "hard", "symm"
+	NATType string `json:"nattype"` // NAT 类型（easy/hard/symm）
 	Network string `json:"network"`
 	LAN     string `json:"lan"`
 	NAT     string `json:"nat"`
 }
 
-// NatIPLocalKey serves as a key to group results by NAT IP and local address,
-// to check port consistency for 'hard' vs 'symm' behavior within a specific NAT IP.
+// NatIPLocalKey 按（协议， 本地地址， NAT IP）分组的键：同一分组内比较
+// NAT 端口一致性，判定 hard 与 symm。
 type NatIPLocalKey struct {
 	Network string
 	Local   string
-	NATIP   string // Only NAT IP part
+	NATIP   string // 仅 NAT 的 IP 部分
 }
 
+// succeededSTUNResults 统计成功结果数。
 func succeededSTUNResults(allResults []*STUNResult) int {
 	succeed := 0
 	for _, r := range allResults {
 		if r.Err != nil {
-			continue // Only analyze successful results
+			continue // 只统计成功结果
 		}
 		succeed += 1
 	}
 	return succeed
 }
 
-// analyzeSTUNResults analyzes the collected STUN results to determine NAT types
-// based on the user's specific logic (primarily port consistency).
+// analyzeSTUNResults 把成功结果按（协议， 本地地址， NAT IP）分组分析
+// NAT 类型：单结果按端口是否保形定 easy/hard；多结果端口一致为 easy 或
+// hard（视保形与否），端口漂移为 symm。
 func analyzeSTUNResults(allResults []*STUNResult) []*AnalyzedStunResult {
-	// Group all successful results by (Network, Local IP:Port)
+	// 按（协议， 本地地址， NAT IP）分组成功结果
 	groupedByNetworkLocal := make(map[NatIPLocalKey][]*STUNResult)
 	for _, r := range allResults {
 		if r.Err != nil {
-			continue // Only analyze successful results
+			continue // 只分析成功结果
 		}
 		natIP, _, _ := net.SplitHostPort(r.Nat)
 
