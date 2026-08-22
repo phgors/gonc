@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/threatexpert/gonc/v3/internal/apps"
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 )
 
@@ -18,7 +19,7 @@ type natCheckOptions struct {
 	local string
 }
 
-// newNatCheckFlagSet 注册 nat-check 旗标（翻译与命令共用）。
+// newNatCheckFlagSet 注册 nat-check 旗标（命令绑定与帮助共用）。
 func newNatCheckFlagSet(o *natCheckOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("nat-check", pflag.ContinueOnError)
 
@@ -33,37 +34,6 @@ func newNatCheckFlagSet(o *natCheckOptions) *pflag.FlagSet {
 	fs.StringVar(&o.local, "local", "", "指定出口网卡/本地绑定 ip:port")
 	fs.SetAnnotation("local", "group", []string{"probe"})
 	return fs
-}
-
-// legacyArgs 从已绑定的旗标选项构造配置管线的等价参数。
-func (o *natCheckOptions) legacyArgs(fs *pflag.FlagSet) []string {
-	out := []string{"-nat-checker"}
-	if fs.Changed("stun") {
-		out = append(out, "-stunsrv", fs.Lookup("stun").Value.String())
-	}
-	if o.udp {
-		out = append(out, "-u")
-	}
-	if o.ipv4 {
-		out = append(out, "-4")
-	}
-	if o.ipv6 {
-		out = append(out, "-6")
-	}
-	if o.local != "" {
-		out = append(out, "-local", o.local)
-	}
-	return out
-}
-
-// NatCheckLegacyArgs 把 nat-check 子命令参数翻译为配置管线的等价参数。
-func NatCheckLegacyArgs(args []string) ([]string, error) {
-	var o natCheckOptions
-	fs := newNatCheckFlagSet(&o)
-	if err := fs.Parse(args); err != nil {
-		return nil, err
-	}
-	return o.legacyArgs(fs), nil
 }
 
 func newNatCheckCommand() *cobra.Command {
@@ -81,7 +51,14 @@ func newNatCheckCommand() *cobra.Command {
   gonc nat-check --local 192.168.1.5:0    # 指定网卡
   gonc nat-check --stun stun.a,stun.b     # 自定义 STUN 列表`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runViaLegacyArgs(cmd, o.legacyArgs(cmd.Flags()))
+			config, err := apps.NewNatCheckConfig(cmd.ErrOrStderr(), apps.NatCheckOptions{
+				STUNServers: o.stun,
+				UDP:         o.udp,
+				IPv4:        o.ipv4,
+				IPv6:        o.ipv6,
+				LocalBind:   o.local,
+			})
+			return runConfigured(cmd, config, err)
 		},
 	}
 	cmd.Flags().AddFlagSet(newNatCheckFlagSet(&o))

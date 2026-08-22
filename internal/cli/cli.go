@@ -39,7 +39,17 @@ func Execute(args []string) int {
 	return 0
 }
 
-// runViaLegacyArgs 是子命令共用的执行路径：翻译为旧旗标后经同一解析与执行管线。
+// runConfigured 以构造好的会话配置执行子命令（错误透传，stdio 适配内联于
+// 唯一执行点）。
+func runConfigured(cmd *cobra.Command, config *apps.AppNetcatConfig, err error) error {
+	if err != nil {
+		return err
+	}
+	return &apps.AppExitError{Code: apps.RunParsed(stdioConn{}, config)}
+}
+
+// runViaLegacyArgs 是尚未直连构造器的子命令（socks5、p2p）的过渡执行路径：
+// 翻译为旧旗标后经旧解析与执行管线；随对应构造器落地即退役。
 func runViaLegacyArgs(cmd *cobra.Command, legacy []string) error {
 	config, err := apps.AppNetcatConfigByArgs(cmd.ErrOrStderr(), "gonc", legacy)
 	if err != nil {
