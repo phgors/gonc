@@ -1,6 +1,7 @@
 # arch-deepening-2 · 架构深化战役（第二轮）
 
-Status: in-progress
+Status: done
+Completed: 2026-08-25（六票全部落地，ADR 0012 入册；388 测试全绿）
 Created: 2026-08-25（架构复查报告 architecture-review-20260825-010641.html，七候选：A/B/C 采纳 Strong，D/E 采纳 Worth exploring，F/G 否决）
 
 ## 目标
