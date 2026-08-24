@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -317,5 +318,134 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	}
 	if string(buf2) != string(echo) {
 		t.Fatalf("B→A payload mismatch: %q", buf2)
+	}
+}
+
+// TestRunP2PSessionKeepOpenLoop KeepOpen 常驻循环级测试（票 04 工厂形态
+// 保的场景）：等待端 runP2PSession 循环 dialP2P，第一条会话断开后 2 秒
+// 重入会合等待，第二条会话照常建立——信令源工厂按尝试供给、逐次关闭，
+// 会合段（SYN@/ACK@/salt）在回环 hub 上完整重演两轮。
+func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
+	stunTCP, stunUDP := startFakeSTUNResponder(t)
+
+	settings := easyp2p.DefaultSessionSettings()
+	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
+	baseCtx, baseCancel := context.WithTimeout(
+		easyp2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
+	defer baseCancel()
+
+	hub := easyp2p.NewLoopbackSignalHub()
+	newSignal := func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error) {
+		return hub.NewSession(ctx, io.Discard)
+	}
+
+	// 等待端（KeepOpen 常驻）：每次拨号消耗一个信令会话；交付回调做
+	// 「读一条→回显」并把消息上报测试。
+	var signalConsumed int32
+	echoed := make(chan string, 4)
+	optsA := &P2PSessionOptions{
+		Ctx:            baseCtx,
+		Network:        "tcp",
+		SessionKey:     "keepopen-loop-key",
+		WaitRendezvous: true,
+		KeepOpen:       true,
+		NegotiationCfg: secure.NewNegotiationConfig(),
+		Logger:         log.New(io.Discard, "", 0),
+		LogWriter:      io.Discard,
+		NewSignal: func(ctx context.Context, w io.Writer) (easyp2p.SignalingSession, error) {
+			atomic.AddInt32(&signalConsumed, 1)
+			return newSignal(ctx, w)
+		},
+		HandleConnection: func(_ net.Conn, nconn *secure.NegotiatedConn, _, _ *termout.ProgressStats) int {
+			nconn.SetDeadline(time.Now().Add(30 * time.Second))
+			buf := make([]byte, 64)
+			n, err := nconn.Read(buf)
+			if err != nil {
+				return 0
+			}
+			if _, werr := nconn.Write(buf[:n]); werr == nil {
+				echoed <- string(buf[:n])
+			}
+			return 0
+		},
+	}
+
+	ctxA, cancelA := context.WithCancel(baseCtx)
+	optsA.Ctx = ctxA
+	sessionDone := make(chan int, 1)
+	go func() { sessionDone <- runP2PSession(nil, optsA) }()
+
+	// 发起端：两次独立拨号（各自新 salt），第二条须在等待端 2 秒重入
+	// 会合之后再发起——早到的 SYN 在等待端尚未重订阅时会丢。
+	optsB := &P2PSessionOptions{
+		Ctx:            baseCtx,
+		Network:        "tcp",
+		SessionKey:     "keepopen-loop-key",
+		SendHello:      true,
+		ShadowStream:   true,
+		HelloPayload:   easyp2p.HelloPayload{Control: []string{"cs=ss"}},
+		NegotiationCfg: secure.NewNegotiationConfig(),
+		Logger:         log.New(io.Discard, "", 0),
+		LogWriter:      io.Discard,
+		NewSignal:      newSignal,
+	}
+
+	dialAndEcho := func(payload string) {
+		t.Helper()
+		nconn, err := dialP2P(optsB)
+		if err != nil {
+			t.Fatalf("dialP2P(%q): %v", payload, err)
+		}
+		defer nconn.Close()
+		nconn.SetDeadline(time.Now().Add(15 * time.Second))
+		if _, err := nconn.Write([]byte(payload)); err != nil {
+			t.Fatalf("write %q: %v", payload, err)
+		}
+		buf := make([]byte, len(payload))
+		if _, err := io.ReadFull(nconn, buf); err != nil {
+			t.Fatalf("read echo for %q: %v", payload, err)
+		}
+		if string(buf) != payload {
+			t.Fatalf("echo mismatch: got %q want %q", buf, payload)
+		}
+	}
+
+	// 第一条会话：建连→互传→关闭。
+	dialAndEcho("first-session")
+	select {
+	case msg := <-echoed:
+		if msg != "first-session" {
+			t.Fatalf("等待端收到 %q", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待端未收到第一条消息")
+	}
+	// dialAndEcho 的 defer 已关闭发起端连接；等待端交付协程随之退出，
+	// 循环 2 秒后重入会合等待。
+	time.Sleep(3 * time.Second)
+
+	// 第二条会话：会合重演、建连、互传。
+	dialAndEcho("second-session")
+	select {
+	case msg := <-echoed:
+		if msg != "second-session" {
+			t.Fatalf("等待端收到 %q", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待端未收到第二条消息（会合未重入？）")
+	}
+
+	// 收尾：停掉常驻循环，断言返回码与会话消耗数。
+	cancelA()
+	select {
+	case code := <-sessionDone:
+		if code != 0 {
+			t.Fatalf("runP2PSession 返回 %d, want 0", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("常驻循环未随 ctx 取消退出")
+	}
+	if n := atomic.LoadInt32(&signalConsumed); n < 2 {
+		t.Fatalf("信令源工厂仅消耗 %d 次（KeepOpen 重试安全的前提是按尝试供给），want ≥2", n)
 	}
 }
