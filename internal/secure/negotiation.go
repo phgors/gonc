@@ -181,6 +181,11 @@ func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
 // TLS/DTLS/ss/dss 加密层，UDP 视需要叠加 KCP 会话（否则 BoundUDP 保活
 // 包装），TCP 视需要叠加长度帧层；产出以 topLayer 为出口的 NegotiatedConn。
 //
+// 重入契约: rawconn 允许传入先前协商产出的 *NegotiatedConn（UDP 代理链
+// 形态，socks5client 二次叠加即此用法）——已具连接层栈（connLayers 非空）
+// 时底层传输的 PacketConnWrapper/BoundUDPConn/保活包装不重复叠加，新层
+// 直接栈在其上。
+//
 // 上游: easyp2p.p2pSecureNegotiation（P2P 协商）与独立监听/拨号形态
 // 下游: doTLS / doDTLS / newSecureStreamConn·NewSecurePacketConn（ss/dss）→
 //

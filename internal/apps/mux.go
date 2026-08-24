@@ -429,7 +429,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session *smux.Session, ln net.Lis
 
 		defer c.Close()
 
-		stream, err := openMuxStream(session)
+		stream, err := session.OpenStream()
 		if err != nil {
 			if !isExpectedMuxClose(err) {
 				muxcfg.Logger.Println("mux Open failed:", err)
@@ -832,9 +832,4 @@ func createMuxSession(keepAliveTimeout int, conn net.Conn, isClient bool) (*smux
 		return smux.Client(conn, muxConfig)
 	}
 	return smux.Server(conn, muxConfig)
-}
-
-// openMuxStream 在会话上打开一条新流。
-func openMuxStream(session *smux.Session) (net.Conn, error) {
-	return session.OpenStream()
 }
