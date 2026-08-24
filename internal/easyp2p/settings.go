@@ -29,6 +29,7 @@ func DefaultSessionSettings() *SessionSettings {
 			"udp://turn.cloudflare.com:53?3478",
 			"udp://stun.l.google.com:19302",
 			"stun.gonc.cc:3478",
+			"stun.miwifi.com:3478",
 			"global.turn.twilio.com:3478",
 			"stun.nextcloud.com:443",
 		},

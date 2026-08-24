@@ -147,7 +147,7 @@ func syncPunchRound(ctx context.Context, sessionUid string, sessCtx *P2PSessionC
 }
 
 // handOverConn 在把连接交还给调用方之前重查父上下文（收敛到一处的纪律）：
-// 已取消则关闭连接并返回取消原因，避免竞速取消后泄漏半开连接。
+// 已取消则关闭连接并返回取消原因，避免上层取消后泄漏半开连接。
 func handOverConn(ctx context.Context, conn net.Conn) (net.Conn, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		if conn != nil {

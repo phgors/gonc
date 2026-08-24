@@ -472,23 +472,8 @@ func TestNewP2PConfigDerivations(t *testing.T) {
 				if c.tlsEnabled || c.kcpEnabled || c.presharedKey != "" {
 					t.Fatal("plain session must not derive default crypto")
 				}
-			},
-		},
-		{
-			name: "lan passive narrows to loopback ipv4",
-			opts: P2POptions{SessionKey: "Str0ngK3yA", LANPassive: true},
-			check: func(t *testing.T, c *AppNetcatConfig) {
-				if !c.useLAN || !c.useLANPassive || c.network != "tcp4" {
-					t.Fatalf("lan = %v/%v network:%q", c.useLAN, c.useLANPassive, c.network)
-				}
-			},
-		},
-		{
-			name: "lan with udp narrows to udp4",
-			opts: P2POptions{SessionKey: "Str0ngK3yA", LAN: true, UDP: true},
-			check: func(t *testing.T, c *AppNetcatConfig) {
-				if c.network != "udp4" {
-					t.Fatalf("network = %q, want udp4", c.network)
+				if cs, _ := c.MQTTHelloPayload.GetControlValue("cs"); cs != "plain" {
+					t.Fatalf("hello cs = %q, want plain", cs)
 				}
 			},
 		},
@@ -559,24 +544,6 @@ func TestNewP2PConfigDerivations(t *testing.T) {
 			},
 		},
 		{
-			name: "mux binary io preset for passive concurrent mux",
-			opts: P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true, KeepOpen: true, MuxTunnel: true},
-			check: func(t *testing.T, c *AppNetcatConfig) {
-				if !c.muxBinaryIO {
-					t.Fatal("passive concurrent mux session should preset binary IO")
-				}
-			},
-		},
-		{
-			name: "console io kept without mux tunnel",
-			opts: P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true, KeepOpen: true},
-			check: func(t *testing.T, c *AppNetcatConfig) {
-				if c.muxBinaryIO {
-					t.Fatal("non-mux session must keep console IO")
-				}
-			},
-		},
-		{
 			name: "session key from file",
 			opts: func() P2POptions {
 				file := filepath.Join(t.TempDir(), "key.txt")
@@ -613,11 +580,8 @@ func TestNewP2PConfigErrors(t *testing.T) {
 		{"stun file missing", P2POptions{SessionKey: "Str0ngK3yA", STUNServers: strPtr("@" + missing)}},
 		{"wait and hello conflict", P2POptions{SessionKey: "Str0ngK3yA", Wait: true, Hello: true}},
 		{"ipv4 and ipv6 conflict", P2POptions{SessionKey: "Str0ngK3yA", IPv4: true, IPv6: true}},
-		{"passive concurrency requires keep-open", P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, Wait: true}},
-		{"concurrency conflicts with lan", P2POptions{SessionKey: "Str0ngK3yA", WithLANConcurrency: true, LAN: true}},
 		{"ss conflicts with plain", P2POptions{SessionKey: "Str0ngK3yA", ShadowStream: true, Plain: true}},
 		{"relay chain not supported", P2POptions{SessionKey: "Str0ngK3yA", UDP: true, Relay: "socks5://1.1.1.1:1080,https://2.2.2.2:8080"}},
-		{"relay requires udp mode", P2POptions{SessionKey: "Str0ngK3yA", LAN: true, Relay: "socks5://1.2.3.4:1080"}},
 		{"invalid link config", P2POptions{SessionKey: "Str0ngK3yA", Link: "a;b;c"}},
 	}
 	for _, tt := range tests {

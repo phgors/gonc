@@ -13,9 +13,6 @@ v3 起 gonc 的 CLI 更换为 cobra 子命令树，netcat 风格语法（含 `ho
 | `gonc -psk .`（生成密码打印退出） | `gonc p2p .`（生成会话密钥） |
 | `gonc -p2p <key> -W` / `-mqtt-wait` | `gonc p2p <key> --wait` |
 | `gonc -p2p <key> -H` / `-mqtt-hello` | `gonc p2p <key> --hello` |
-| `gonc -p2p <key> -lan` | `gonc p2p <key> --lan` |
-| `gonc -p2p <key> -lan-passive` | `gonc p2p <key> --lan-passive` |
-| `gonc -p2p <key> -p2p-with-lan` | `gonc p2p <key> --p2p-with-lan` |
 | `gonc -p2p <key> -x2 socks5://h:p` | `gonc p2p <key> --relay-fallback socks5://h:p` |
 | `gonc -p2p <key> -x socks5://h:p` | `gonc p2p <key> --relay socks5://h:p` |
 | `gonc -p2p <key> -link 1080`（链路隧道） | `gonc p2p <key> --link 1080` |

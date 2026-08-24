@@ -12,9 +12,6 @@ import (
 
 // p2pOptions 收集 p2p 子命令的旗标值。
 type p2pOptions struct {
-	lan           bool   // LAN 发现：同网段组播握手直连
-	lanPassive    bool   // 低频 LAN 发现模式，适合长期在线的应答端
-	p2pWithLan    bool   // 常规 P2P 与 LAN 发现并发竞速
 	wait, hello   bool   // 会合形态：等待对端 / 发起前打招呼
 	relay         string // SOCKS5 中继
 	relayFallback string // 中继回退：穿透失败后才经此 SOCKS5 转发
@@ -40,12 +37,6 @@ type p2pOptions struct {
 func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("p2p", pflag.ContinueOnError)
 
-	fs.BoolVar(&o.lan, "lan", false, "LAN 发现：同网段组播握手直连，不经信令与穿透")
-	fs.SetAnnotation("lan", "group", []string{"rendezvous"})
-	fs.BoolVar(&o.lanPassive, "lan-passive", false, "低频 LAN 发现模式，适合长期在线的应答端（隐含 --lan）")
-	fs.SetAnnotation("lan-passive", "group", []string{"rendezvous"})
-	fs.BoolVar(&o.p2pWithLan, "p2p-with-lan", false, "常规 P2P 与 LAN 发现并发竞速")
-	fs.SetAnnotation("p2p-with-lan", "group", []string{"rendezvous"})
 	fs.BoolVarP(&o.wait, "wait", "W", false, "会合形态：等待对端 hello 再发起连接（原 -mqtt-wait）")
 	fs.SetAnnotation("wait", "group", []string{"rendezvous"})
 	fs.BoolVarP(&o.hello, "hello", "H", false, "会合形态：发起前先向对端打招呼（原 -mqtt-hello）")
@@ -102,9 +93,6 @@ func (o *p2pOptions) configOptions(fs *pflag.FlagSet, sessionKey string) apps.P2
 		SessionKey:         sessionKey,
 		Wait:               o.wait,
 		Hello:              o.hello,
-		LAN:                o.lan,
-		LANPassive:         o.lanPassive,
-		WithLANConcurrency: o.p2pWithLan,
 		Relay:              o.relay,
 		RelayFallback:      o.relayFallback,
 		LocalBind:          o.local,
@@ -141,7 +129,7 @@ func newP2PCommand() *cobra.Command {
 		Long: `以会话密钥与对端建立 P2P 会话。
 
 双方使用同一会话密钥相认，自动经信令交换地址并穿透 NAT；
-同网段时自动走 LAN 发现直连，穿透失败可经中继回退。
+同网段时自动直拨私网地址直连，穿透失败可经中继回退。
 不带 --plain 时默认叠加 TLS（UDP 场景叠加 KCP+DTLS）。
 
 session-key 支持：
@@ -154,8 +142,7 @@ session-key 支持：
   gonc p2p @psk.txt --link 1080          # 本地 1080 开 SOCKS5 入口（链路隧道）
   gonc p2p @psk.txt --linkagent          # 常驻端：作对端出口
   gonc p2p @psk.txt --wait               # 一侧等待、一侧发起（会合形态）
-  gonc p2p @psk.txt --relay-fallback socks5://1.2.3.4:1080   # 穿透失败走中继
-  gonc p2p @psk.txt --lan                # 同网段直连`,
+  gonc p2p @psk.txt --relay-fallback socks5://1.2.3.4:1080   # 穿透失败走中继`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			config, err := apps.NewP2PConfig(cmd.ErrOrStderr(), o.configOptions(cmd.Flags(), args[0]))

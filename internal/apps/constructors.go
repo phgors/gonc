@@ -329,9 +329,6 @@ type P2POptions struct {
 	SessionKey string
 	// Wait / Hello 会合形态：等待对端 hello 再发起 / 发起前先打招呼。
 	Wait, Hello bool
-	// LAN 同网段组播握手直连；LANPassive 低频 LAN 发现（隐含 LAN）；
-	// WithLANConcurrency 常规 P2P 与 LAN 发现并发竞速。
-	LAN, LANPassive, WithLANConcurrency bool
 	// Relay SOCKS5 中继（穿透失败前的常态中继）；
 	// RelayFallback 中继回退（穿透失败后才经此转发）。两者同置时回退优先。
 	Relay, RelayFallback string
@@ -360,8 +357,7 @@ type P2POptions struct {
 	Progress   bool
 	Quiet      bool
 	// KeepOpen 常驻会话（连接断开后重试；linkagent / link 自动物料）。
-	// MuxTunnel 会话层 mux 形态（原 -mux）。两者均不经 CLI 暴露，
-	// 供库内调用方表达并发竞速的被动 mux 形态。
+	// 两者均不经 CLI 暴露，供库内调用方表达常驻与 mux 会话形态。
 	KeepOpen  bool
 	MuxTunnel bool
 }
@@ -379,9 +375,6 @@ func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
 	config.autoP2P = o.SessionKey
 	config.useMQTTWait = o.Wait
 	config.useMQTTHello = o.Hello
-	config.useLAN = o.LAN
-	config.useLANPassive = o.LANPassive
-	config.p2pWithLanMode = o.WithLANConcurrency
 	config.proxyAddr = o.Relay
 	config.proxyAddr2 = o.RelayFallback
 	if o.STUNServers != nil {
@@ -422,9 +415,6 @@ func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
 		return nil, err
 	}
 	settleLogging(config)
-	// mux 二进制 IO 预设：与 LAN 并发竞速的被动路径启动前，mux 会话不再
-	// 保留控制台 IO（RunParsed 置位 ConsoleMode 后由编排层落地）。
-	config.muxBinaryIO = config.p2pWithLanMode && config.useMQTTWait && isEnabledMuxMode(config)
 	if err := finalizeSession(config); err != nil {
 		return nil, err
 	}
@@ -468,7 +458,7 @@ func configureP2PAppMode(config *AppNetcatConfig) error {
 
 // deriveP2PSession 推导 P2P 会话身份、网络与密码套件（原
 // determineNetworkAndAddress 的 P2P 分支）：会话密钥解析（@文件 / 生成 /
-// 弱密钥拒绝 / 二维码）、LAN 模式网络收窄为回环 IPv4、默认加密
+// 弱密钥拒绝 / 二维码）、网络协议族收窄、默认加密
 // （UDP 场景 KCP + TLS/DTLS，ss 轻量加密）与中继约束。
 func deriveP2PSession(config *AppNetcatConfig) error {
 	if config.kcpEnabled || config.kcpSEnabled {
@@ -479,27 +469,14 @@ func deriveP2PSession(config *AppNetcatConfig) error {
 	}
 	config.listenMode = false
 
-	if config.useLANPassive {
-		config.useLAN = true
+	network := "any"
+	if config.udpProtocol {
+		network = "udp"
 	}
-	var network string
-	if config.useLAN {
-		// LAN 发现不经信令与穿透，网络收窄为回环 IPv4。
-		if config.udpProtocol {
-			network = "udp4"
-		} else {
-			network = "tcp4"
-		}
-	} else {
-		network = "any"
-		if config.udpProtocol {
-			network = "udp"
-		}
-		if config.useIPv4 {
-			network += "4"
-		} else if config.useIPv6 {
-			network += "6"
-		}
+	if config.useIPv4 {
+		network += "4"
+	} else if config.useIPv6 {
+		network += "6"
 	}
 
 	sessionKey := config.autoP2P
@@ -537,10 +514,9 @@ func deriveP2PSession(config *AppNetcatConfig) error {
 		}
 		if isLocalMuxMode(config) {
 			config.MQTTHelloPayload.SetControlValue("mux", "1")
-			if config.useLAN {
-				config.MQTTHelloPayload.SetControlValue("lan", "1")
-			}
 		}
+	} else {
+		config.MQTTHelloPayload.SetControlValue("cs", "plain")
 	}
 	if isTLSEnabled(config) && config.presharedKey == "" {
 		config.presharedKey = sessionKey
@@ -552,9 +528,6 @@ func deriveP2PSession(config *AppNetcatConfig) error {
 		}
 		if config.arg_proxyc_Config.Prot != "socks5" {
 			return fmt.Errorf("only allow socks5 proxy with p2p")
-		}
-		if strings.HasPrefix(network, "tcp") {
-			return fmt.Errorf("only allow socks5 proxy with p2p udp mode")
 		}
 	}
 

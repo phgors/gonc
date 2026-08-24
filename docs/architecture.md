@@ -10,8 +10,8 @@
 |---|---|---|
 | `cmd/gonc` | 唯一 main 入口（薄壳，仅调 `cli.Execute`） | `main.go` |
 | `internal/cli` | cobra 子命令树（`p2p` / `socks5 server\|client` / `nat-check`）；旗标直接绑进 apps 结构化构造器，只做绑定与调用 | `cli.go`、`p2p.go`、`socks5.go`、`nat_check.go` |
-| `internal/apps` | 应用层：结构化构造器（配置组装与派生决策）、主执行管线、P2P 编排（模式选择/竞速调度/会合/中继/密码决策）、内置应用注册表（`:mux`/`:s5s`）与 SOCKS5 全家（隧道服务端、独立服务端/客户端、BIND 监听、PROXY protocol） | `constructors.go`、`nc.go`、`p2p_orchestration.go`、`registry.go`、`mux.go`、`socks5u.go`、`proxyserver.go`、`proxyclient.go`、`s5s.go` |
-| `internal/easyp2p` | 打洞核心：信令 seam（真 MQTT + 内存回环双 adapter）、STUN/NAT 探测、候选规划器（（候选、回合、角色）三元组的单一决胜来源）、TCP/UDP 穿透执行器、多候选竞速核心、LAN 发现 | `p2p.go`、`signaling.go`、`mqtt_signal.go`、`stun.go`、`p2p_planner.go`、`p2p_strategy.go`、`p2p_race.go`、`lan.go` |
+| `internal/apps` | 应用层：结构化构造器（配置组装与派生决策）、主执行管线、P2P 编排（会合/中继/密码决策/安全协商）、内置应用注册表（`:mux`/`:s5s`）与 SOCKS5 全家（隧道服务端、独立服务端/客户端、BIND 监听、PROXY protocol） | `constructors.go`、`nc.go`、`p2p_orchestration.go`、`registry.go`、`mux.go`、`socks5u.go`、`proxyserver.go`、`proxyclient.go`、`s5s.go` |
+| `internal/easyp2p` | 打洞核心：信令 seam（真 MQTT + 内存回环双 adapter）、STUN/NAT 探测、候选规划器（（候选、回合、角色）三元组的单一决胜来源）、TCP/UDP 穿透执行器、同网路由与私网探测 | `p2p.go`、`signaling.go`、`mqtt_signal.go`、`stun.go`、`p2p_planner.go`、`p2p_strategy.go`、`lan_probe.go` |
 | `internal/netx` | 传输底座：一洞多会话（UDPSession 族）、绑定 UDP（BoundUDPConn，含重建自救）、多端口竞速连接（RaceConn）、长度帧层（FramedConn，优雅半关闭）、conn 包装族（PipeConn/DummyAddr 等）、ctx 感知 IO、跨平台 socket 选项 | `UDPSession.go`、`UDPConn.go`、`race_conn.go`、`framedconn.go`、`wrapconn.go` |
 | `internal/secure` | 安全协商：按配置把裸连接升级为 TLS/DTLS/ss/dss 加密连接（UDP 可叠 KCP）并派生密钥材料；证书生成与 PSK 派生 | `negotiation.go`、`conn.go`、`cert.go`、`utils.go` |
 | `internal/acl` | 访问控制：deny/allow 规则解析与出入站裁决（SOCKS5 各路径依赖） | `acl.go` |
@@ -25,7 +25,7 @@
 graph TD
     CMD["cmd/gonc<br/>main 薄壳"] --> CLI["internal/cli<br/>cobra 子命令树"]
     CLI --> APPS["internal/apps<br/>构造器 · 执行管线 · 编排 · :mux/:s5s"]
-    APPS --> P2P["internal/easyp2p<br/>信令 · STUN · 规划器 · 穿透 · 竞速"]
+    APPS --> P2P["internal/easyp2p<br/>信令 · STUN · 规划器 · 穿透"]
     APPS --> NETX["internal/netx<br/>UDP 会话 · 帧层 · conn 包装"]
     APPS --> SEC["internal/secure<br/>TLS/DTLS/ss/dss + KCP"]
     APPS --> ACL["internal/acl"]
@@ -78,10 +78,6 @@ sequenceDiagram
         ORC->>ORC: stdio 双向桥接
     end
 ```
-
-并发竞速（`--p2p-with-lan`）时，公网与 LAN 两条路径各自包一份选项收束到
-`dialP2P`，由 `easyp2p.ServeRace`/`RaceCandidates` 仲裁：首条验证连接胜出，
-败者在途拨号以类型化原因取消。
 
 ## SOCKS5 隧道数据面
 

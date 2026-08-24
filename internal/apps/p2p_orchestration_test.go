@@ -10,18 +10,6 @@ import (
 	"testing"
 )
 
-func TestRunP2PSessionPassiveWithLANRequiresKeepOpen(t *testing.T) {
-	opts := &P2PSessionOptions{
-		Logger:             log.New(io.Discard, "", 0),
-		WithLANConcurrency: true,
-		WaitRendezvous:     true,
-		KeepOpen:           false,
-	}
-	if code := RunP2PSession(nil, opts); code != 1 {
-		t.Fatalf("RunP2PSession passive without KeepOpen = %d, want 1", code)
-	}
-}
-
 func TestNewP2PReportSinkEmptyURLReturnsNil(t *testing.T) {
 	if got := newP2PReportSink("", log.New(io.Discard, "", 0)); got != nil {
 		t.Fatal("empty report URL should yield a nil (discard) sink")
@@ -66,24 +54,5 @@ func TestNewP2PSessionOptionsMapsNoReportToNilSink(t *testing.T) {
 	}
 	if opts := newP2PSessionOptions(config); opts.StatusSink != nil {
 		t.Fatal("session without -p2p-report-url should map to a nil sink")
-	}
-}
-
-func TestNewP2PSessionOptionsSettlesMuxBinaryIOForPassivePaths(t *testing.T) {
-	config, err := NewP2PConfig(io.Discard, P2POptions{
-		SessionKey:         "A9f#K2m!Q7x@L4v$R8p%T6z",
-		WithLANConcurrency: true,
-		Wait:               true,
-		KeepOpen:           true,
-		MuxTunnel:          true,
-	})
-	if err != nil {
-		t.Fatalf("NewP2PConfig: %v", err)
-	}
-	config.ConsoleMode = true
-
-	newP2PSessionOptions(config)
-	if config.ConsoleMode {
-		t.Fatal("mux passive session should settle binary IO before paths start")
 	}
 }

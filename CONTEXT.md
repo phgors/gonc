@@ -16,9 +16,9 @@ _Avoid_: 密码、口令（语境里统称会话密钥）
 P2P 建立前双方交换地址与角色信息的中介通道（MQTT broker 集群）。
 _Avoid_: MQTT（那是当前 adapter，不是概念本身）
 
-**LAN 发现（LAN discovery）**:
-同网段内通过组播握手找到对端、无需穿透即可直连的机制。
-_Avoid_: 局域网探测、mDNS
+**同网路由（same-LAN routing）**:
+信令流程内检测两端同网段时直拨私网地址的路径选择，免去公网映射绕行。
+_Avoid_: LAN 发现（已退役的组播发现机制）、局域网直连
 
 **中继回退（relay fallback）**:
 穿透失败后经预先配置的 SOCKS5 代理（`--relay-fallback`）转发流量的备用通道。

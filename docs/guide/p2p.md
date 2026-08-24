@@ -4,7 +4,7 @@
 gonc p2p <session-key> [旗标]
 ```
 
-以会话密钥与对端建立 P2P 会话。双方使用同一会话密钥相认，自动经信令交换地址并穿透 NAT；同网段时自动走 LAN 发现直连，穿透失败可经中继回退。不带 `--plain` 时默认叠加 TLS（UDP 场景叠加 KCP+DTLS）。
+以会话密钥与对端建立 P2P 会话。双方使用同一会话密钥相认，自动经信令交换地址并穿透 NAT；同网段时自动直拨私网地址直连，穿透失败可经中继回退。不带 `--plain` 时默认叠加 TLS（UDP 场景叠加 KCP+DTLS）。
 
 **session-key 形态：**
 
@@ -22,16 +22,12 @@ gonc p2p @psk.txt --link 1080          # 本地 1080 开 SOCKS5 入口（链路�
 gonc p2p @psk.txt --linkagent          # 常驻端：作对端出口
 gonc p2p @psk.txt --wait               # 一侧等待、一侧发起（会合形态）
 gonc p2p @psk.txt --relay-fallback socks5://1.2.3.4:1080   # 穿透失败走中继
-gonc p2p @psk.txt --lan                # 同网段直连
 ```
 
 ## 旗标：会合与路由
 
 | 旗标 | 说明 |
 | --- | --- |
-| `--lan` | LAN 发现：同网段组播握手直连，不经信令与穿透 |
-| `--lan-passive` | 低频 LAN 发现模式，适合长期在线的应答端（隐含 `--lan`） |
-| `--p2p-with-lan` | 常规 P2P 与 LAN 发现并发竞速 |
 | `-W, --wait` | 会合形态：等待对端 hello 再发起连接 |
 | `-H, --hello` | 会合形态：发起前先向对端打招呼 |
 | `--relay <url>` | SOCKS5 中继，格式 `socks5://[user:pass@]host:port` |

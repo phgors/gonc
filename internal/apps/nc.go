@@ -95,9 +95,6 @@ type AppNetcatConfig struct {
 	useMutilPath         bool
 	useMQTTWait          bool
 	useMQTTHello         bool
-	useLAN               bool
-	useLANPassive        bool
-	p2pWithLanMode       bool
 	MQTTHelloPayload     easyp2p.HelloPayload
 	useIPv4              bool
 	useIPv6              bool
@@ -117,7 +114,6 @@ type AppNetcatConfig struct {
 	muxKeepAliveTimeout  int    // mux keepalive 秒数（每会话）
 	muxLastListenAddress string // -l 0 随机端口的记忆（每会话重绑复用）
 	muxLocalListener     net.Listener
-	muxBinaryIO          bool // 构造期预置：被动并发 mux 会话不保留控制台 IO
 	dialreadTimeout      int
 	outputLogFile        string
 }
@@ -203,9 +199,9 @@ func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	}
 
 	if config.p2pSessionKey != "" {
-		// P2P 编排（模式选择、竞速、上报、会合、中继、密码套件）整体
+		// P2P 编排（上报、会合、中继、密码套件、安全协商）整体
 		// 收敛在 p2p_orchestration.go；此处只做模式分派。
-		return RunP2PSession(console, newP2PSessionOptions(config))
+		return runP2PSession(console, newP2PSessionOptions(config))
 	} else {
 		if config.listenMode {
 			return runListenMode(console, config, config.network, config.host, config.port)
@@ -973,18 +969,6 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 		ncconfig.Logger.Printf("-4 and -6 cannot be used together\n")
 		return 1
 	}
-	if ncconfig.p2pWithLanMode && ncconfig.autoP2P == "" {
-		ncconfig.Logger.Printf("-p2p-with-lan must be used with -p2p\n")
-		return 1
-	}
-	if ncconfig.p2pWithLanMode && (ncconfig.useLAN || ncconfig.useLANPassive) {
-		ncconfig.Logger.Printf("-p2p-with-lan cannot be used with -lan or -lan-passive\n")
-		return 1
-	}
-	if ncconfig.p2pWithLanMode && ncconfig.useMQTTWait && !ncconfig.keepOpen {
-		ncconfig.Logger.Printf("passive -p2p-with-lan mode requires -keep-open\n")
-		return 1
-	}
 	if ncconfig.useUNIXdomain && (ncconfig.useIPv6 || ncconfig.useIPv4 || ncconfig.useSTUN || ncconfig.udpProtocol || ncconfig.kcpEnabled || ncconfig.kcpSEnabled || ncconfig.localbind != "" || ncconfig.proxyAddr != "") {
 		ncconfig.Logger.Printf("-U and (-4 -6 -stun -u -kcp -kcps -bind -x) cannot be used together\n")
 		return 1
@@ -1453,7 +1437,7 @@ func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.C
 
 	session, err := createMuxSession(ncconfig.muxEngine, ncconfig.muxKeepAliveTimeout, conn, isClient)
 	if err != nil {
-		ncconfig.Logger.Printf("create mux session failed: %v", err)
+		ncconfig.Logger.Printf("create mux session failed: %v\n", err)
 		return 1
 	}
 

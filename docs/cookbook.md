@@ -26,15 +26,13 @@ gonc p2p @psk.txt --wait          # 等待侧（最长 30 分钟）
 gonc p2p @psk.txt --hello         # 发起侧：先打招呼再连接
 ```
 
-## 同网段：LAN 发现
+## 同网段：自动直连
+
+无需旗标——双方正常发起 P2P，信令交换的私网地址命中同网段时自动直拨直连：
 
 ```bash
-gonc p2p @psk.txt --lan                        # 组播握手直连
-gonc p2p @psk.txt --p2p-with-lan               # 常规 P2P 与 LAN 发现并发竞速
-gonc p2p @psk.txt --lan-passive                # 长期在线应答端的低频模式
+gonc p2p @psk.txt                 # 同网两机各跑一份即直连
 ```
-
-`--p2p-with-lan` 与 `--wait` 组合为被动服务形态（要求 keep-open 语义的宿主应用，如 `--link` 隧道入口）。
 
 ## 链路隧道与 linkagent {#链路隧道与-linkagent}
 

@@ -1,15 +1,14 @@
 package apps
 
-// P2P 编排模块：P2P 会话的完整生命周期——模式选择（常规 / 与 LAN 并发竞速）、
-// 候选竞速调度、会合等待（mqtt-wait/mqtt-hello）、中继准备、密码套件决策、
-// 安全协商与状态上报。边界形状：小选项结构进（P2PSessionOptions）、
-// 协商连接经 HandleConnection 交付宿主应用层、状态与进度经回调 sink 上报。
+// P2P 编排模块：P2P 会话的完整生命周期——会合等待（mqtt-wait/mqtt-hello）、
+// 中继准备、密码套件决策、安全协商与状态上报。边界形状：小选项结构进
+// （P2PSessionOptions）、协商连接经 HandleConnection 交付宿主应用层、
+// 状态与进度经回调 sink 上报。
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -107,31 +106,28 @@ func newP2PReportSessionID() string {
 // 进度显示依赖宿主运行态视图（SessionReady/ConnectionCount），
 // 首连接就绪经 MarkSessionReady 回写宿主。
 type P2PSessionOptions struct {
-	Ctx                context.Context
-	Network            string
-	SessionKey         string
-	LocalBind          string
-	LocalBindIP        string
-	WithLANConcurrency bool // 常规 P2P 与 LAN 发现并发竞速（-p2p-with-lan）
-	MultiPath          bool
-	WaitRendezvous     bool // mqtt-wait 会合形态
-	SendHello          bool // mqtt-hello 会合形态
-	HelloPayload       easyp2p.HelloPayload
-	UseLAN             bool
-	LANPassive         bool
-	PlainTransport     bool
-	ShadowStream       bool
-	UDPTransport       bool
-	KCPEnabled         bool // kcp/kcps 任一启用
-	AutoPSK            bool
-	KeepOpen           bool
-	ShowProgress       bool
-	RelayConfig        *ProxyClientConfig // 中继回退的 SOCKS5 配置
-	FallbackRelay      bool
-	NegotiationCfg     *secure.NegotiationConfig
-	StatusSink         P2PStatusSink
-	Logger             *log.Logger
-	LogWriter          io.Writer
+	Ctx            context.Context
+	Network        string
+	SessionKey     string
+	LocalBind      string
+	LocalBindIP    string
+	MultiPath      bool
+	WaitRendezvous bool // mqtt-wait 会合形态
+	SendHello      bool // mqtt-hello 会合形态
+	HelloPayload   easyp2p.HelloPayload
+	PlainTransport bool
+	ShadowStream   bool
+	UDPTransport   bool
+	KCPEnabled     bool // kcp/kcps 任一启用
+	AutoPSK        bool
+	KeepOpen       bool
+	ShowProgress   bool
+	RelayConfig    *ProxyClientConfig // 中继回退的 SOCKS5 配置
+	FallbackRelay  bool
+	NegotiationCfg *secure.NegotiationConfig
+	StatusSink     P2PStatusSink
+	Logger         *log.Logger
+	LogWriter      io.Writer
 
 	// HandleConnection 把协商连接交付宿主应用层（mux 分发/内置应用/stdio）。
 	HandleConnection func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int
@@ -164,37 +160,29 @@ func (o *P2PSessionOptions) progressView() progressDisplayView {
 
 // newP2PSessionOptions 从会话配置构造编排选项（宿主适配）。
 func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
-	// mux 信道的二进制 IO 预置（构造期决策）：RunParsed 置位 ConsoleMode
-	// 后，被动并发 mux 会话在此退回二进制 IO。
-	if ncconfig.muxBinaryIO {
-		ncconfig.ConsoleMode = false
-	}
 	return &P2PSessionOptions{
-		Ctx:                ncconfig.ctx,
-		Network:            ncconfig.network,
-		SessionKey:         ncconfig.p2pSessionKey,
-		LocalBind:          ncconfig.localbind,
-		LocalBindIP:        ncconfig.localbindIP,
-		WithLANConcurrency: ncconfig.p2pWithLanMode,
-		MultiPath:          ncconfig.useMutilPath,
-		WaitRendezvous:     ncconfig.useMQTTWait,
-		SendHello:          ncconfig.useMQTTHello,
-		HelloPayload:       ncconfig.MQTTHelloPayload,
-		UseLAN:             ncconfig.useLAN,
-		LANPassive:         ncconfig.useLANPassive,
-		PlainTransport:     ncconfig.plainTransport,
-		ShadowStream:       ncconfig.shadowStream,
-		UDPTransport:       ncconfig.udpProtocol,
-		KCPEnabled:         ncconfig.kcpEnabled || ncconfig.kcpSEnabled,
-		AutoPSK:            ncconfig.autoPSK,
-		KeepOpen:           ncconfig.keepOpen,
-		ShowProgress:       ncconfig.progressEnabled,
-		RelayConfig:        ncconfig.arg_proxyc_Config,
-		FallbackRelay:      ncconfig.fallbackRelayMode,
-		NegotiationCfg:     ncconfig.connConfig,
-		StatusSink:         newP2PReportSink(ncconfig.p2pReportURL, ncconfig.Logger),
-		Logger:             ncconfig.Logger,
-		LogWriter:          ncconfig.LogWriter,
+		Ctx:            ncconfig.ctx,
+		Network:        ncconfig.network,
+		SessionKey:     ncconfig.p2pSessionKey,
+		LocalBind:      ncconfig.localbind,
+		LocalBindIP:    ncconfig.localbindIP,
+		MultiPath:      ncconfig.useMutilPath,
+		WaitRendezvous: ncconfig.useMQTTWait,
+		SendHello:      ncconfig.useMQTTHello,
+		HelloPayload:   ncconfig.MQTTHelloPayload,
+		PlainTransport: ncconfig.plainTransport,
+		ShadowStream:   ncconfig.shadowStream,
+		UDPTransport:   ncconfig.udpProtocol,
+		KCPEnabled:     ncconfig.kcpEnabled || ncconfig.kcpSEnabled,
+		AutoPSK:        ncconfig.autoPSK,
+		KeepOpen:       ncconfig.keepOpen,
+		ShowProgress:   ncconfig.progressEnabled,
+		RelayConfig:    ncconfig.arg_proxyc_Config,
+		FallbackRelay:  ncconfig.fallbackRelayMode,
+		NegotiationCfg: ncconfig.connConfig,
+		StatusSink:     newP2PReportSink(ncconfig.p2pReportURL, ncconfig.Logger),
+		Logger:         ncconfig.Logger,
+		LogWriter:      ncconfig.LogWriter,
 		HandleConnection: func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int {
 			return handleP2PConnection(console, ncconfig, nconn, statsIn, statsOut)
 		},
@@ -205,22 +193,6 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 }
 
 // ─── 会话入口与模式分派 ───
-
-// RunP2PSession 建立并维护 P2P 会话：常规、与 LAN 并发竞速（主动/被动）
-// 两种形态在此分派；协商连接经 opts.HandleConnection 交付宿主应用层。
-func RunP2PSession(console net.Conn, opts *P2PSessionOptions) int {
-	if opts.WithLANConcurrency {
-		if opts.WaitRendezvous {
-			if !opts.KeepOpen {
-				opts.Logger.Printf("Passive P2P with LAN mode requires -keep-open\n")
-				return 1
-			}
-			return runP2PSessionAndLanPassive(console, opts)
-		}
-		return runP2PSessionAndLanActive(console, opts)
-	}
-	return runP2PSession(console, opts)
-}
 
 // startP2PProgress 按选项启动进度显示；返回的 stop 须在会话结束时调用。
 func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *termout.ProgressStats) func() {
@@ -237,7 +209,7 @@ func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *termout.Progre
 }
 
 // runP2PSession 建立并维护常规 P2P 会话：keep-open 常驻形态失败后 10 秒
-// 重试；会合/被动 LAN 形态下连接以 goroutine 交付，断开后自动回到拨号循环。
+// 重试；会合形态下连接以 goroutine 交付，断开后自动回到拨号循环。
 func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	statsIn := termout.NewProgressStats()
 	statsOut := termout.NewProgressStats()
@@ -252,7 +224,7 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 			default:
 			}
 
-			nconn, err := dialP2PMultipath(opts)
+			nconn, err := dialP2P(opts)
 			if err != nil {
 				if opts.Ctx.Err() != nil {
 					opts.Logger.Printf("P2P stopped\n")
@@ -269,7 +241,7 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 				continue
 			}
 
-			if opts.WaitRendezvous || opts.LANPassive {
+			if opts.WaitRendezvous {
 				go func(c *secure.NegotiatedConn) {
 					addr := c.RemoteAddr().String()
 					opts.HandleConnection(console, c, statsIn, statsOut)
@@ -288,7 +260,7 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 			}
 		}
 	} else {
-		nconn, err := dialP2PMultipath(opts)
+		nconn, err := dialP2P(opts)
 		if err != nil {
 			opts.Logger.Printf("P2P failed: %v\n", err)
 			return 1
@@ -297,180 +269,7 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	}
 }
 
-// ─── 与 LAN 并发竞速（主动/被动共用库内竞速核心）───
-
-const (
-	p2pRacePublicPath = "public"
-	p2pRaceLANPath    = "lan"
-)
-
-// raceDial 把一条路径的选项适配成竞速 Dial：每次尝试携带独立的在途 ctx，
-// 信令、穿透、安全协商全链路收束在同一取消域内——竞速的提交点就是库自己的
-// 握手边界，调用方不再需要反推相位的谓词或令牌。
-func raceDial(base *P2PSessionOptions) func(context.Context) (*secure.NegotiatedConn, error) {
-	return func(attemptCtx context.Context) (*secure.NegotiatedConn, error) {
-		pathOpts := *base
-		pathOpts.Ctx = attemptCtx
-		nconn, err := dialP2P(&pathOpts)
-		if err == nil && nconn == nil {
-			err = fmt.Errorf("P2P path returned an empty connection")
-		}
-		return nconn, err
-	}
-}
-
-// deriveLanPathOptions 派生并发竞速下 LAN 路径的选项：脱离信令会合、
-// 关闭路径级状态上报与日志（连接级上报仍走宿主 sink），网络收窄为
-// 回环 IPv4（tcp4/udp4）。passive 区分被动应答与主动探测。
-func deriveLanPathOptions(ctx context.Context, base *P2PSessionOptions, passive bool) *P2PSessionOptions {
-	lanOpts := *base
-	lanOpts.Ctx = ctx
-	lanOpts.WithLANConcurrency = false
-	lanOpts.WaitRendezvous = false
-	lanOpts.SendHello = false
-	lanOpts.UseLAN = true
-	lanOpts.LANPassive = passive
-	lanOpts.StatusSink = nil
-	lanOpts.LogWriter = io.Discard
-	lanOpts.Logger = log.New(io.Discard, "", 0)
-	if lanOpts.UDPTransport {
-		lanOpts.Network = "udp4"
-	} else {
-		lanOpts.Network = "tcp4"
-	}
-	return &lanOpts
-}
-
-// derivePublicPathOptions 派生并发竞速下公网路径的选项：仅保留信令形态。
-func derivePublicPathOptions(ctx context.Context, base *P2PSessionOptions) *P2PSessionOptions {
-	publicOpts := *base
-	publicOpts.Ctx = ctx
-	publicOpts.WithLANConcurrency = false
-	publicOpts.UseLAN = false
-	publicOpts.LANPassive = false
-	return &publicOpts
-}
-
-// runP2PSessionAndLanPassive 被动形态：公网路径与 LAN 发现路径持续竞速，
-// 每次交付连接即取消另一路径的在途拨号（败者带因重试）。
-func runP2PSessionAndLanPassive(console net.Conn, opts *P2PSessionOptions) int {
-	statsIn := termout.NewProgressStats()
-	statsOut := termout.NewProgressStats()
-	defer startP2PProgress(opts, statsIn, statsOut)()
-	opts.Logger.Printf("Parallel LAN discovery enabled (passive mode)\n")
-
-	ctx, cancel := context.WithCancel(opts.Ctx)
-	defer cancel()
-	publicOpts := derivePublicPathOptions(ctx, opts)
-	lanOpts := deriveLanPathOptions(ctx, opts, true)
-
-	var sessionReadyOnce sync.Once
-	raceErr := easyp2p.ServeRace(ctx, []easyp2p.RacePath[*secure.NegotiatedConn]{
-		{Name: p2pRacePublicPath, Retry: true, Dial: raceDial(publicOpts)},
-		{Name: p2pRaceLANPath, Retry: true, Quiet: true, Dial: raceDial(lanOpts)},
-	}, func(winner easyp2p.RaceWinner[*secure.NegotiatedConn]) {
-		nconn := winner.Result
-		sessionReadyOnce.Do(func() {
-			statsIn.ResetStart()
-			statsOut.ResetStart()
-			opts.MarkSessionReady()
-		})
-
-		if winner.Name == p2pRaceLANPath {
-			reportSessionID := newP2PReportSessionID()
-			network := nconn.LocalAddr().Network()
-			peer := nconn.RemoteAddr().String()
-			opts.Logger.Printf("Connected to: %s (LAN)\n", peer)
-			opts.reportStatus(reportSessionID, "connected", network, "LAN", peer)
-			nconn.AddOnClose(func() {
-				opts.reportStatus(reportSessionID, "disconnected", network, "LAN", peer)
-			})
-		}
-
-		go func(c *secure.NegotiatedConn) {
-			addr := c.RemoteAddr().String()
-			opts.HandleConnection(console, c, statsIn, statsOut)
-			if winner.Name == p2pRaceLANPath {
-				opts.Logger.Printf("Disconnected from: %s (LAN)\n", addr)
-			} else {
-				opts.Logger.Printf("Disconnected from: %s\n", addr)
-			}
-		}(nconn)
-
-		if err := netx.WaitContext(ctx, 2*time.Second); err != nil {
-			cancel()
-		}
-	}, opts.Logger)
-
-	if opts.Ctx.Err() != nil {
-		opts.Logger.Printf("P2P stopped\n")
-	} else if raceErr != nil && !errors.Is(raceErr, context.Canceled) {
-		opts.Logger.Printf("P2P with LAN failed: %v\n", raceErr)
-	}
-	return 0
-}
-
-// ─── 与 LAN 并发竞速：主动形态 ───
-
-// runP2PSessionAndLanActive 主动形态：公网与 LAN 路径逐轮竞速，首条验证
-// 连接胜出后同步持有并交付；keep-open 时断开 2 秒后进入下一轮。
-func runP2PSessionAndLanActive(console net.Conn, opts *P2PSessionOptions) int {
-	statsIn := termout.NewProgressStats()
-	statsOut := termout.NewProgressStats()
-	defer startP2PProgress(opts, statsIn, statsOut)()
-	opts.Logger.Printf("Parallel LAN discovery enabled (active mode)\n")
-
-	for {
-		winner, err := establishP2PAndLANActiveConnection(opts)
-		if err != nil {
-			if opts.Ctx.Err() != nil {
-				opts.Logger.Printf("P2P stopped\n")
-				return 0
-			}
-			opts.Logger.Printf("P2P with LAN failed: %v\n", err)
-			return 1
-		}
-
-		nconn := winner.Result
-		peer := nconn.RemoteAddr().String()
-		network := nconn.LocalAddr().Network()
-		lanWinner := winner.Name == p2pRaceLANPath
-		reportSessionID := ""
-		if lanWinner {
-			reportSessionID = newP2PReportSessionID()
-			opts.Logger.Printf("Connected to: %s (LAN)\n", peer)
-			opts.reportStatus(reportSessionID, "connected", network, "LAN", peer)
-		}
-
-		result := opts.HandleConnection(console, nconn, statsIn, statsOut)
-		winner.Cancel()
-		if lanWinner {
-			opts.Logger.Printf("Disconnected from: %s (LAN)\n", peer)
-			opts.reportStatus(reportSessionID, "disconnected", network, "LAN", peer)
-		} else {
-			opts.Logger.Printf("Disconnected from: %s\n", peer)
-		}
-
-		if !opts.KeepOpen {
-			return result
-		}
-		if err := netx.WaitContext(opts.Ctx, 2*time.Second); err != nil {
-			opts.Logger.Printf("P2P stopped\n")
-			return 0
-		}
-	}
-}
-
-// establishP2PAndLANActiveConnection 主动形态：首条验证连接即胜，
-// 败者在途拨号被库以类型化原因取消。
-func establishP2PAndLANActiveConnection(opts *P2PSessionOptions) (easyp2p.RaceWinner[*secure.NegotiatedConn], error) {
-	return easyp2p.RaceCandidates(opts.Ctx, []easyp2p.RacePath[*secure.NegotiatedConn]{
-		{Name: p2pRacePublicPath, Retry: opts.KeepOpen, Dial: raceDial(derivePublicPathOptions(opts.Ctx, opts))},
-		{Name: p2pRaceLANPath, Retry: opts.KeepOpen, Quiet: true, Dial: raceDial(deriveLanPathOptions(opts.Ctx, opts, false))},
-	}, opts.Logger)
-}
-
-// ─── 拨号链路：会合等待 → 中继准备 → 候选竞速 → 安全协商 ───
+// ─── 拨号链路：会合等待 → 中继准备 → NAT 穿透 → 安全协商 ───
 
 // ensureSignalingReady 会合形态的信令准备（mqtt-wait 等待 / mqtt-hello 打招呼），
 // 返回对端 salt（用于派生单对 topic）与信令会话。
@@ -497,23 +296,19 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 	return salt, signal, nil
 }
 
-// reportP2PDialError 上报拨号失败：竞速被取代（ErrCandidateSuperseded）
-// 属正常落败，静默透传不上报。
-func reportP2PDialError(opts *P2PSessionOptions, ctx context.Context, reportSessionID string, err error) error {
-	if errors.Is(err, easyp2p.ErrCandidateSuperseded) || errors.Is(context.Cause(ctx), easyp2p.ErrCandidateSuperseded) {
-		return easyp2p.ErrCandidateSuperseded
-	}
+// reportP2PDialError 上报拨号失败并原样透传错误。
+func reportP2PDialError(opts *P2PSessionOptions, reportSessionID string, err error) error {
 	opts.reportStatus(reportSessionID, fmt.Sprintf("error:%v", err), opts.Network, "", "")
 	return err
 }
 
 // dialP2P 完成一次完整的 P2P 拨号：信令会合 → 密码套件决策 → 中继准备 →
-// 地址交换与穿透（或 LAN 发现直连）→ 安全协商。
+// 地址交换与 NAT 穿透 → 安全协商。
 //
-// 上游: runP2PSession · raceDial（并发竞速的公网/LAN 路径都收束于此）
-// 下游: easyp2p.MqttWaitSession/MQTTHelloSession → Easy_P2P_LAN[_Passive] /
+// 上游: runP2PSession · dialP2PMultipath
+// 下游: easyp2p.MqttWaitSession/MQTTHelloSession → Easy_P2P_MPWithOptions →
 //
-//	Easy_P2P_MPWithOptions → p2pSecureNegotiation → secure.DoNegotiationContext
+//	p2pSecureNegotiation → secure.DoNegotiationContext
 //
 // 不变量: 成功返回的连接已叠加密码层、挂好断开上报与 hello 载荷；
 //
@@ -525,7 +320,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 
 	topicSalt, mqttSignalSession, err := ensureSignalingReady(opts, reportSessionID)
 	if err != nil {
-		return nil, reportP2PDialError(opts, opts.Ctx, reportSessionID, err)
+		return nil, reportP2PDialError(opts, reportSessionID, err)
 	}
 	if mqttSignalSession != nil {
 		defer mqttSignalSession.Close()
@@ -539,14 +334,13 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	} else {
 		cipherSuite = "tls"
 	}
-
 	var helloPayload easyp2p.HelloPayload
 	if opts.WaitRendezvous && !opts.SendHello {
 		helloPayload = easyp2p.HelloPayloadFromString(topicSalt)
 
 		if cs, ok := helloPayload.GetControlValue("cs"); ok {
 			switch cs {
-			case "ss", "tls":
+			case "ss", "tls", "plain":
 				cipherSuite = cs
 			default:
 				return nil, fmt.Errorf("unsupported cipher suite from hello payload: %s", cs)
@@ -554,76 +348,56 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 		}
 	}
 
-	p2pCtx := opts.Ctx
+	// ─── 经信令交换地址后的 NAT 穿透（STUN/中继回退）───
+	opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
+	var relayConn *easyp2p.RelayPacketConn
+	socks5UDPClient, err := CreateSocks5UDPClient(opts.RelayConfig)
+	if err != nil {
+		opts.reportStatus(reportSessionID, fmt.Sprintf("error: socks5: %v", err), opts.Network, "", "")
+		return nil, fmt.Errorf("prepare socks5 UDP client failed: %v", err)
+	} else if socks5UDPClient != nil {
+		relayConn = &easyp2p.RelayPacketConn{
+			PacketConn: socks5UDPClient,
+		}
+		if opts.FallbackRelay {
+			relayConn.FallbackMode = true
+		}
+	}
+
+	// sessionKey+topicSalt 组成仅与对端共享的 MQTT topic。
 	p2pOptions := easyp2p.EasyP2PMPOptions{}
-	var connInfo *easyp2p.P2PConnInfo
-	statusMode := ""
-	if opts.UseLAN {
-		// ─── LAN 模式分支 ───
-		opts.reportStatus(reportSessionID, "discovering", opts.Network, "", "")
-
-		transportPref := easyp2p.LANTransportFromConfig(opts.UDPTransport)
-		if opts.LANPassive {
-			connInfo, err = easyp2p.Easy_P2P_LAN_Passive(opts.Ctx, opts.SessionKey+topicSalt, transportPref, 90*time.Second, opts.LogWriter)
-		} else {
-			connInfo, err = easyp2p.Easy_P2P_LAN(opts.Ctx, opts.SessionKey+topicSalt, transportPref, 90*time.Second, opts.LogWriter)
-		}
-		if err != nil {
-			opts.reportStatus(reportSessionID, fmt.Sprintf("error:%v", err), opts.Network, "", "")
-			return nil, err
-		}
-		statusMode = "LAN"
-	} else {
-		// ─── 经信令交换地址后的 NAT 穿透（STUN/中继回退）───
-		opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
-		var relayConn *easyp2p.RelayPacketConn
-		socks5UDPClient, err := CreateSocks5UDPClient(opts.RelayConfig)
-		if err != nil {
-			opts.reportStatus(reportSessionID, fmt.Sprintf("error: socks5: %v", err), opts.Network, "", "")
-			return nil, fmt.Errorf("prepare socks5 UDP client failed: %v", err)
-		} else if socks5UDPClient != nil {
-			relayConn = &easyp2p.RelayPacketConn{
-				PacketConn: socks5UDPClient,
-			}
-			if opts.FallbackRelay {
-				relayConn.FallbackMode = true
-			}
-		}
-
-		// sessionKey+topicSalt 组成仅与对端共享的 MQTT topic。
-		p2pOptions.Bind = opts.LocalBind
-		p2pOptions.RelayConn = relayConn
-		p2pOptions.LogWriter = opts.LogWriter
-		p2pOptions.Signal = mqttSignalSession
-		connInfo, err = easyp2p.Easy_P2P_MPWithOptions(
-			p2pCtx,
-			opts.Network,
-			opts.SessionKey+topicSalt,
-			p2pOptions,
-		)
-		if err != nil {
-			if relayConn != nil {
-				relayConn.Close()
-			}
-			return nil, reportP2PDialError(opts, p2pCtx, reportSessionID, err)
-		}
-		if !connInfo.RelayUsed && relayConn != nil {
+	p2pOptions.Bind = opts.LocalBind
+	p2pOptions.RelayConn = relayConn
+	p2pOptions.LogWriter = opts.LogWriter
+	p2pOptions.Signal = mqttSignalSession
+	connInfo, err := easyp2p.Easy_P2P_MPWithOptions(
+		opts.Ctx,
+		opts.Network,
+		opts.SessionKey+topicSalt,
+		p2pOptions,
+	)
+	if err != nil {
+		if relayConn != nil {
 			relayConn.Close()
 		}
-		statusMode = "P2P"
-		if connInfo.RelayMode {
-			statusMode = "Relay"
-		}
+		return nil, reportP2PDialError(opts, reportSessionID, err)
+	}
+	if !connInfo.RelayUsed && relayConn != nil {
+		relayConn.Close()
+	}
+	statusMode := "P2P"
+	if connInfo.RelayMode {
+		statusMode = "Relay"
 	}
 
 	statusNetwork := strings.Join(connInfo.NetworksUsed, "+")
 	opts.reportStatus(reportSessionID, "negotiating", statusNetwork, statusMode, connInfo.PeerAddress)
 
 	rawconn := connInfo.Conns[0]
-	nconn, err := p2pSecureNegotiation(opts, connInfo, cipherSuite, opts.UseLAN)
+	nconn, err := p2pSecureNegotiation(opts, connInfo, cipherSuite)
 	if err != nil {
 		rawconn.Close()
-		return nil, reportP2PDialError(opts, opts.Ctx, reportSessionID, err)
+		return nil, reportP2PDialError(opts, reportSessionID, err)
 	}
 	if nconn.IsUDP {
 		proxyRemoteAddr := ""
@@ -650,7 +424,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 }
 
 // p2pSecureNegotiation 按决策好的密码套件在穿透连接上叠加安全协商层。
-func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo, cipherSuite string, lanMode bool) (*secure.NegotiatedConn, error) {
+func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo, cipherSuite string) (*secure.NegotiatedConn, error) {
 	conn := connInfo.Conns[0]
 	config := *opts.NegotiationCfg
 	config.IsClient = connInfo.IsClient
@@ -666,19 +440,11 @@ func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo
 		}
 		if opts.AutoPSK {
 			config.Key = string(connInfo.SharedKey[:])
-			if lanMode {
-				config.KeyType = "PSK"
-			} else {
-				config.KeyType = "ECDHE"
-			}
+			config.KeyType = "ECDHE"
 		}
 	case "ss":
 		config.Key = string(connInfo.SharedKey[:])
-		if lanMode {
-			config.KeyType = "PSK"
-		} else {
-			config.KeyType = "ECDHE"
-		}
+		config.KeyType = "ECDHE"
 
 		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
 			config.KcpWithUDP = true
@@ -703,14 +469,4 @@ func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo
 	}
 
 	return secure.DoNegotiationContext(opts.Ctx, &config, conn, opts.Logger)
-}
-
-// dialP2PMultipath 多路径拨号入口：未启用多路径时直落 dialP2P。
-// 多路径形态（UDP/TCP/IPv6 多会话按速择优以规避 QoS）尚未实现。
-func dialP2PMultipath(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
-	if !opts.MultiPath {
-		return dialP2P(opts)
-	}
-	//建立多个连接，例如包含UDP TCP TCP6几个会话，然后封装为哪个协议快用哪个，规避Qos
-	return nil, fmt.Errorf("multipath not implemented yet")
 }

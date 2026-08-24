@@ -13,7 +13,7 @@
 
 -   :material-lan-connect: **P2P 会话**
     ---
-    无需公网 IP，双方约定同一会话密钥即互连。自动经信令交换地址、穿透 NAT；同网段自动走 LAN 发现直连；穿透失败可经中继回退。
+    无需公网 IP，双方约定同一会话密钥即互连。自动经信令交换地址、穿透 NAT；同网段自动直拨私网地址直连；穿透失败可经中继回退。
 
 -   :material-lock: **默认加密**
     ---
@@ -70,7 +70,7 @@ gonc p2p MyStr0ngK3y
 
 ## 下一步
 
-- [核心概念](concepts.md)：P2P 会话、信令、LAN 发现、中继回退、链路隧道
+- [核心概念](concepts.md)：P2P 会话、信令、同网路由、中继回退、链路隧道
 - [命令参考](guide/p2p.md)：`p2p` / [`socks5`](guide/socks5.md) / [`nat-check`](guide/nat-check.md)
 - [常用场景](cookbook.md)：从互传文件到内网穿透的完整示例
 - [v3 迁移指南](migrate-v3.md)：从旧版 netcat 风格语法一次性迁移
