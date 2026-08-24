@@ -23,13 +23,8 @@ const constructorArgv0 = "gonc"
 // newSessionConfig 构造会话配置基底：可切换日志与每会话默认值
 // （EC 证书协商与服务器列表的默认与旧旗标默认一致）。
 func newSessionConfig(logWriter io.Writer) *AppNetcatConfig {
-	var swriter *termout.SwitchableWriter
-	if sw, ok := logWriter.(*termout.SwitchableWriter); ok {
-		// 复用，不再包一层
-		swriter = sw
-	} else {
-		swriter = termout.NewSwitchableWriter(logWriter, true)
-	}
+	// 复用已有 SwitchableWriter 不重包（具体类型知识收在 termout 侧）
+	swriter := termout.ReuseOrNew(logWriter)
 	return &AppNetcatConfig{
 		LogWriter:        swriter,
 		Logger:           log.New(swriter, "", 0),
@@ -78,9 +73,8 @@ func finalizeSession(config *AppNetcatConfig) error {
 			config.tlsSNI = config.host
 		}
 	}
-	if sw, ok := config.LogWriter.(*termout.SwitchableWriter); ok {
-		sw.Enable(config.verbose)
-	}
+	// 非 SwitchableWriter 的写入面静默忽略（配置面安全助手）
+	termout.SetEnabled(config.LogWriter, config.verbose)
 	var err error
 	config.connConfig, err = preinitNegotiationConfig(config)
 	if err != nil {

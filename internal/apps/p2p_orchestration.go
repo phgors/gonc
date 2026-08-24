@@ -147,6 +147,7 @@ func (o *P2PSessionOptions) reportStatus(sessionID, status, network, mode, peer 
 // progressView 组装进度显示所需的宿主运行态视图。
 func (o *P2PSessionOptions) progressView() progressDisplayView {
 	return progressDisplayView{
+		Progress:  asProgressFace(o.LogWriter),
 		LogWriter: o.LogWriter,
 		Ready:     o.SessionReady,
 		ConnCount: o.ConnectionCount,

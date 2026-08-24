@@ -645,12 +645,30 @@ func isTLSEnabled(ncconfig *AppNetcatConfig) bool {
 	return ncconfig.tlsServerMode || ncconfig.tlsEnabled
 }
 
-// progressDisplayView 进度显示的宿主视图：输出目标、会话就绪与连接计数。
-// 主调度（监听/直连）与 P2P 编排模块共用同一渲染器，状态源各自适配。
+// progressLineWriter 是进度渲染的消费面窄 interface（消费方持有）：
+// Progressf 由 termout.SwitchableWriter 满足，\r 字节形状协议、节流与
+// 擦除补空全部归 termout 拥有。
+type progressLineWriter interface {
+	Progressf(format string, args ...any)
+}
+
+// progressDisplayView 进度显示的宿主视图：进度行写入面、终态输出、
+// 会话就绪与连接计数。主调度（监听/直连）与 P2P 编排模块共用同一
+// 渲染器，状态源各自适配。
 type progressDisplayView struct {
-	LogWriter io.Writer
+	Progress  progressLineWriter // 秒级进度行；nil（底层非 SwitchableWriter，如测试 io.Discard）则不渲染
+	LogWriter io.Writer          // 终态行（普通 \n 日志；与 Progress 同底层，互斥保序）
 	Ready     func() bool
 	ConnCount func() int32
+}
+
+// asProgressFace 从 writer 提取进度面：SwitchableWriter 直接满足，
+// 其余（io.Discard 等）返回 nil——进度行本就不该落到无名终端。
+func asProgressFace(w io.Writer) progressLineWriter {
+	if pw, ok := w.(progressLineWriter); ok {
+		return pw
+	}
+	return nil
 }
 
 // showProgressView 起协程按秒渲染进度行（会话就绪后开始；结束时打印
@@ -663,7 +681,7 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *termout.Progress
 		for {
 			select {
 			case <-ticker.C:
-				if v.Ready() {
+				if v.Ready() && v.Progress != nil {
 					now := time.Now()
 					in := statsIn.Stats(now, false)
 					out := statsOut.Stats(now, false)
@@ -673,16 +691,16 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *termout.Progress
 					s := elapsed % 60
 					connCount := v.ConnCount()
 					if connCount > 1 {
-						fmt.Fprintf(v.LogWriter,
-							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %d | %02d:%02d:%02d\r",
+						v.Progress.Progressf(
+							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %d | %02d:%02d:%02d",
 							termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),
 							termout.FormatBytes(out.TotalBytes), out.TotalBytes, termout.FormatBytes(int64(out.SpeedBps)),
 							connCount,
 							h, m, s,
 						)
 					} else if connCount == 1 {
-						fmt.Fprintf(v.LogWriter,
-							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d\r",
+						v.Progress.Progressf(
+							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d",
 							termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),
 							termout.FormatBytes(out.TotalBytes), out.TotalBytes, termout.FormatBytes(int64(out.SpeedBps)),
 							h, m, s,
@@ -718,6 +736,7 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *termout.Progress
 // showProgress 以本会话运行态为状态源渲染进度。
 func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	showProgressView(progressDisplayView{
+		Progress:  asProgressFace(ncconfig.LogWriter),
 		LogWriter: ncconfig.LogWriter,
 		Ready:     func() bool { return ncconfig.runtime.ready },
 		ConnCount: func() int32 { return ncconfig.runtime.connectionCount() },

@@ -35,6 +35,31 @@ func (tw *SwitchableWriter) Enable(b bool) {
 	tw.mu.Unlock()
 }
 
+// Progressf 以进度行形态写一条格式化输出：自动追加 \r 终结符。「什么算
+// 一行进度」（\r 结尾且不含 \n）的字节形状协议唯一归属本类型——调用方
+// 不再手拼 \r，节流与擦除补空也一并由 Write 路径处理。
+func (tw *SwitchableWriter) Progressf(format string, args ...any) {
+	tw.Write([]byte(fmt.Sprintf(format, args...) + "\r"))
+}
+
+// ReuseOrNew 在 w 已是 SwitchableWriter 时原样复用（不重包一层），
+// 否则以 w 为底层新建（默认启用）。把「复用不重包」的具体类型知识
+// 收在类型归属地，调用方不再 type-assert。
+func ReuseOrNew(w io.Writer) *SwitchableWriter {
+	if sw, ok := w.(*SwitchableWriter); ok {
+		return sw
+	}
+	return NewSwitchableWriter(w, true)
+}
+
+// SetEnabled 对 SwitchableWriter 启停输出，其他 writer 静默忽略
+//（组合根对任意 LogWriter 的安全配置面）。
+func SetEnabled(w io.Writer, enabled bool) {
+	if sw, ok := w.(*SwitchableWriter); ok {
+		sw.Enable(enabled)
+	}
+}
+
 // 计算显示长度（遇到 \r 或 \n 停止）
 func visibleLen(p []byte) int {
 	n := 0
