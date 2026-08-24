@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
@@ -698,25 +697,18 @@ func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 	// 2. 从管理器获取或创建监听器
 	// 注意：这里没有把 clientConn 传进去，意味着任何知道端口的人可能都能连（SOCKS5标准如此）。
 	// 如果需要隔离用户，可以在 GetOrStartListener key 中加入 config.Username
-	sl, err := globalBindManager.GetOrStartListener(context.Background(), bindIP, targetPort, config.Logger)
+	sl, releaseSL, err := globalBindManager.GetOrStartListener(context.Background(), bindIP, targetPort, config.Logger)
 	if err != nil {
 		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
 		return fmt.Errorf("manager get listener failed: %w", err)
 	}
-
-	var onceReleaseSL sync.Once
-	releaseSL := func() {
-		onceReleaseSL.Do(func() {
-			atomic.AddInt32(&sl.Ref, -1)
-		})
-	}
 	defer releaseSL()
 
-	config.Logger.Printf("Client %s attached to BIND listener on %s:%d", clientConn.RemoteAddr(), sl.BindIP, sl.Port)
+	config.Logger.Printf("Client %s attached to BIND listener on %s:%d", clientConn.RemoteAddr(), sl.BindIP(), sl.Port())
 
 	// 3. 发送第一次响应 (Reply 1) - 告诉客户端我们在哪个端口监听
 	// 即使是复用旧监听器，这里也必须再次告诉客户端监听端口
-	err = sendSocks5Response(clientConn, REP_SUCCEEDED, config.ServerIP, sl.Port)
+	err = sendSocks5Response(clientConn, REP_SUCCEEDED, config.ServerIP, sl.Port())
 	if err != nil {
 		return fmt.Errorf("send response 1 error: %w", err)
 	}
@@ -744,7 +736,7 @@ func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 	}()
 
 	select {
-	case conn, ok := <-sl.ConnQueue:
+	case conn, ok := <-sl.Conns():
 		if !ok {
 			// 这种情况一般是监听器被强制关闭了
 			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
@@ -757,7 +749,7 @@ func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 		return fmt.Errorf("client connection closed while waiting")
 	}
 
-	sl.LastActive = time.Now()
+	sl.Touch()
 	releaseSL()
 	defer targetConn.Close()
 
