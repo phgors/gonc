@@ -213,7 +213,7 @@ func normalizeLinkConf(conf string) (string, error) {
 		conf = fmt.Sprintf("s5://0.0.0.0:%s", conf)
 	}
 
-	_, _, _, err := parseLinkConfig(conf) //校验
+	_, err := parseLinkConfig(conf) //校验
 	if err != nil {
 		return "", err
 	}
@@ -270,14 +270,27 @@ func handleMuxSession(cfg *MuxSessionConfig) error {
 // Link Logic Implementation
 // -----------------------------------------------------------------------------
 
+// linkConfig 是解析后的单条 Link 配置（L 或 R）：scheme、监听主机、查询
+// 参数，以及从 URL userinfo/scheme 修饰词解析出的鉴权与 TLS 形态——
+// 历史上 _user/_password/_tls 以暗道参数混进查询集再由下游读回，
+// 现显式化为具名字段（查询集只承载真正的线上参数）。
+type linkConfig struct {
+	Scheme string
+	Host   string
+	Params url.Values
+	User   string
+	Pass   string
+	UseTLS bool
+}
+
 // parseLinkConfig 解析单个 Link 配置 (L 或 R)
-// 修改说明: 确保 params 始终不为 nil，支持 none?param=val 格式
-func parseLinkConfig(conf string) (string, string, url.Values, error) {
+// 修改说明: 确保 Params 始终不为 nil，支持 none?param=val 格式
+func parseLinkConfig(conf string) (*linkConfig, error) {
 	// 创建一个空的 Values，防止返回 nil 导致调用方 .Get() panic
 	safeParams := make(url.Values)
 
 	if conf == "none" {
-		return "none", "", safeParams, nil
+		return &linkConfig{Scheme: "none", Params: safeParams}, nil
 	}
 
 	// 支持 "none?outbound_bind=x.x.x.x" 这种写法
@@ -286,17 +299,17 @@ func parseLinkConfig(conf string) (string, string, url.Values, error) {
 		if len(parts) == 2 {
 			q, err := url.ParseQuery(parts[1])
 			if err != nil {
-				return "", "", nil, fmt.Errorf("invalid none query: %v", err)
+				return nil, fmt.Errorf("invalid none query: %v", err)
 			}
-			return "none", "", q, nil
+			return &linkConfig{Scheme: "none", Params: q}, nil
 		}
 		// 只有 none? 但没有参数
-		return "none", "", safeParams, nil
+		return &linkConfig{Scheme: "none", Params: safeParams}, nil
 	}
 
 	u, err := url.Parse(conf)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 
 	rawScheme := u.Scheme
@@ -311,7 +324,7 @@ func parseLinkConfig(conf string) (string, string, url.Values, error) {
 			if p == "tls" {
 				useTLS = true
 			} else {
-				return "", "", nil, fmt.Errorf("unknown scheme modifier '+%s'", p)
+				return nil, fmt.Errorf("unknown scheme modifier '+%s'", p)
 			}
 		}
 	}
@@ -319,21 +332,29 @@ func parseLinkConfig(conf string) (string, string, url.Values, error) {
 	// "s5" -> 本地 SOCKS5 监听
 	// "none" -> no operation (but might carry params)
 	if baseScheme != "s5" && baseScheme != "none" {
-		return "", "", nil, fmt.Errorf("unknown scheme '%s', use s5://", baseScheme)
+		return nil, fmt.Errorf("unknown scheme '%s', use s5://", baseScheme)
 	}
 
-	user := u.User.Username()
 	pass, _ := u.User.Password()
+	return &linkConfig{
+		Scheme: baseScheme,
+		Host:   u.Host,
+		Params: u.Query(),
+		User:   u.User.Username(),
+		Pass:   pass,
+		UseTLS: useTLS,
+	}, nil
+}
 
-	q := u.Query()
-	q.Set("_user", user)
-	q.Set("_password", pass)
-
-	if useTLS {
-		q.Set("_tls", "1")
+// appendLinkParam 按查询串习语向 sendConf 追加一个握手参数——分隔规则
+// 单源（首参 ?、后续 &；历史上写侧手工拼、读侧子串嗅探两习语分裂，
+// 改一个参数要动两处两种写法）。
+func appendLinkParam(sendConf *string, key, value string) {
+	sep := "&"
+	if !strings.Contains(*sendConf, "?") {
+		sep = "?"
 	}
-
-	return baseScheme, u.Host, q, nil
+	*sendConf += sep + key + "=" + value
 }
 
 // linkRuntimeConfig 保存预处理后的运行参数
@@ -348,13 +369,13 @@ type linkRuntimeConfig struct {
 
 // setupLinkRuntimeConfig 负责在 Accept 之前完成所有配置分析、TLS加载和参数校验
 // 如果这一步返回 nil error，说明配置完全可用，可以放心地回复 OK
-func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.Values, ln net.Listener) (*linkRuntimeConfig, error) {
+func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, lc *linkConfig, ln net.Listener) (*linkRuntimeConfig, error) {
 	cfg := &linkRuntimeConfig{}
 	var err error
 	var cert *tls.Certificate
 
-	// 1. TLS 配置分析
-	if params.Get("_tls") == "1" {
+	// 1. TLS 配置分析（scheme 修饰词解析的显式形态，历史上经 _tls 暗道参数读回）
+	if lc.UseTLS {
 		cfg.UseTLS = true
 		cfg.NtConfig = secure.NewNegotiationConfig()
 		cfg.NtConfig.Label = "[link-tls]"
@@ -363,8 +384,8 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 		if err := intent.ApplyTo(cfg.NtConfig); err != nil {
 			return nil, fmt.Errorf("failed to derive TLS negotiation config: %v", err)
 		}
-		sslCertFile := params.Get("cert")
-		sslKeyFile := params.Get("key")
+		sslCertFile := lc.Params.Get("cert")
+		sslKeyFile := lc.Params.Get("key")
 		if len(sslCertFile) > 0 && len(sslKeyFile) > 0 {
 			cert, err = secure.LoadCertificate(sslCertFile, sslKeyFile)
 		} else {
@@ -377,18 +398,19 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 	}
 
 	// 通用参数：PROXY protocol 注入开关。仅支持 "v2"
-	if pp := params.Get("pp"); pp != "" {
+	if pp := lc.Params.Get("pp"); pp != "" {
 		if pp != "v2" {
 			return nil, fmt.Errorf("invalid pp value '%s', only 'v2' is supported", pp)
 		}
 		cfg.ProxyProto = pp
 	}
 
-	// 2. Scheme 特定配置分析
-	switch scheme {
+	// 2. Scheme 特定配置分析（鉴权来自 URL userinfo 的显式形态，历史上经
+	// _user/_password 暗道参数读回）
+	switch lc.Scheme {
 	case "s5":
-		cfg.Username = params.Get("_user")
-		cfg.Password = params.Get("_password")
+		cfg.Username = lc.User
+		cfg.Password = lc.Pass
 		muxcfg.Logger.Printf("[link-s5] Listening on %s\n", ln.Addr().String())
 	}
 
@@ -474,38 +496,33 @@ func runLinkListener(muxcfg *MuxSessionConfig, session *smux.Session, ln net.Lis
 // 等待 ACK 并校验 caps → 建立 mux 会话，两侧各自进入 listener/accept 循环。
 func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf string) error {
 	// 提前解析 Local Config
-	lScheme, lHost, lParams, err := parseLinkConfig(lConf)
+	lc, err := parseLinkConfig(lConf)
 	if err != nil {
 		return fmt.Errorf("local config parse error: %v", err)
 	}
 	// 同时解析 R-Config（用来知道对端 listener 是否启用 pp=v2）
-	_, _, rParams, err := parseLinkConfig(rConf)
+	rc, err := parseLinkConfig(rConf)
 	if err != nil {
 		return fmt.Errorf("remote config parse error: %v", err)
 	}
 
 	localActive := "0"
-	if lScheme != "none" {
+	if lc.Scheme != "none" {
 		localActive = "1"
 	}
 
 	sendConf := rConf
-	separator := "?"
-	if strings.Contains(sendConf, "?") {
-		separator = "&"
-	}
-	sendConf += fmt.Sprintf("%speer_active=%s", separator, localActive)
-	separator = "&"
+	appendLinkParam(&sendConf, "peer_active", localActive)
 
 	// 若本端（L）开了 pp=v2，需告知对端"我会发 PROXY v2 头"，对端作为 dialer 才会读
-	if lParams.Get("pp") == "v2" {
-		sendConf += fmt.Sprintf("%speer_pp=v2", separator)
+	if lc.Params.Get("pp") == "v2" {
+		appendLinkParam(&sendConf, "peer_pp", "v2")
 	}
 
 	if !strings.HasPrefix(rConf, "none") {
 		// 追加 owner 参数
 		fingerprint := generateNetworkFingerprint(cfg.SessionConn.LocalAddr().String())
-		sendConf += fmt.Sprintf("%sowner=%s", separator, fingerprint)
+		appendLinkParam(&sendConf, "owner", fingerprint)
 	}
 	sendConf += "\n"
 	// -------------------------------------------------------------
@@ -532,7 +549,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 	caps := parseAckCaps(ack)
 
 	// 任一侧配置了 pp=v2，对端必须支持 pp_v2 能力位，否则握手失败
-	if (lParams.Get("pp") == "v2" || rParams.Get("pp") == "v2") && !caps["pp_v2"] {
+	if (lc.Params.Get("pp") == "v2" || rc.Params.Get("pp") == "v2") && !caps["pp_v2"] {
 		return fmt.Errorf("remote does not support pp_v2 capability (ACK=%q). please upgrade the peer", ack)
 	}
 
@@ -545,27 +562,27 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 
 	remoteActive := !strings.HasPrefix(rConf, "none")
 	// 作为 dialer，是否要从 stream 读 PROXY v2 头取决于"对端 listener 是否启用了 pp=v2"
-	expectPP := rParams.Get("pp") == "v2"
+	expectPP := rc.Params.Get("pp") == "v2"
 	sessionDone := make(chan struct{})
 	go func() {
-		startRemoteStreamAcceptLoop(cfg, session, lParams.Get("outbound_bind"), !remoteActive, expectPP)
+		startRemoteStreamAcceptLoop(cfg, session, lc.Params.Get("outbound_bind"), !remoteActive, expectPP)
 		close(sessionDone)
 	}()
 
-	if lScheme != "none" {
-		ln, err := prepareLocalListener(lHost, &cfg.lastListenAddress)
+	if lc.Scheme != "none" {
+		ln, err := prepareLocalListener(lc.Host, &cfg.lastListenAddress)
 		if err != nil {
 			return fmt.Errorf("local bind failed: %v", err)
 		}
 
-		rtConfig, err := setupLinkRuntimeConfig(cfg, lScheme, lParams, ln)
+		rtConfig, err := setupLinkRuntimeConfig(cfg, lc, ln)
 		if err != nil {
 			ln.Close()
 			return fmt.Errorf("local config setup failed: %v", err)
 		}
 
 		cfg.Logger.Printf("[link] Local service started.")
-		return runLinkListener(cfg, session, ln, lScheme, rtConfig, sessionDone)
+		return runLinkListener(cfg, session, ln, lc.Scheme, rtConfig, sessionDone)
 	}
 
 	<-sessionDone
@@ -611,13 +628,14 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 
 	reqStr = strings.TrimSpace(reqStr)
 	rConf := reqStr
-	peerActive := strings.Contains(rConf, "peer_active=1")
-
-	rScheme, rHost, rParams, err := parseLinkConfig(rConf)
+	rLink, err := parseLinkConfig(rConf)
 	if err != nil {
 		cfg.SessionConn.Write([]byte(fmt.Sprintf("ERROR: %v\n", err)))
 		return err
 	}
+	rScheme, rHost, rParams := rLink.Scheme, rLink.Host, rLink.Params
+	// peer_active 经查询习语读取（历史上子串嗅探与相邻参数的 query 习语分裂）
+	peerActive := rParams.Get("peer_active") == "1"
 
 	var ln net.Listener
 	var rtConfig *linkRuntimeConfig
@@ -646,7 +664,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 		ln = acquiredLn
 
 		// 3.2 配置分析
-		rtConfig, err = setupLinkRuntimeConfig(cfg, rScheme, rParams, ln)
+		rtConfig, err = setupLinkRuntimeConfig(cfg, rLink, ln)
 		if err != nil {
 			ln.Close()
 			errMsg := fmt.Sprintf("ERROR: config setup failed: %v\n", err)
