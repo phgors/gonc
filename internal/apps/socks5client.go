@@ -200,11 +200,48 @@ func readSocks5Response(conn net.Conn) (*net.TCPAddr, error) {
 	return &net.TCPAddr{IP: bndIP, Port: bndPort}, nil
 }
 
+// dialNegotiatedServer 拨号到代理服务器并按需完成安全协商——TCP
+// CONNECT/UDP ASSOCIATE（DialTimeout）与 BIND（RemoteListen）的共享前奏
+// （历史上两处各抄一份）。UDP 形态置 ErrorOnFailKeyingMaterial 并回传
+// 密钥材料，供后续 UDP 包加密复用。
+func (c *Socks5Client) dialNegotiatedServer(network string, timeout time.Duration) (net.Conn, [32]byte, error) {
+	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
+	var keyingMaterial [32]byte
+
+	var ntconfig *secure.NegotiationConfig
+	if IsSecureNegotiationNeeded(c.Config) {
+		// 和服务器这个tcp连接是需要安全协商的
+		var err error
+		ntconfig, err = BuildNTConfigFromPCConfig(c.Config)
+		if err != nil {
+			return nil, keyingMaterial, fmt.Errorf("build negotiation config for SOCKS5 server %s failed: %w", serverAddress, err)
+		}
+		if strings.HasPrefix(network, "udp") {
+			// UDP 连接需要密钥材料交换，以便后续 UDP 数据包使用相同密钥材料加密。
+			ntconfig.ErrorOnFailKeyingMaterial = true
+		}
+	}
+
+	socks5Conn, err := c.Config.dialToServer(timeout)
+	if err != nil {
+		return nil, keyingMaterial, fmt.Errorf("dial SOCKS5 server %s error: %w", serverAddress, err)
+	}
+	if ntconfig != nil {
+		nconn, err := secure.DoNegotiationContext(context.Background(), ntconfig, socks5Conn, nil)
+		if err != nil {
+			socks5Conn.Close()
+			return nil, keyingMaterial, fmt.Errorf("DoNegotiation to SOCKS5 proxy server %s failed: %w", serverAddress, err)
+		}
+		socks5Conn = nconn
+		keyingMaterial = nconn.KeyingMaterial
+	}
+	return socks5Conn, keyingMaterial, nil
+}
+
 // DialTimeout 统一处理 TCP CONNECT 与 UDP ASSOCIATE 两种拨号：
 // 与代理服务器的连接按需先行安全协商（UDP 形态同时取得密钥材料，
 // 供后续 UDP 包加密复用）。
 func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
-
 	host, portStr, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("invalid address format: %w", err)
@@ -214,34 +251,9 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 		return nil, fmt.Errorf("invalid port: %w", err)
 	}
 
-	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
-	var ntconfig *secure.NegotiationConfig
-	var keyingMaterial [32]byte
-	if IsSecureNegotiationNeeded(c.Config) {
-		// 和服务器这个tcp连接是需要安全协商的
-		ntconfig, err = BuildNTConfigFromPCConfig(c.Config)
-		if err != nil {
-			return nil, fmt.Errorf("build negotiation config for SOCKS5 server %s failed: %w", serverAddress, err)
-		}
-		if strings.HasPrefix(network, "udp") {
-			// 那么 UDP 连接需要密钥材料交换
-			// 以便后续的 UDP 数据包可以使用相同的密钥材料进行加密。
-			ntconfig.ErrorOnFailKeyingMaterial = true
-		}
-	}
-
-	socks5Conn, err := c.Config.dialToServer(timeout)
+	socks5Conn, keyingMaterial, err := c.dialNegotiatedServer(network, timeout)
 	if err != nil {
-		return nil, fmt.Errorf("dial SOCKS5 server %s error: %w", serverAddress, err)
-	}
-	if ntconfig != nil {
-		nconn, err := secure.DoNegotiationContext(context.Background(), ntconfig, socks5Conn, nil)
-		if err != nil {
-			socks5Conn.Close()
-			return nil, fmt.Errorf("DoNegotiation to SOCKS5 proxy server %s failed: %w", serverAddress, err)
-		}
-		socks5Conn = nconn
-		keyingMaterial = nconn.KeyingMaterial
+		return nil, err
 	}
 
 	switch network {
@@ -249,121 +261,138 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 		socks5Conn.SetDeadline(time.Now().Add(timeout))
 		if err := c.socks5Handshake(socks5Conn); err != nil {
 			socks5Conn.Close()
-			return nil, fmt.Errorf("SOCKS5 handshake(%s) failed: %w", serverAddress, err)
+			return nil, fmt.Errorf("SOCKS5 handshake(%s) failed: %w", net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort), err)
 		}
 		if _, err := sendSocks5RequestHeader(socks5Conn, CMD_CONNECT, host, port); err != nil {
 			socks5Conn.Close()
-			return nil, fmt.Errorf("send SOCKS5 CONNECT request(%s) error: %w", serverAddress, err)
+			return nil, fmt.Errorf("send SOCKS5 CONNECT request(%s) error: %w", net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort), err)
 		}
 		if _, err := readSocks5Response(socks5Conn); err != nil {
 			socks5Conn.Close()
-			return nil, fmt.Errorf("read SOCKS5 CONNECT response(%s) error: %w", serverAddress, err)
+			return nil, fmt.Errorf("read SOCKS5 CONNECT response(%s) error: %w", net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort), err)
 		}
 		socks5Conn.SetDeadline(time.Time{})
 		//c.Config.Logger.Printf("Successfully connected to %s via SOCKS5 TCP proxy %s.", address, serverAddress)
 		return socks5Conn, nil
 
 	case "udp", "udp4", "udp6":
-		host, portStr, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, fmt.Errorf("invalid address format: %w", err)
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid port: %w", err)
-		}
-
-		// 1. TCP 控制连接
-		serverTCPConn := socks5Conn
-		// 设置超时时间
-		serverTCPConn.SetDeadline(time.Now().Add(timeout))
-		if err := c.socks5Handshake(serverTCPConn); err != nil {
-			serverTCPConn.Close()
-			return nil, fmt.Errorf("SOCKS5 handshake(%s) for UDP ASSOCIATE failed: %w", serverAddress, err)
-		}
-
-		// 2. 发送 UDP ASSOCIATE 请求 (DST.ADDR 和 DST.PORT 通常是 0.0.0.0:0, 但也可以指定)
-		// 这里，我们将应用程序指定的 host/port 作为请求参数。
-		_, err = sendSocks5RequestHeader(serverTCPConn, CMD_UDP_ASSOCIATE, host, port)
-		if err != nil {
-			serverTCPConn.Close()
-			return nil, fmt.Errorf("send SOCKS5 UDP ASSOCIATE request(%s) error: %w", serverAddress, err)
-		}
-
-		// 3. 读取 UDP ASSOCIATE 响应，获取 SOCKS5 服务器返回的 UDP 绑定地址和端口
-		var actualSocks5ServerUDPAddr net.IP // 用于存储实际服务器UDP地址
-		var actualSocks5ServerUDPPort int    // 用于存储实际服务器UDP端口
-
-		bindAddr, err := readSocks5Response(serverTCPConn)
-		if err != nil {
-			serverTCPConn.Close()
-			return nil, fmt.Errorf("read SOCKS5 UDP ASSOCIATE response(%s) error: %w", serverAddress, err)
-		}
-
-		// 判断如果服务端给的地址是全0, 以及是否给了内网地址，客户端则用serverTCPConn.RemoteAddr()的地址
-		if bindAddr.IP.IsUnspecified() || bindAddr.IP.IsPrivate() { // 检查是否是 0.0.0.0 或 ::
-			// 获取 TCP 连接的对端地址，即 SOCKS5 服务器的 IP
-			if tcpRemoteAddr, ok := serverTCPConn.RemoteAddr().(*net.TCPAddr); ok {
-				actualSocks5ServerUDPAddr = tcpRemoteAddr.IP
-				actualSocks5ServerUDPPort = bindAddr.Port // 端口用响应中的端口
-			} else {
-				// 理论上不会发生，但以防万一
-				actualSocks5ServerUDPAddr = bindAddr.IP
-				actualSocks5ServerUDPPort = bindAddr.Port
-			}
-		} else {
-			// 服务器返回了具体的 IP 地址，直接使用
-			actualSocks5ServerUDPAddr = bindAddr.IP
-			actualSocks5ServerUDPPort = bindAddr.Port
-		}
-
-		// 4. 客户端本地 dialUDP 到 SOCKS5 服务器的 UDP 绑定地址
-		var localUDPConn net.Conn
-		localUDPConn, err = net.DialUDP("udp", nil, &net.UDPAddr{IP: actualSocks5ServerUDPAddr, Port: actualSocks5ServerUDPPort})
-		if err != nil {
-			serverTCPConn.Close()
-			return nil, fmt.Errorf("dial local UDP to SOCKS5 server UDP address error: %w", err)
-		}
-
-		if keyingMaterial == [32]byte{} {
-		} else {
-			localUDPConn, _ = secure.NewSecurePacketConn(localUDPConn, keyingMaterial)
-		}
-
-		s5uPacketConn := &Socks5UDPPacketConn{
-			client:        c,
-			serverTCPConn: serverTCPConn,
-			localUDPConn:  localUDPConn, // 这里的 localUDPConn 已经 Dial 到 SOCKS5 服务器的 UDP 地址了
-			readBuf:       make([]byte, 65535),
-			writeBuf:      make([]byte, 65535),
-		}
-		wrapper, err := netx.NewConnFromPacketConn(s5uPacketConn, true, address)
-		if err != nil {
-			serverTCPConn.Close()
-			return nil, fmt.Errorf("NewConnFromPacketConn(Socks5UDPPacketConn): %w", err)
-		}
-
-		serverTCPConn.SetDeadline(time.Time{})
-
-		// 启动 goroutine 监听 TCP 控制连接的关闭，以便关闭 UDP 关联
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-				}
-			}()
-			// io.Copy 阻塞直到 TCP 连接关闭或出错
-			_, err := io.Copy(io.Discard, serverTCPConn)
-			if err != nil && err != io.EOF {
-			}
-			wrapper.Close() // 当 TCP 控制连接关闭时，关闭整个 UDP 客户端关联
-		}()
-
-		//config.Logger.Printf("Successfully established SOCKS5 UDP proxy for %s. Using local UDP socket: %s", address, wrapper.LocalAddr())
-		return wrapper, nil
+		return c.dialUDPAssociate(socks5Conn, keyingMaterial, address, timeout)
 
 	default:
 		return nil, fmt.Errorf("unsupported network type: %s", network)
 	}
+}
+
+// dialUDPAssociate 在已协商的控制连接上完成 SOCKS5 UDP ASSOCIATE，组装
+// PacketConn→net.Conn 的完整客户端 UDP 形态（含密钥材料加密与控制连接
+// 看门狗协程）——DialTimeout 的 UDP 臂（历史上内联于 DialTimeout）。
+//
+// 上游: DialTimeout（UDP 分支）
+// 下游: socks5Handshake · sendSocks5RequestHeader(CMD_UDP_ASSOCIATE) ·
+//
+//	secure.NewSecurePacketConn · Socks5UDPPacketConn · netx.ConnFromPacketConn
+//
+// 不变量: 返回非 nil 即接管控制连接生命周期（看门狗随其关闭收尾）；
+//
+//	任一步失败必须关闭控制连接
+func (c *Socks5Client) dialUDPAssociate(socks5Conn net.Conn, keyingMaterial [32]byte, address string, timeout time.Duration) (net.Conn, error) {
+	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
+	host, portStr, err := net.SplitHostPort(address)
+	if err != nil {
+		socks5Conn.Close()
+		return nil, fmt.Errorf("invalid address format: %w", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		socks5Conn.Close()
+		return nil, fmt.Errorf("invalid port: %w", err)
+	}
+
+	// 1. TCP 控制连接
+	serverTCPConn := socks5Conn
+	serverTCPConn.SetDeadline(time.Now().Add(timeout))
+	if err := c.socks5Handshake(serverTCPConn); err != nil {
+		serverTCPConn.Close()
+		return nil, fmt.Errorf("SOCKS5 handshake(%s) for UDP ASSOCIATE failed: %w", serverAddress, err)
+	}
+
+	// 2. 发送 UDP ASSOCIATE 请求 (DST.ADDR 和 DST.PORT 通常是 0.0.0.0:0, 但也可以指定)
+	// 这里，我们将应用程序指定的 host/port 作为请求参数。
+	_, err = sendSocks5RequestHeader(serverTCPConn, CMD_UDP_ASSOCIATE, host, port)
+	if err != nil {
+		serverTCPConn.Close()
+		return nil, fmt.Errorf("send SOCKS5 UDP ASSOCIATE request(%s) error: %w", serverAddress, err)
+	}
+
+	// 3. 读取 UDP ASSOCIATE 响应，获取 SOCKS5 服务器返回的 UDP 绑定地址和端口
+	var actualSocks5ServerUDPAddr net.IP // 用于存储实际服务器UDP地址
+	var actualSocks5ServerUDPPort int    // 用于存储实际服务器UDP端口
+
+	bindAddr, err := readSocks5Response(serverTCPConn)
+	if err != nil {
+		serverTCPConn.Close()
+		return nil, fmt.Errorf("read SOCKS5 UDP ASSOCIATE response(%s) error: %w", serverAddress, err)
+	}
+
+	// 判断如果服务端给的地址是全0, 以及是否给了内网地址，客户端则用serverTCPConn.RemoteAddr()的地址
+	if bindAddr.IP.IsUnspecified() || bindAddr.IP.IsPrivate() { // 检查是否是 0.0.0.0 或 ::
+		// 获取 TCP 连接的对端地址，即 SOCKS5 服务器的 IP
+		if tcpRemoteAddr, ok := serverTCPConn.RemoteAddr().(*net.TCPAddr); ok {
+			actualSocks5ServerUDPAddr = tcpRemoteAddr.IP
+			actualSocks5ServerUDPPort = bindAddr.Port // 端口用响应中的端口
+		} else {
+			// 理论上不会发生，但以防万一
+			actualSocks5ServerUDPAddr = bindAddr.IP
+			actualSocks5ServerUDPPort = bindAddr.Port
+		}
+	} else {
+		// 服务器返回了具体的 IP 地址，直接使用
+		actualSocks5ServerUDPAddr = bindAddr.IP
+		actualSocks5ServerUDPPort = bindAddr.Port
+	}
+
+	// 4. 客户端本地 dialUDP 到 SOCKS5 服务器的 UDP 绑定地址
+	var localUDPConn net.Conn
+	localUDPConn, err = net.DialUDP("udp", nil, &net.UDPAddr{IP: actualSocks5ServerUDPAddr, Port: actualSocks5ServerUDPPort})
+	if err != nil {
+		serverTCPConn.Close()
+		return nil, fmt.Errorf("dial local UDP to SOCKS5 server UDP address error: %w", err)
+	}
+
+	if keyingMaterial != [32]byte{} {
+		localUDPConn, _ = secure.NewSecurePacketConn(localUDPConn, keyingMaterial)
+	}
+
+	s5uPacketConn := &Socks5UDPPacketConn{
+		client:        c,
+		serverTCPConn: serverTCPConn,
+		localUDPConn:  localUDPConn, // 这里的 localUDPConn 已经 Dial 到 SOCKS5 服务器的 UDP 地址了
+		readBuf:       make([]byte, 65535),
+		writeBuf:      make([]byte, 65535),
+	}
+	wrapper, err := netx.NewConnFromPacketConn(s5uPacketConn, true, address)
+	if err != nil {
+		serverTCPConn.Close()
+		return nil, fmt.Errorf("NewConnFromPacketConn(Socks5UDPPacketConn): %w", err)
+	}
+
+	serverTCPConn.SetDeadline(time.Time{})
+
+	// 启动 goroutine 监听 TCP 控制连接的关闭，以便关闭 UDP 关联
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+			}
+		}()
+		// io.Copy 阻塞直到 TCP 连接关闭或出错
+		_, err := io.Copy(io.Discard, serverTCPConn)
+		if err != nil && err != io.EOF {
+		}
+		wrapper.Close() // 当 TCP 控制连接关闭时，关闭整个 UDP 客户端关联
+	}()
+
+	//c.Config.Logger.Printf("Successfully established SOCKS5 UDP proxy for %s. Using local UDP socket: %s", address, wrapper.LocalAddr())
+	return wrapper, nil
 }
 
 // Listen 经代理的 BIND 能力建立远程监听（net.Listener 形态）。
@@ -391,26 +420,9 @@ func (c *Socks5Client) RemoteListen(network, address string, timeout time.Durati
 		return nil, fmt.Errorf("invalid port: %w", err)
 	}
 
-	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
-	var ntconfig *secure.NegotiationConfig
-	if IsSecureNegotiationNeeded(c.Config) {
-		ntconfig, err = BuildNTConfigFromPCConfig(c.Config)
-		if err != nil {
-			return nil, fmt.Errorf("build negotiation config for SOCKS5 server %s failed: %w", serverAddress, err)
-		}
-	}
-
-	socks5Conn, err := c.Config.dialToServer(timeout)
+	socks5Conn, _, err := c.dialNegotiatedServer(network, timeout)
 	if err != nil {
-		return nil, fmt.Errorf("dial SOCKS5 server %s error: %w", serverAddress, err)
-	}
-	if ntconfig != nil {
-		nconn, err := secure.DoNegotiationContext(context.Background(), ntconfig, socks5Conn, nil)
-		if err != nil {
-			socks5Conn.Close()
-			return nil, fmt.Errorf("DoNegotiation to SOCKS5 proxy server failed: %w", err)
-		}
-		socks5Conn = nconn
+		return nil, err
 	}
 
 	switch network {
