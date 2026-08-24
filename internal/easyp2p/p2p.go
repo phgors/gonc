@@ -250,7 +250,7 @@ func mQTT_SecureExchangeWithSession[T any](ctx context.Context, signal Signaling
 		return true, nil
 	}
 
-	remoteInfoRaw, srvIndex, _, err := signal.exchange(ctx, exmode, string(encPayloadBytes), topicSalt, sessionUid, timeout, msgHandler, signalNoPreferredBroker)
+	remoteInfoRaw, srvIndex, err := signal.exchange(ctx, exmode, string(encPayloadBytes), topicSalt, sessionUid, timeout, msgHandler, signalNoPreferredBroker)
 	if err != nil {
 		return zero, srvIndex, err
 	}
@@ -269,7 +269,7 @@ func mqttSecurePublishWithSession(ctx context.Context, signal SignalingSession, 
 	encPayload, _ := encryptAES(myKey[:], infoBytes)
 	encPayloadBytes, _ := json.Marshal(encPayload)
 
-	_, srvIndex, _, err := signal.exchange(ctx, exmodePublishOnly, string(encPayloadBytes), topicSalt, sessionUid, timeout, nil, preferredBrokerIndex)
+	_, srvIndex, err := signal.exchange(ctx, exmodePublishOnly, string(encPayloadBytes), topicSalt, sessionUid, timeout, nil, preferredBrokerIndex)
 	return srvIndex, err
 }
 

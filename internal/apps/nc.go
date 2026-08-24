@@ -518,42 +518,17 @@ func startTCPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 
 // runDialMode 在主动连接模式下启动客户端
 func runDialMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, port string) int {
-	var conn net.Conn
-	var err error
-
 	proxyClient, err := getProxyClient(ncconfig)
 	if err != nil {
 		ncconfig.Logger.Printf("Error create proxy client: %v\n", err)
 		return 1
 	}
 
-	var localAddr net.Addr
-	if ncconfig.localbind != "" {
-		switch {
-		case strings.HasPrefix(network, "tcp"):
-			localAddr, err = net.ResolveTCPAddr(network, ncconfig.localbind)
-		case strings.HasPrefix(network, "udp"):
-			localAddr, err = net.ResolveUDPAddr(network, ncconfig.localbind)
-		}
-		if err != nil {
-			ncconfig.Logger.Printf("Error resolving address: %v\n", err)
-			return 1
-		}
-	}
-
-	if localAddr == nil {
-		conn, err = proxyClient.DialTimeout(network, net.JoinHostPort(host, port), 20*time.Second)
-	} else {
-		dialer := &net.Dialer{LocalAddr: localAddr}
-		switch {
-		case strings.HasPrefix(network, "tcp"):
-			dialer.Control = netx.ControlTCP
-		case strings.HasPrefix(network, "udp"):
-			dialer.Control = netx.ControlUDP
-		}
-		conn, err = dialer.Dial(network, net.JoinHostPort(host, port))
-	}
-
+	// 历史版本此处曾有 localbind 分支（裸 net.Dialer + 控制钩子、绕过
+	// proxyClient）——唯一设 localbind 的构造器（NatCheck/P2P）都被更早
+	// 分派走，dial 形态恒空串、分支不可达，已删除；未来若需 dial 期本地
+	// 绑定，走 ProxyClientConfig.LocalAddr 既有面。
+	conn, err := proxyClient.DialTimeout(network, net.JoinHostPort(host, port), 20*time.Second)
 	if err != nil {
 		ncconfig.Logger.Printf("Error: %v\n", err)
 		return 1

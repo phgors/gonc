@@ -40,7 +40,7 @@ func TestMQTTSignalExchangePreservesParentCancelCause(t *testing.T) {
 	cancel(want)
 
 	signal := &mqttSignalSession{}
-	_, _, _, err := signal.exchange(ctx, eXMODE_waitOnly, "", "", "", time.Second, nil, signalNoPreferredBroker)
+	_, _, err := signal.exchange(ctx, eXMODE_waitOnly, "", "", "", time.Second, nil, signalNoPreferredBroker)
 	if !errors.Is(err, want) {
 		t.Fatalf("MQTT exchange error = %v, want cancellation cause", err)
 	}

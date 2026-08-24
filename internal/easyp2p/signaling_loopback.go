@@ -62,7 +62,7 @@ func (s *loopbackSignalSession) prepareTopic(ctx context.Context, topicSalt, ses
 	return s.core.prepareTopic(ctx, topicSalt, sessionUid)
 }
 
-func (s *loopbackSignalSession) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (string, int, bool, error) {
+func (s *loopbackSignalSession) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (string, int, error) {
 	return s.core.exchange(ctx, exmode, sendData, topicSalt, sessionUid, timeout, messageHandler, preferredBrokerIndex)
 }
 

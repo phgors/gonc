@@ -43,7 +43,7 @@ type SignalingSession interface {
 	prepareTopic(ctx context.Context, topicSalt, sessionUid string) error
 	// exchange 发布载荷并按 exmode 语义等待匹配消息；返回收到的消息、
 	// 完成投递的 broker 序号、以及是否需要继续后台保活发布。
-	exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, keepAlive bool, err error)
+	exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, err error)
 	// Close 释放信令会话的全部底层资源。
 	Close()
 }
@@ -188,12 +188,12 @@ func (c *signalCore) deliverMessage(waiter *signalWaiter, topic string, index in
 // 不变量: 自载荷一律过滤（多 broker 回声不误配）；匹配成功后仍保活发布
 //
 //	keepAlive 时长，让慢一拍的对端也能收到
-func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, keepAlive bool, err error) {
+func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSalt, sessionUid string, timeout time.Duration, messageHandler func(string) (bool, error), preferredBrokerIndex int) (recvData string, recvIndex int, err error) {
 	var qos byte = 1
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	parentCtx := ctx
 	if cause := context.Cause(parentCtx); cause != nil {
-		return "", -1, false, cause
+		return "", -1, cause
 	}
 
 	exchangeCtx, cancel := context.WithTimeout(parentCtx, timeout)
@@ -201,11 +201,11 @@ func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSa
 
 	if exmode != exmodePublishOnly {
 		if err := c.transport.subscribeTopic(exchangeCtx, topic, qos); err != nil {
-			return "", -1, false, err
+			return "", -1, err
 		}
 	}
 	if cause := context.Cause(parentCtx); cause != nil {
-		return "", -1, false, cause
+		return "", -1, cause
 	}
 	stopPublish := make(chan struct{})
 	var stopPublishOnce sync.Once
@@ -280,11 +280,11 @@ func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSa
 			success = c.transport.publishTopic(exchangeCtx, topic, qos, sendData, 1, signalPublishSettleWindow)
 		}
 		if success == 0 {
-			return "", -1, false, fmt.Errorf("failed to publish signaling reply")
+			return "", -1, fmt.Errorf("failed to publish signaling reply")
 		}
 		startBackgroundPublisher()
 		stopPublisherAfter(signalPublishKeepAlive)
-		return "", preferredBrokerIndex, true, nil
+		return "", preferredBrokerIndex, nil
 	default:
 		c.transport.publishTopic(exchangeCtx, topic, qos, sendData, 1, 0)
 		startBackgroundPublisher()
@@ -295,25 +295,24 @@ func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSa
 		if exmode != eXMODE_waitOnly {
 			c.transport.publishTopic(c.ctx, topic, qos, sendData, 1, 0)
 			stopPublisherAfter(signalPublishKeepAlive)
-			keepAlive = true
 		} else {
 			stopPublisher()
 		}
-		return r.data, r.index, keepAlive, nil
+		return r.data, r.index, nil
 	case err := <-waiter.errCh:
 		stopPublisher()
-		return "", -1, false, err
+		return "", -1, err
 	case <-exchangeCtx.Done():
 		stopPublisher()
 		if cause := context.Cause(parentCtx); cause != nil {
-			return "", -1, false, cause
+			return "", -1, cause
 		}
-		return "", -1, false, fmt.Errorf("timeout waiting for remote data exchange on topic %s (brokers=%d/%d subscribed=%d)", topic, c.transport.onlineBrokers(), c.transport.totalBrokers(), c.transport.subscribedBrokers(topic))
+		return "", -1, fmt.Errorf("timeout waiting for remote data exchange on topic %s (brokers=%d/%d subscribed=%d)", topic, c.transport.onlineBrokers(), c.transport.totalBrokers(), c.transport.subscribedBrokers(topic))
 	case <-c.ctx.Done():
 		stopPublisher()
 		if cause := context.Cause(parentCtx); cause != nil {
-			return "", -1, false, cause
+			return "", -1, cause
 		}
-		return "", -1, false, fmt.Errorf("signaling session closed")
+		return "", -1, fmt.Errorf("signaling session closed")
 	}
 }
