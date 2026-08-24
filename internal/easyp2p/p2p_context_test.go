@@ -135,7 +135,7 @@ func loopbackUDPP2PInfo(localAddr, remoteAddr string) *p2PAddressInfo {
 
 func runTCPTraversal(ctx context.Context, info *p2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
 	isClient := planRole(info, os.Getenv("ROLE_DEBUG"))
-	conn, err := auto_P2P_TCP_NAT_Traversal(
+	res := auto_P2P_TCP_NAT_Traversal(
 		ctx,
 		"tcp4",
 		"tcp-context-test",
@@ -145,12 +145,12 @@ func runTCPTraversal(ctx context.Context, info *p2PAddressInfo, logWriter io.Wri
 		0,
 		logWriter,
 	)
-	result <- traversalResult{conn: conn, isClient: isClient, err: err}
+	result <- traversalResult{conn: res.Conn, isClient: isClient, err: res.Err}
 }
 
 func runUDPTraversal(ctx context.Context, info *p2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
 	isClient := planRole(info, os.Getenv("ROLE_DEBUG"))
-	conn, _, err := auto_P2P_UDP_NAT_Traversal(
+	res := auto_P2P_UDP_NAT_Traversal(
 		ctx,
 		"udp4",
 		"udp-context-test",
@@ -161,7 +161,7 @@ func runUDPTraversal(ctx context.Context, info *p2PAddressInfo, logWriter io.Wri
 		nil,
 		logWriter,
 	)
-	result <- traversalResult{conn: conn, isClient: isClient, err: err}
+	result <- traversalResult{conn: res.Conn, isClient: isClient, err: res.Err}
 }
 
 func TestAutoP2PUDPTraversalCancellationDuringPassiveDelay(t *testing.T) {

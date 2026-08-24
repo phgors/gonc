@@ -1,5 +1,7 @@
 package easyp2p
 
+import "time"
+
 // 候选规划器：两端收敛于同一（候选、回合、角色）三元组的决胜单一来源。
 // 确定性排序、镜像挑选、多出口过滤、角色矩阵、回合推进与 relay 保留全部是
 // 纯数据决策；候选主循环退化为"问规划器、跑执行器"。
@@ -105,8 +107,8 @@ type AttemptPlanInput struct {
 	RoleDebug      string // 调试用角色覆盖（"C"/"S"），保持决策纯函数化
 }
 
-// AttemptPlan 是决策输出：要么给出下一次尝试的（候选、回合、角色）三元组，
-// 要么停止并携带成功/可重试语义。
+// AttemptPlan 是决策输出：要么给出下一次尝试的（候选、回合、角色）三元组
+// 与重试节奏，要么停止并携带成功/可重试语义。
 type AttemptPlan struct {
 	Stop           bool
 	Success        bool // Stop 且已获得连接
@@ -115,9 +117,13 @@ type AttemptPlan struct {
 	Candidate      *p2PAddressInfo
 	Round          int
 	IsClient       bool
+	RetryDelay     time.Duration // 非 Stop 决策失败后的重试等待（节奏归规划器）
 }
 
 const defaultPlanMaxRounds = 5
+
+// attemptRetryDelay 是失败尝试之间的标准重试节奏。
+const attemptRetryDelay = time.Second
 
 // PlanNextAttempt 决定下一次尝试或停止。
 func PlanNextAttempt(in AttemptPlanInput) AttemptPlan {
@@ -159,6 +165,7 @@ func PlanNextAttempt(in AttemptPlanInput) AttemptPlan {
 			Candidate:      c,
 			Round:          round,
 			IsClient:       planRole(c, in.RoleDebug),
+			RetryDelay:     attemptRetryDelay,
 		}
 	}
 	return AttemptPlan{Stop: true, Retryable: true}

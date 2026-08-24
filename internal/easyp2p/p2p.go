@@ -976,31 +976,24 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 		})
 	}
 
-	for {
-		decision := askPlanner()
-		if decision.Stop {
-			break
-		}
-
+	for decision := askPlanner(); !decision.Stop; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		p2pInfo = decision.Candidate
 
-		var conn net.Conn
-		var err2 error
+		var res attemptResult
 		if strings.HasPrefix(p2pInfo.Network, "tcp") {
-			conn, err2 = auto_P2P_TCP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, decision.IsClient, decision.Round, logWriter)
+			res = auto_P2P_TCP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, decision.IsClient, decision.Round, logWriter)
 		} else {
-			var _relayMode bool
-			conn, _relayMode, err2 = auto_P2P_UDP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, decision.IsClient, decision.Round, relayConn, logWriter)
-			if err2 == nil && !relayMode {
-				relayMode = _relayMode
-			}
+			res = auto_P2P_UDP_NAT_Traversal(ctx, p2pInfo.Network, sessionUid, p2pInfo, sessCtx, decision.IsClient, decision.Round, relayConn, logWriter)
 		}
 
-		if err2 == nil {
-			mconn = append(mconn, conn)
+		if res.Err == nil {
+			mconn = append(mconn, res.Conn)
+			if res.RelayUsed {
+				relayMode = true
+			}
 			if !roleKnown {
 				// 角色以规划器的（候选、回合、角色）三元组为准，
 				// 执行器直接消费该决策，不再各自重推。
@@ -1009,30 +1002,37 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 			}
 			networksUsed = append(networksUsed, p2pInfo.Network)
 			history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex})
+			decision = askPlanner()
 			continue
 		}
 
-		history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex, Err: err2})
+		history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex, Err: res.Err})
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		p2pLogf(logWriter, "ERROR: %v\n", err2)
-		// 规划器判定继续才等待重试节奏
-		if askPlanner().Stop {
+		p2pLogf(logWriter, "ERROR: %v\n", res.Err)
+		// 失败后的去留与重试节奏同属规划器裁决：一次问答拿到下一决策，
+		// 停止则跳出，否则按计划携带的节奏等待后再试。
+		next := askPlanner()
+		if next.Stop {
 			break
 		}
-		if err := netx.WaitContext(ctx, time.Second); err != nil {
+		if err := netx.WaitContext(ctx, next.RetryDelay); err != nil {
 			return nil, err
 		}
+		decision = next
 	}
 
 	if len(mconn) > 0 {
 		connInfo := &P2PConnInfo{
-			Conns:        mconn,
-			SharedKey:    sessCtx.SharedKey,
-			IsClient:     firstIsClient,
-			RelayMode:    relayMode,
-			RelayUsed:    relayConn != nil && p2pInfo != nil && p2pInfo.LocalNATType == "relay",
+			Conns:     mconn,
+			SharedKey: sessCtx.SharedKey,
+			IsClient:  firstIsClient,
+			RelayMode: relayMode,
+			// 中继是否被已建立的连接真正使用：成功尝试经 attemptResult
+			// 自报，不再回查最后一次尝试的候选类型（多路成功时后者会
+			// 误报）。
+			RelayUsed:    relayMode,
 			NetworksUsed: networksUsed,
 			PeerAddress:  mconn[0].RemoteAddr().String(),
 		}
@@ -1071,6 +1071,22 @@ func generateRandomPorts(count int) []int {
 	return ports
 }
 
+// attemptResult 一次穿透尝试的产物：连接（成功时非 nil）、本次是否经
+// 中继建立、错误。结果自述，调用方无需以锁存代码反推 bool 语义。
+type attemptResult struct {
+	Conn      net.Conn
+	RelayUsed bool
+	Err       error
+}
+
+// clone 深拷贝候选：执行器入口冻结输入，端口改写（+100）等副作用一律
+// 在副本上进行，调用方持有的候选不被污染。
+func (c *p2PAddressInfo) clone() *p2PAddressInfo {
+	dup := *c
+	dup.RemoteUDP4NATAlternative = append([]string(nil), c.RemoteUDP4NATAlternative...)
+	return &dup
+}
+
 // auto_P2P_UDP_NAT_Traversal 单候选的 UDP 打洞执行器：绑定本端 UDP 口、
 // 信令同步回合后按角色互发打洞包（普通 PING / 随机源端口 RSP / 随机目的
 // 端口 RDP / LAN 探测 / 中继专属节奏），读到对端打洞载荷即完成类三次
@@ -1083,8 +1099,11 @@ func generateRandomPorts(count int) []int {
 //
 // 不变量: 打洞包内容为 sessionUid 派生指纹；成功返回的连接必已向对端
 //
-//	发包打通本机防火墙；relayConn 为共享连接时不得关闭它
-func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *p2PAddressInfo, sessCtx *p2PSessionContext, isClient bool, round int, relayConn *RelayPacketConn, logWriter io.Writer) (net.Conn, bool, error) {
+//	发包打通本机防火墙；relayConn 为共享连接时不得关闭它；输入候选
+//	只读（入口 clone，改写一律在副本上）
+func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *p2PAddressInfo, sessCtx *p2PSessionContext, isClient bool, round int, relayConn *RelayPacketConn, logWriter io.Writer) attemptResult {
+	// 冻结输入：候选改写在副本上，调用方持有的候选保持只读
+	p2pInfo = p2pInfo.clone()
 	settings := SessionSettingsFromContext(ctx)
 
 	plan := planUDPAttempt(p2pInfo, isClient, round, sessCtx.LocalPublicIPv4Count, settings.PunchingShortTTL)
@@ -1101,11 +1120,11 @@ func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 	localAddr, err := net.ResolveUDPAddr(network, p2pInfo.LocalLAN)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to resolve local address: %v", err)
+		return attemptResult{Err: fmt.Errorf("failed to resolve local address: %v", err)}
 	}
 	remoteUDPAddr, err := net.ResolveUDPAddr(network, remoteAddr)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to resolve remote address: %v", err)
+		return attemptResult{Err: fmt.Errorf("failed to resolve remote address: %v", err)}
 	}
 
 	type AddrPair struct {
@@ -1126,7 +1145,7 @@ func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	} else {
 		uconn, err := net.ListenUDP(network, localAddr)
 		if err != nil {
-			return nil, false, fmt.Errorf("error binding UDP address: %v", err)
+			return attemptResult{Err: fmt.Errorf("error binding UDP address: %v", err)}
 		}
 		state.setConn(uconn)
 	}
@@ -1140,7 +1159,7 @@ func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	//端口监听准备好了，开始P2P
 
 	if err := syncPunchRound(ctx, sessionUid, sessCtx, isClient, round, logWriter); err != nil {
-		return nil, relayMode, err
+		return attemptResult{RelayUsed: relayMode, Err: err}
 	}
 
 	// 打印详细连接信息
@@ -1636,9 +1655,9 @@ func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		}
 	}
 	if errFin != nil {
-		return nil, relayMode, fmt.Errorf("P2P UDP hole punching failed: %w", errFin)
+		return attemptResult{RelayUsed: relayMode, Err: fmt.Errorf("P2P UDP hole punching failed: %w", errFin)}
 	}
-	return uconnBrandnew, relayMode, nil
+	return attemptResult{Conn: uconnBrandnew, RelayUsed: relayMode}
 }
 
 // newConnFromPacketConn 把 PacketConn 适配为定向 net.Conn（中继共享连接
@@ -1817,10 +1836,13 @@ func tcpTraversalTimeout(round int, inSameLAN, lanProbeOnly bool) time.Duration 
 //
 //	netx.WriteFullWithContext/ReadFullWithContext → handOverConn
 //
-// 不变量: 非 LAN 场景端口整体 +100 以避开 STUN 会话残留的洞；仅一个
+// 不变量: 非 LAN 场景端口整体 +100 以避开 STUN 会话残留的洞（改写在
 //
+//	入口深拷贝的副本上，输入候选只读）；仅一个
 //	punchAckSelector 胜者能提交 connChan；提交成功即取消全部在途尝试
-func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *p2PAddressInfo, sessCtx *p2PSessionContext, isClient bool, round int, logWriter io.Writer) (net.Conn, error) {
+func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *p2PAddressInfo, sessCtx *p2PSessionContext, isClient bool, round int, logWriter io.Writer) attemptResult {
+	// 冻结输入：端口 +100 改写在副本上，调用方持有的候选保持只读
+	p2pInfo = p2pInfo.clone()
 	var err error
 	const (
 		MaxWorkers = 800 // 控制并发量，避免过多文件描述符
@@ -1828,7 +1850,7 @@ func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 	p2pLogf(logWriter, "=== Trying P2P Connection ===\n")
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return attemptResult{Err: err}
 	}
 	settings := SessionSettingsFromContext(ctx)
 
@@ -1845,26 +1867,26 @@ func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	// 解析本端与对端地址
 	localAddr, err := net.ResolveTCPAddr(network, p2pInfo.LocalLAN)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve local address: %v", err)
+		return attemptResult{Err: fmt.Errorf("failed to resolve local address: %v", err)}
 	}
 	origLocalPort := localAddr.Port
 	localNatAddr, err := net.ResolveTCPAddr(network, p2pInfo.LocalNAT)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve local address: %v", err)
+		return attemptResult{Err: fmt.Errorf("failed to resolve local address: %v", err)}
 	}
 
 	remoteLANAddr, err := net.ResolveTCPAddr(network, p2pInfo.RemoteLAN)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve remote address: %v", err)
+		return attemptResult{Err: fmt.Errorf("failed to resolve remote address: %v", err)}
 	}
 	remoteIP, remotePortStr, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid remote address: %v", err)
+		return attemptResult{Err: fmt.Errorf("invalid remote address: %v", err)}
 	}
 
 	remotePortInt, err := strconv.Atoi(remotePortStr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid remote port: %v", err)
+		return attemptResult{Err: fmt.Errorf("invalid remote port: %v", err)}
 	}
 
 	//这是对方通过STUN服务器获取的NAT端口，记下来后面避开使用，可能会因为STUN服务器断开连接（FIN、RST）导致用该洞的其他P2P连接中断（RST）。
@@ -1874,7 +1896,7 @@ func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		if p2pInfo.LocalNATType != "easy" && p2pInfo.RemoteNATType != "easy" {
 			// [修改] LANProbeOnly 模式下跳过此检查
 			if !lanProbeEnabled {
-				return nil, fmt.Errorf("NAT type need at least one easy NAT for TCP hole punching")
+				return attemptResult{Err: fmt.Errorf("NAT type need at least one easy NAT for TCP hole punching")}
 			}
 		}
 		//换本地端口，因为之前这个端口连接过stun服务器，可能不久后会被STUN服务器关闭（FIN或RST）都可能影响在这个洞建立的其他会话。
@@ -1918,13 +1940,13 @@ func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	lc := net.ListenConfig{Control: netx.ControlTCP}
 	listener, err := lc.Listen(attemptCtx, network, localAddr.String())
 	if err != nil {
-		return nil, fmt.Errorf("failed to listen: %v", err)
+		return attemptResult{Err: fmt.Errorf("failed to listen: %v", err)}
 	}
 	defer listener.Close()
 	//端口监听准备好了，开始P2P
 
 	if err := syncPunchRound(attemptCtx, sessionUid, sessCtx, isClient, round, logWriter); err != nil {
-		return nil, err
+		return attemptResult{Err: err}
 	}
 
 	// 打印连接详情
@@ -2279,20 +2301,20 @@ func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		cancelAttempts()
 		conn, err := handOverConn(parentCtx, connInfo.Conn)
 		if err != nil {
-			return nil, err
+			return attemptResult{Err: err}
 		}
 		connType := connInfo.Tag // 获取连接类型描述
 		p2pLogf(logWriter, "P2P(TCP) connection established (%s)!\n", connType)
-		return conn, nil
+		return attemptResult{Conn: conn}
 	case errCh := <-errChan:
 		if err := parentCtx.Err(); err != nil {
-			return nil, err
+			return attemptResult{Err: err}
 		}
-		return nil, fmt.Errorf("P2P TCP hole punching failed: %w", errCh)
+		return attemptResult{Err: fmt.Errorf("P2P TCP hole punching failed: %w", errCh)}
 	case <-parentCtx.Done():
-		return nil, parentCtx.Err()
+		return attemptResult{Err: parentCtx.Err()}
 	case <-timer.C:
-		return nil, fmt.Errorf("P2P TCP hole punching failed: Timeout")
+		return attemptResult{Err: fmt.Errorf("P2P TCP hole punching failed: Timeout")}
 	}
 }
 
