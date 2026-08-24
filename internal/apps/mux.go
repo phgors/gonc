@@ -53,9 +53,7 @@ type AppMuxConfig struct {
 	LinkRemoteConf          string // link 形态的 R 配置（对端监听，none 表示不开）
 	AccessCtrl              *acl.ACL
 	KeepAliveTimeout        int
-	LastListenAddress       string             // -l 0 随机端口的记忆（每会话重绑复用）
-	LinkAgentUpstreamConfig *ProxyClientConfig // linkagent 的隧道上游代理
-	LinkAgentDNSForward     string             // linkagent 的 DNS UDP→TCP 转发目标（host:port）
+	LastListenAddress string // -l 0 随机端口的记忆（每会话重绑复用）
 }
 
 // MuxSessionConfig 是单条连接上的 :mux 会话：应用配置 + 该连接。
@@ -237,8 +235,6 @@ func buildMuxLinkConfig(logWriter io.Writer, link string) (*AppMuxConfig, error)
 }
 
 // newMuxLinkAgentConfig 组装链路隧道常驻端（linkagent）的 :mux 配置。
-// 上游代理与 DNS 转发（LinkAgentUpstreamConfig / LinkAgentDNSForward）
-// 由调用方按需以结构化字段补充。
 func newMuxLinkAgentConfig(logWriter io.Writer) *AppMuxConfig {
 	config := newMuxAppConfig(logWriter)
 	config.AppMode = "linkagent"
@@ -603,7 +599,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 	expectPP := rParams.Get("pp") == "v2"
 	sessionDone := make(chan struct{})
 	go func() {
-		startRemoteStreamAcceptLoop(cfg, session, lParams.Get("outbound_bind"), !remoteActive, expectPP, nil)
+		startRemoteStreamAcceptLoop(cfg, session, lParams.Get("outbound_bind"), !remoteActive, expectPP)
 		close(sessionDone)
 	}()
 
@@ -697,7 +693,7 @@ func handleListenMode(cfg *MuxSessionConfig, notifyAddrChan chan<- string, done 
 	// 单向模式：drainOnly = true；legacy 流程不支持 pp=v2
 	sessionDone := make(chan struct{})
 	go func() {
-		startRemoteStreamAcceptLoop(cfg, session, "", true, false, nil)
+		startRemoteStreamAcceptLoop(cfg, session, "", true, false)
 		close(sessionDone)
 	}()
 
@@ -873,7 +869,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 	expectPP := rParams.Get("peer_pp") == "v2"
 	sessionDone := make(chan struct{})
 	go func() {
-		startRemoteStreamAcceptLoop(cfg, session, rParams.Get("outbound_bind"), !peerActive, expectPP, cfg.LinkAgentUpstreamConfig)
+		startRemoteStreamAcceptLoop(cfg, session, rParams.Get("outbound_bind"), !peerActive, expectPP)
 		close(sessionDone)
 	}()
 
@@ -890,18 +886,16 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 // -----------------------------------------------------------------------------
 
 // startRemoteStreamAcceptLoop 是对端流的接受循环：每条到达的流按隧道内
-// SOCKS5 客户端处理（可选消费 PROXY v2 头、经上游代发）。
+// SOCKS5 客户端处理（可选消费 PROXY v2 头）。
 // expectProxyHeader：握手期协商出"对端是 listener 且开启了 pp=v2"则为 true，
 // 此时每条 stream 在 OK 之后会先收到一个完整的 PROXY v2 头部，本侧需消费并透传到 target。
 // drainOnly 置位时只排空流不服务（单向形态）。
-func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session interface{}, localbind string, drainOnly bool, expectProxyHeader bool, upstreamConfig *ProxyClientConfig) error {
+func startRemoteStreamAcceptLoop(cfg *MuxSessionConfig, session interface{}, localbind string, drainOnly bool, expectProxyHeader bool) error {
 	listener := newMuxListener(session)
 	s5config := Socks5uConfig{
-		Logger:               cfg.Logger,
-		AccessCtrl:           cfg.AccessCtrl,
-		ExpectProxyHeader:    expectProxyHeader,
-		TunnelUpstreamConfig: upstreamConfig,
-		DNSForwardAddr:       cfg.LinkAgentDNSForward,
+		Logger:            cfg.Logger,
+		AccessCtrl:        cfg.AccessCtrl,
+		ExpectProxyHeader: expectProxyHeader,
 	}
 	if localbind != "" {
 		s5config.Localbind = strings.Split(localbind, ",")
@@ -983,7 +977,7 @@ func handleSocks5uMode(cfg *MuxSessionConfig) error {
 	}
 
 	cfg.Logger.Printf("[socks5] tunnel server ready on mux session(%s).", cfg.SessionConn.RemoteAddr().String())
-	err = startRemoteStreamAcceptLoop(cfg, session, "", false, false, nil)
+	err = startRemoteStreamAcceptLoop(cfg, session, "", false, false)
 	cfg.Logger.Printf("[socks5] finished(%s).", cfg.SessionConn.RemoteAddr().String())
 	return err
 }

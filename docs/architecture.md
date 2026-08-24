@@ -105,6 +105,3 @@ graph LR
   （关闭旧监听强制旧会话退出）。
 - **pp=v2**：L 端监听开启 `pp=v2` 时，每条流在 `OK` 后前置一个
   PROXY protocol v2 头，把真实客户端地址透传给目标业务。
-- **上游与 DNS**：linkagent 可配隧道上游代理（仅 TCP CONNECT）；
-  上游无 UDP 能力时 DNS（53 端口）走 UDP→TCP 旁路转发到
-  `DNSForwardAddr`，其余 UDP 一律拒绝。
