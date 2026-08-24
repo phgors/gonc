@@ -27,7 +27,7 @@ func TestHandleNegotiatedConnectionStdioDelivery(t *testing.T) {
 		intent := secure.NegotiationIntent{
 			IsClient: isClient,
 			KeyType:  "ECDHE",
-			Key:      "delivery-test-shared-key",
+			Key:      "0123456789abcdef0123456789abcdef",
 		}
 		if err := intent.ApplyTo(cfg); err != nil {
 			t.Fatalf("apply intent: %v", err)

@@ -35,17 +35,17 @@ type NegotiationConfig struct {
 	InsecureSkipVerify        bool              // 跳过对端证书校验（自签场景）
 	KcpWithUDP                bool              // UDP 承载时叠加 KCP 会话
 	KcpEncryption             bool              //是否开启kcp加密
-	Key                       string            // 密钥材料（语义由 KeyType 决定）
-	KeyType                   string            // ECDHE or PSK
+	Key                       string            // 密钥材料（双义，语义由 KeyType 决定——见 KeyType 契约）
+	KeyType                   string            // ECDHE：Key 为 32 字节裸钥的 Go 字符串形态（跨 seam 传递，如 apps 以 string(connInfo.SharedKey[:]) 传入；短于 32 字节在 ss/dss 路径直接报错而非静默零填充）；PSK：Key 为口令，经 derivePSK 派生 32 字节钥
 	ErrorOnFailKeyingMaterial bool              //如果keyingMaterial异常，协商要报错
 	UdpOutputBlockSize        int               // UDP 出块大小（KCP MTU 据此推导）
 	KcpWindowSize             int               // KCP 收发窗口
-	KeepAlive                 int               // TCP keepalive 秒数（0 关闭）
+	KeepAlive                 int               // 双义：TCP 形态为 keepalive 秒数（0 关闭）；UDP 裸包形态为心跳发送间隔秒数（negotiation 中 startUDPKeepAlive 消费）——调用方一值两用，字段拆分暂不做（deletion test 不过）
 	UdpKeepAlivePayload       string            // UDP 心跳载荷
 	KCPIdleTimeoutSecond      int               // KCP 会话空闲超时
 	KcpUpdateInterval         int               // KCP 更新间隔（ms）
 	UDPIdleTimeoutSecond      int               // 裸 UDP 包装的空闲超时
-	ReadIdleTimeoutSecond     int               // 协商阶段读超时（0 用默认 20s）
+	ReadIdleTimeoutSecond     int               // 双义：协商阶段读超时（0 用默认 20s）；KCP 形态兼作 KCP 握手超时（doKCP 消费）——同 KeepAlive，调用方一值两用
 	DisableGracefulClose      bool              // 帧层不发送 EOF 优雅关闭帧
 }
 
@@ -259,6 +259,11 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	case cfg.SecureLayer == "ss" || cfg.SecureLayer == "dss":
 		switch cfg.KeyType {
 		case "ECDHE":
+			// 32 字节裸钥的字符串形态；短钥直接报错而非静默零填充
+			//（对齐 KCP 路径 createKCPBlockCryptFromKey 的长度校验）
+			if len(cfg.Key) != 32 {
+				return nil, fmt.Errorf("invalid ECDHE key length for secure stream: expected 32, got %d", len(cfg.Key))
+			}
 			copy(keyingMaterial[:], []byte(cfg.Key))
 		case "PSK":
 			k, err := derivePSK(cfg.Key)

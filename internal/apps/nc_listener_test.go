@@ -81,7 +81,7 @@ func newListenerPipelineConfig(t *testing.T, isClient bool) *AppNetcatConfig {
 	intent := secure.NegotiationIntent{
 		IsClient: isClient,
 		KeyType:  "ECDHE",
-		Key:      "listener-pipeline-key",
+		Key:      "0123456789abcdef0123456789abcdef",
 	}
 	if err := intent.ApplyTo(cfg); err != nil {
 		t.Fatalf("apply intent: %v", err)
@@ -97,7 +97,7 @@ func negotiateAsPeer(t *testing.T, conn net.Conn) *secure.NegotiatedConn {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cfg := secure.NewNegotiationConfig()
-	intent := secure.NegotiationIntent{IsClient: true, KeyType: "ECDHE", Key: "listener-pipeline-key"}
+	intent := secure.NegotiationIntent{IsClient: true, KeyType: "ECDHE", Key: "0123456789abcdef0123456789abcdef"}
 	if err := intent.ApplyTo(cfg); err != nil {
 		t.Fatalf("apply peer intent: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestStartTCPListenerOverSocks5Bind(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		pc := secure.NewNegotiationConfig()
-		intent := secure.NegotiationIntent{IsClient: true, KeyType: "ECDHE", Key: "listener-pipeline-key"}
+		intent := secure.NegotiationIntent{IsClient: true, KeyType: "ECDHE", Key: "0123456789abcdef0123456789abcdef"}
 		if err := intent.ApplyTo(pc); err != nil {
 			t.Fatalf("apply intent: %v", err)
 		}
