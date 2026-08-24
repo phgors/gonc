@@ -2445,8 +2445,8 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 	return tid, signal, err
 }
 
-// HelloPayload 是会合时随 salt 附带的双段载荷：控制键值对（cs 密码套件、
-// mux/lan 能力协商）与应用段（App::Param）。
+// HelloPayload 是会合时随 salt 附带的双段载荷：控制键值对（cs 密码套件）
+// 与应用段（App::Param）。
 type HelloPayload struct {
 	Control []string // 控制段，"key=value" 列表
 	App     string   // 应用段名

@@ -108,12 +108,6 @@ type AppNetcatConfig struct {
 	featureModulesRun    []string
 	verbose              bool
 	verboseWithTime      bool
-	muxEnabled           bool
-	muxLocalPort         string
-	muxEngine            string // 多路复用引擎（每会话；默认 smux）
-	muxKeepAliveTimeout  int    // mux keepalive 秒数（每会话）
-	muxLastListenAddress string // -l 0 随机端口的记忆（每会话重绑复用）
-	muxLocalListener     net.Listener
 	dialreadTimeout      int
 	outputLogFile        string
 }
@@ -180,22 +174,12 @@ func startPprofFromEnv(config *AppNetcatConfig) {
 }
 
 // App_Netcat_main_withconfig 是主执行管线：功能模块（nat-check）→
-// 本地 mux 监听预启 → 按 P2P/监听/拨号三形态分派。
+// 按 P2P/监听/拨号三形态分派。
 func App_Netcat_main_withconfig(console net.Conn, config *AppNetcatConfig) int {
 	startPprofFromEnv(config)
 	defer console.Close()
 	if len(config.featureModulesRun) != 0 {
 		return runFeatureModules(console, config)
-	}
-
-	if isLocalMuxMode(config) && config.muxLocalListener == nil && config.muxLocalPort != "-" {
-		ln, err := prepareLocalListener(config.muxLocalPort, &config.muxLastListenAddress)
-		if err != nil {
-			config.Logger.Printf("Error starting local mux listener on %s: %v\n", config.muxLocalPort, err)
-			return 1
-		}
-		config.muxLocalListener = ln
-		config.Logger.Printf("Mux local listener started on %s\n", ln.Addr().String())
 	}
 
 	if config.p2pSessionKey != "" {
@@ -267,19 +251,9 @@ func (ncconfig *AppNetcatConfig) p2pSettings() *easyp2p.SessionSettings {
 	return settings
 }
 
-// isEnabledMuxMode 报告是否处于任一 mux 形态。
-func isEnabledMuxMode(ncconfig *AppNetcatConfig) bool {
-	return ncconfig.muxEnabled || ncconfig.muxLocalPort != ""
-}
-
-// isLocalMuxMode 报告是否为带本地监听口的 mux 形态（客户端侧）。
-func isLocalMuxMode(ncconfig *AppNetcatConfig) bool {
-	return isEnabledMuxMode(ncconfig) && ncconfig.muxLocalPort != ""
-}
-
 // isAppModeRequiredKeepOpen 报告该应用形态是否隐含常驻（keep-open）。
 func isAppModeRequiredKeepOpen(ncconfig *AppNetcatConfig) bool {
-	return ncconfig.appMuxLinkAgent || ncconfig.runAppLink != "" || ncconfig.muxLocalPort != ""
+	return ncconfig.appMuxLinkAgent || ncconfig.runAppLink != ""
 }
 
 // printPassphraseQRCode 在终端以二维码打印口令。
@@ -1176,23 +1150,11 @@ func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationCon
 	return config, nil
 }
 
-// handleMuxChannelConnection 把一条 mux 流当作裸连接进入标准处理
-// （流本身已加密，无需再协商）。
-func handleMuxChannelConnection(console net.Conn, ncconfig *AppNetcatConfig, channel net.Conn, stats_in, stats_out *termout.ProgressStats) int {
-	nconn := &secure.NegotiatedConn{
-		Config:     secure.NewNegotiationConfig(),
-		ConnLayers: []net.Conn{channel},
-		TopLayer:   channel,
-	}
-
-	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
-}
-
 // handleNegotiatedConnection 是协商连接的交付点：协商连接 ↔ 控制台
 // （或内置应用替身 IO）双向桥接；内置应用经 spawnBuiltinApp 接管 IO，
 // 半关闭与 60 秒收尾超时保证两侧尽量排空。
 //
-// 上游: handleConnection / handleP2PConnection / handleMuxChannelConnection
+// 上游: handleConnection / runP2PSession
 // 下游: spawnBuiltinApp（:mux/:s5s）· copyWithProgress ·
 //
 //	copyCharDeviceWithProgress · netx.FramedConn（framed stdio）
@@ -1347,7 +1309,7 @@ func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn ne
 	return handleConnection(console, ncconfig, ncconfig.connConfig, conn, stats_in, stats_out)
 }
 
-// handleConnection 对裸连接执行安全协商，随后按 mux/普通形态分发。
+// handleConnection 对裸连接执行安全协商，随后进入标准交付。
 func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.NegotiationConfig, conn net.Conn, stats_in, stats_out *termout.ProgressStats) int {
 	nconn, err := secure.DoNegotiationContext(ncconfig.ctx, cfg, conn, ncconfig.Logger)
 	if err != nil {
@@ -1356,154 +1318,7 @@ func handleConnection(console net.Conn, ncconfig *AppNetcatConfig, cfg *secure.N
 		return 1
 	}
 
-	if isEnabledMuxMode(ncconfig) {
-		return handleMuxConnection(console, ncconfig, nconn, stats_in, stats_out)
-	}
-
 	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
-}
-
-// handleP2PConnection 是 P2P 编排的连接交付点：按本端 mux 配置或对端
-// hello 载荷里的 mux 能力位决定 mux/普通分发。
-func handleP2PConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in *termout.ProgressStats, stats_out *termout.ProgressStats) int {
-	ctrlPayload := easyp2p.HelloPayloadFromString(nconn.MQTTHelloCtrlPayload)
-
-	muxVal, _ := ctrlPayload.GetControlValue("mux")
-
-	if isEnabledMuxMode(ncconfig) || muxVal == "1" {
-		return handleMuxConnection(console, ncconfig, nconn, stats_in, stats_out)
-	}
-
-	return handleNegotiatedConnection(console, ncconfig, nconn, stats_in, stats_out)
-}
-
-// NetcatMuxStreamHandler 是本地监听连接与 mux 流的配对处理函数。
-type NetcatMuxStreamHandler func(client, server net.Conn)
-
-// runMuxLocalListener 本地 mux 客户端的监听循环：每个本地连接打开一条
-// mux 流并交给 handler（会话关闭连带关闭监听）。
-func runMuxLocalListener(ncconfig *AppNetcatConfig, session interface{}, doneChan <-chan struct{}, handler NetcatMuxStreamHandler) error {
-	defer ncconfig.muxLocalListener.Close()
-
-	// 监听 doneChan (Session 死则 Listener 死)
-	go func() {
-		<-doneChan
-		ncconfig.muxLocalListener.Close()
-	}()
-
-	handleConn := func(c net.Conn) {
-		defer c.Close()
-		stream, err := openMuxStream(session)
-		if err != nil {
-			ncconfig.Logger.Println("mux Open failed:", err)
-			return
-		}
-		streamWithCloseWrite := newStreamWrapper(stream, muxSessionRemoteAddr(session), muxSessionLocalAddr(session))
-		defer streamWithCloseWrite.Close()
-		handler(c, streamWithCloseWrite)
-	}
-
-	for {
-		conn, err := ncconfig.muxLocalListener.Accept()
-		if err != nil {
-			select {
-			case <-doneChan:
-				return fmt.Errorf("mux session closed")
-			default:
-				return fmt.Errorf("listener accept failed: %v", err)
-			}
-		}
-
-		go handleConn(conn)
-	}
-}
-
-// handleMuxConnection 处理 mux 形态连接：本地监听口形态为客户端侧
-// （"-" 口则直接开一条流），否则为服务端侧接受流并逐条服务。
-func handleMuxConnection(console net.Conn, ncconfig *AppNetcatConfig, conn net.Conn, stats_in, stats_out *termout.ProgressStats) int {
-	defer conn.Close()
-	isClient := false
-	if isLocalMuxMode(ncconfig) {
-		isClient = true
-		if ncconfig.muxLocalListener == nil && ncconfig.muxLocalPort != "-" {
-			ln, err := prepareLocalListener(ncconfig.muxLocalPort, &ncconfig.muxLastListenAddress)
-			if err != nil {
-				ncconfig.Logger.Printf("Error starting local mux listener on %s: %v\n", ncconfig.muxLocalPort, err)
-				return 1
-			}
-			ncconfig.muxLocalListener = ln
-		}
-	}
-
-	session, err := createMuxSession(ncconfig.muxEngine, ncconfig.muxKeepAliveTimeout, conn, isClient)
-	if err != nil {
-		ncconfig.Logger.Printf("create mux session failed: %v\n", err)
-		return 1
-	}
-
-	ncconfig.ConsoleMode = false
-	listener := newMuxListener(session)
-	defer listener.Close()
-
-	if isClient {
-		if ncconfig.muxLocalPort == "-" {
-			stream, err := openMuxStream(session)
-			if err != nil {
-				ncconfig.Logger.Println("mux Open failed:", err)
-				return 1
-			}
-			server := newStreamWrapper(stream, muxSessionRemoteAddr(session), muxSessionLocalAddr(session))
-			handleMuxChannelConnection(console, ncconfig, server, stats_in, stats_out)
-		} else {
-			ncconfig.Logger.Printf(
-				"Mux client ready, remote service mapped to %s",
-				ncconfig.muxLocalListener.Addr(),
-			)
-
-			sessionDone := make(chan struct{})
-			go func() {
-				defer close(sessionDone)
-				stream, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				stream.Close()
-			}()
-
-			handler := func(client, server net.Conn) {
-				cliRaddr := client.RemoteAddr().String()
-				ncconfig.Logger.Printf(
-					"Open mux stream from %s",
-					cliRaddr,
-				)
-				handleMuxChannelConnection(client, ncconfig, server, stats_in, stats_out)
-				ncconfig.Logger.Printf(
-					"Close mux stream from %s",
-					cliRaddr,
-				)
-			}
-			err = runMuxLocalListener(ncconfig, session, sessionDone, handler)
-			ncconfig.muxLocalListener = nil //runMuxLocalListener总是会Close它，这里重置nil
-			if err != nil {
-				return 1
-			}
-		}
-	} else {
-		ncconfig.Logger.Printf("Enter mux server mode\n")
-		for {
-			stream, err := listener.Accept()
-			if err != nil {
-				if err == io.EOF {
-					return 0
-				}
-				return 1
-			}
-
-			go handleMuxChannelConnection(console, ncconfig, stream, stats_in, stats_out)
-		}
-	}
-
-	return 0
 }
 
 // isKCPEnabled 报告 UDP 承载下是否启用 KCP（kcp/kcps 任一）。

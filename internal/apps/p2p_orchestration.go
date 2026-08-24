@@ -129,7 +129,7 @@ type P2PSessionOptions struct {
 	Logger         *log.Logger
 	LogWriter      io.Writer
 
-	// HandleConnection 把协商连接交付宿主应用层（mux 分发/内置应用/stdio）。
+	// HandleConnection 把协商连接交付宿主应用层（内置应用/stdio）。
 	HandleConnection func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int
 	// 以下为宿主运行态回调（进度显示与会话就绪回写）。
 	SessionReady     func() bool
@@ -184,7 +184,7 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		Logger:         ncconfig.Logger,
 		LogWriter:      ncconfig.LogWriter,
 		HandleConnection: func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int {
-			return handleP2PConnection(console, ncconfig, nconn, statsIn, statsOut)
+			return handleNegotiatedConnection(console, ncconfig, nconn, statsIn, statsOut)
 		},
 		SessionReady:     func() bool { return ncconfig.sessionReady },
 		ConnectionCount:  func() int32 { return atomicLoadConnectionCount(ncconfig) },

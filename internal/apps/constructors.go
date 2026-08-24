@@ -34,8 +34,6 @@ func newSessionConfig(logWriter io.Writer) *AppNetcatConfig {
 		LogWriter:           swriter,
 		Logger:              log.New(swriter, "", 0),
 		ctx:                 context.Background(),
-		muxEngine:           DefaultMuxEngine,
-		muxKeepAliveTimeout: DefaultVarMuxKeepAliveTimeout,
 		tlsECCertEnabled:    true,
 		stunSrv:             strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","),
 		mqttServers:         strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","),
@@ -357,9 +355,8 @@ type P2POptions struct {
 	Progress   bool
 	Quiet      bool
 	// KeepOpen 常驻会话（连接断开后重试；linkagent / link 自动物料）。
-	// 两者均不经 CLI 暴露，供库内调用方表达常驻与 mux 会话形态。
-	KeepOpen  bool
-	MuxTunnel bool
+	// 不经 CLI 暴露，供库内调用方表达常驻形态。
+	KeepOpen bool
 }
 
 // NewP2PConfig 构造 P2P 会话：派生链路隧道应用形态与 keep-open、会话密钥
@@ -397,7 +394,6 @@ func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
 	config.showQRCode = o.ShowQRCode
 	config.progressEnabled = o.Progress
 	config.keepOpen = o.KeepOpen
-	config.muxEnabled = o.MuxTunnel
 
 	if err := firstInit(config); err != nil {
 		return nil, err
@@ -511,9 +507,6 @@ func deriveP2PSession(config *AppNetcatConfig) error {
 			config.MQTTHelloPayload.SetControlValue("cs", "ss")
 		} else {
 			config.MQTTHelloPayload.SetControlValue("cs", "tls")
-		}
-		if isLocalMuxMode(config) {
-			config.MQTTHelloPayload.SetControlValue("mux", "1")
 		}
 	} else {
 		config.MQTTHelloPayload.SetControlValue("cs", "plain")
