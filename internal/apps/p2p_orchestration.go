@@ -124,6 +124,10 @@ type P2PSessionOptions struct {
 	StatusSink     P2PStatusSink
 	Logger         *log.Logger
 	LogWriter      io.Writer
+	// NewSignal 每次拨号尝试供给一个信令会话（会合段与穿透段共用，
+	// 随尝试关闭）；nil 时走生产行为——会合入口自建真 MQTT 会话、
+	// 穿透段主循环自建。测试注入回环 adapter 即可进程内驱动全链。
+	NewSignal func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error)
 
 	// HandleConnection 把协商连接交付宿主应用层（内置应用/stdio）。
 	HandleConnection func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int
@@ -265,9 +269,18 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 	var salt string
 	var signal easyp2p.SignalingSession
 
+	// 注入的信令源（如回环 hub adapter）：供给本次拨号尝试全程使用，
+	// 会合入口与穿透主循环共用（nil 注入 = 生产行为自建真 MQTT）。
+	if opts.NewSignal != nil {
+		signal, err = opts.NewSignal(opts.Ctx, opts.LogWriter)
+		if err != nil {
+			return "", nil, fmt.Errorf("signal source: %w", err)
+		}
+	}
+
 	if opts.WaitRendezvous {
 		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-		salt, signal, err = easyp2p.MqttWaitSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, 30*time.Minute, opts.LogWriter)
+		salt, signal, err = easyp2p.MqttWaitSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, 30*time.Minute, opts.LogWriter, signal)
 		if err != nil {
 			return "", nil, fmt.Errorf("mqtt-wait: %v", err)
 		}
@@ -275,7 +288,7 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 
 	if opts.SendHello {
 		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-		salt, signal, err = easyp2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter)
+		salt, signal, err = easyp2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter, signal)
 		if err != nil {
 			return "", nil, fmt.Errorf("mqtt-hello: %v", err)
 		}

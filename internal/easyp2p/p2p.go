@@ -2137,18 +2137,31 @@ func auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 // MqttWaitSession 会合等待形态：在 wait 主题上等对端的 SYN@salt 并回复
 // ACK@salt；返回对端 salt（后续单对 topic 的原料）与保持打开的信令会话。
-func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer) (string, SignalingSession, error) {
+//
+// signal 是信令 seam 的注入点（镜像 EasyP2PMPOptions.Signal 契约）：nil 时
+// 自建真 MQTT 会话，失败即关、成功随返回值移交调用方；非 nil 时归调用方
+// 所有，本函数无论成败都不关闭——测试以回环 adapter 注入即可驱动整段
+// SYN@/ACK@ 协议。
+//
+// 上游: apps/p2p_orchestration.go · ensureSignalingReady（会合编排）
+// 下游: mQTT_SecureExchangeWithSession / mqttSecurePublishWithSession
+// 不变量: 返回的信令会话保持打开；自建会话在任一失败路径必须关闭
+func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout time.Duration, logWriter io.Writer, signal SignalingSession) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
-	clientID := mQTT_GenerateClientID(topicDesc_Signal, sessionUid, 0)
 	logger := termout.NewLog(logWriter, "[MQTT] ")
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Waiting for event on topic: %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
-	signal, err := newMQTTSignalSessionFromSettings(ctx, clientID, localIP, logWriter)
-	if err != nil {
-		return "", nil, err
+	ownsSignal := signal == nil
+	if ownsSignal {
+		clientID := mQTT_GenerateClientID(topicDesc_Signal, sessionUid, 0)
+		var err error
+		signal, err = newMQTTSignalSessionFromSettings(ctx, clientID, localIP, logWriter)
+		if err != nil {
+			return "", nil, err
+		}
 	}
 
 	expectMsgPrefix := "SYN@"
@@ -2161,13 +2174,19 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 
 	recvData, srvIndex, err := mQTT_SecureExchangeWithSession(ctx, signal, eXMODE_waitOnly, "", topicSalt, sessionUid, timeout, filterSYN)
 	if err != nil {
-		signal.Close()
+		if ownsSignal {
+			signal.Close()
+		}
 		return "", nil, err
 	}
-	brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
-	logger.Printf("Received event: %s, (via %s)\n", string(recvData), brokerServer)
+	if srvIndex >= 0 && srvIndex < len(settings.MQTTBrokerServers) {
+		brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
+		logger.Printf("Received event: %s, (via %s)\n", string(recvData), brokerServer)
+	}
 	if !strings.HasPrefix(recvData, "SYN@") {
-		signal.Close()
+		if ownsSignal {
+			signal.Close()
+		}
 		return "", nil, fmt.Errorf("not the expected message")
 	}
 	tid := strings.TrimPrefix(recvData, "SYN@")
@@ -2176,7 +2195,9 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 	logger.Printf("Publishing ACK for message(%s) on topic: %s across %d servers\n", recvData, topic, len(settings.MQTTBrokerServers))
 	_, err = mqttSecurePublishWithSession(ctx, signal, msgACK, topicSalt, sessionUid, 15*time.Second, srvIndex)
 	if err != nil {
-		signal.Close()
+		if ownsSignal {
+			signal.Close()
+		}
 		return "", nil, err
 	}
 
@@ -2290,23 +2311,37 @@ func HelloPayloadFromString(topicSalt string) HelloPayload {
 
 // MQTTHelloSession 会合发起形态：生成随机 salt 附带 hello 载荷，在 wait
 // 主题发布 SYN@salt 并等待 ACK@salt；返回 salt 与保持打开的信令会话。
-func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer) (string, SignalingSession, error) {
+//
+// signal 是信令 seam 的注入点（契约同 MqttWaitSession）：nil 时自建真
+// MQTT 会话，失败即关、成功随返回值移交调用方；非 nil 时归调用方所有，
+// 本函数无论成败都不关闭。
+//
+// 上游: apps/p2p_orchestration.go · ensureSignalingReady（会合编排）
+// 下游: mQTT_SecureExchangeWithSession
+// 不变量: 返回的信令会话保持打开；自建会话在任一失败路径必须关闭
+func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer, signal SignalingSession) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
-	clientID := mQTT_GenerateClientID(topicDesc_Signal, sessionUid, 0)
 	logger := termout.NewLog(logWriter, "[MQTT] ")
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Pushing Hello to topic %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
-	signal, err := newMQTTSignalSessionFromSettings(ctx, clientID, localIP, logWriter)
-	if err != nil {
-		return "", nil, err
+	ownsSignal := signal == nil
+	if ownsSignal {
+		clientID := mQTT_GenerateClientID(topicDesc_Signal, sessionUid, 0)
+		var err error
+		signal, err = newMQTTSignalSessionFromSettings(ctx, clientID, localIP, logWriter)
+		if err != nil {
+			return "", nil, err
+		}
 	}
 
 	tid, err := secure.GenerateSecureRandomString(10)
 	if err != nil {
-		signal.Close()
+		if ownsSignal {
+			signal.Close()
+		}
 		return "", nil, fmt.Errorf("generate salt failed: %v", err)
 	}
 	tid += helloPayload.String()
@@ -2322,16 +2357,22 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 
 	recvData, srvIndex, err := mQTT_SecureExchangeWithSession(ctx, signal, eXMODE_mutual, msgSYN, topicSalt, sessionUid, timeout, filterACK)
 	if err != nil {
-		signal.Close()
+		if ownsSignal {
+			signal.Close()
+		}
 		return "", nil, err
 	}
 	if recvData != msgACK {
-		signal.Close()
+		if ownsSignal {
+			signal.Close()
+		}
 		return "", nil, fmt.Errorf("not the expected message")
 	}
 
-	brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
-	logger.Printf("Hello operation completed (via %s). tid: %s\n", brokerServer, tid)
+	if srvIndex >= 0 && srvIndex < len(settings.MQTTBrokerServers) {
+		brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
+		logger.Printf("Hello operation completed (via %s). tid: %s\n", brokerServer, tid)
+	}
 	return tid, signal, nil
 }
 

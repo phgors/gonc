@@ -10,11 +10,13 @@ import (
 	"io"
 	"log"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 	pionstun "github.com/pion/stun/v3"
 )
 
@@ -171,6 +173,141 @@ func TestP2PSessionOverLoopbackSignal(t *testing.T) {
 	}
 
 	echo := []byte("pong")
+	if _, err := nB.Write(echo); err != nil {
+		t.Fatalf("B write: %v", err)
+	}
+	buf2 := make([]byte, len(echo))
+	if _, err := io.ReadFull(nA, buf2); err != nil {
+		t.Fatalf("A read: %v", err)
+	}
+	if string(buf2) != string(echo) {
+		t.Fatalf("B→A payload mismatch: %q", buf2)
+	}
+}
+
+// startLoopbackS5S 在真回环 TCP 上起一个 :s5s 服务端（每连接一会话），
+// 返回地址与「中继控制连接关闭」信号——拨号直穿成功后未用中继被清理
+// 时，对应服务端会话结束即发信号。
+func startLoopbackS5S(t *testing.T) (host, port string, relayGone chan struct{}) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback s5s: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	gone := make(chan struct{}, 8)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				App_s5s_main_withconfig(c, [32]byte{}, newS5STestConfig(),
+					termout.NewProgressStats(), termout.NewProgressStats())
+				gone <- struct{}{}
+			}(conn)
+		}
+	}()
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	return "127.0.0.1", strconv.Itoa(tcpAddr.Port), gone
+}
+
+// TestDialP2PFullChainOverLoopbackSignal 会合 seam 贯通后的全链特征化：
+// dialP2P 经回环 hub 跑通 会合（SYN@/ACK@/salt/cs）→ 穿透（规划器问答 +
+// TCP 执行器）→ 安全协商（hello 载荷携带的 cs=ss 意图）→ 双向字节互传；
+// 双端各配一个进程内 SOCKS5 中继，直穿成功后未用中继必须被清理
+//（服务端会话结束信号钉死）。
+func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
+	stunTCP, stunUDP := startFakeSTUNResponder(t)
+
+	settings := easyp2p.DefaultSessionSettings()
+	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
+	ctx, cancel := context.WithTimeout(
+		easyp2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
+	defer cancel()
+
+	relayHost, relayPort, relayGone := startLoopbackS5S(t)
+	relayCfg := &ProxyClientConfig{
+		Prot:       "socks5",
+		Network:    "tcp",
+		ServerHost: relayHost,
+		ServerPort: relayPort,
+		Logger:     log.New(io.Discard, "", 0),
+	}
+
+	hub := easyp2p.NewLoopbackSignalHub()
+	newSignal := func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error) {
+		return hub.NewSession(ctx, io.Discard)
+	}
+	baseOpts := func() *P2PSessionOptions {
+		return &P2PSessionOptions{
+			Ctx:     ctx,
+			Network: "tcp",
+			// 中继回退形态（--relay-fallback 同款）：先直连探测后中继
+			// 两轮合并；直穿成功后中继未用必须被清理。
+			SessionKey:    "fullchain-characterization",
+			RelayConfig:   relayCfg,
+			FallbackRelay: true,
+			NegotiationCfg: secure.NewNegotiationConfig(),
+			Logger:         log.New(io.Discard, "", 0),
+			LogWriter:      io.Discard,
+			NewSignal:      newSignal,
+		}
+	}
+	optsA := baseOpts()
+	optsA.WaitRendezvous = true
+	optsB := baseOpts()
+	optsB.SendHello = true
+	optsB.ShadowStream = true // 与其广播的 cs=ss 保持同一决策（constructors 的对齐契约）
+	optsB.HelloPayload = easyp2p.HelloPayload{Control: []string{"cs=ss"}}
+
+	type outcome struct {
+		conn *secure.NegotiatedConn
+		err  error
+	}
+	chA, chB := make(chan outcome, 1), make(chan outcome, 1)
+	go func() { c, e := dialP2P(optsA); chA <- outcome{c, e} }()
+	go func() { c, e := dialP2P(optsB); chB <- outcome{c, e} }()
+
+	resA, resB := <-chA, <-chB
+	if resA.err != nil {
+		t.Fatalf("wait-side dialP2P: %v", resA.err)
+	}
+	if resB.err != nil {
+		t.Fatalf("hello-side dialP2P: %v", resB.err)
+	}
+	nA, nB := resA.conn, resB.conn
+	defer nA.Close()
+	defer nB.Close()
+
+	// 直穿成功：双端各自的未用中继（SOCKS5 控制连接）必须已被清理。
+	for i := 0; i < 2; i++ {
+		select {
+		case <-relayGone:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("未用中继第 %d 条控制连接未被清理", i+1)
+		}
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	nA.SetDeadline(deadline)
+	nB.SetDeadline(deadline)
+
+	payload := []byte("fullchain over loopback rendezvous")
+	if _, err := nA.Write(payload); err != nil {
+		t.Fatalf("A write: %v", err)
+	}
+	buf := make([]byte, len(payload))
+	if _, err := io.ReadFull(nB, buf); err != nil {
+		t.Fatalf("B read: %v", err)
+	}
+	if string(buf) != string(payload) {
+		t.Fatalf("A→B payload mismatch: %q", buf)
+	}
+
+	echo := []byte("ack")
 	if _, err := nB.Write(echo); err != nil {
 		t.Fatalf("B write: %v", err)
 	}
