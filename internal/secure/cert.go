@@ -53,8 +53,8 @@ func ReadPSKFile(filepath string) (string, error) {
 	return "", nil // 空文件返回空字符串
 }
 
-// DeriveECDSAPrivateKey 从预共享密钥（PSK）派生出一个 ECDSA 私钥（secp256r1）
-func DeriveECDSAPrivateKey(psk string) (*ecdsa.PrivateKey, error) {
+// deriveECDSAPrivateKey 从预共享密钥（PSK）派生出一个 ECDSA 私钥（secp256r1）
+func deriveECDSAPrivateKey(psk string) (*ecdsa.PrivateKey, error) {
 	curve := elliptic.P256()
 
 	// 用 HMAC 生成一个与曲线阶相适配的整数
@@ -76,10 +76,10 @@ func DeriveECDSAPrivateKey(psk string) (*ecdsa.PrivateKey, error) {
 	return priv, nil
 }
 
-// VerifyPeerCertificateByPSK 构造 TLS/DTLS 的对端证书校验函数：用 PSK
+// verifyPeerCertificateByPSK 构造 TLS/DTLS 的对端证书校验函数：用 PSK
 // 派生出期望的 ECDSA 公钥，与对端证书公钥比对——一致即证明对端持有
 // 同一 PSK（防中间人）。
-func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
+func verifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 	return func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 		if len(rawCerts) == 0 {
 			return errors.New("no server certificate provided")
@@ -92,7 +92,7 @@ func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChai
 		}
 
 		// 根据 PSK 派生 ECDSA 私钥
-		priv, err := DeriveECDSAPrivateKey(psk)
+		priv, err := deriveECDSAPrivateKey(psk)
 		if err != nil {
 			return err
 		}
@@ -108,14 +108,14 @@ func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChai
 	}
 }
 
-// GenerateECDSACACertificate 生成自签名 ECDSA CA 证书；psk 非空时私钥
+// generateECDSACACertificate 生成自签名 ECDSA CA 证书；psk 非空时私钥
 // 从 PSK 派生（配合 PSK 互验），否则随机生成。
-func GenerateECDSACACertificate(CN, psk string) ([]byte, []byte, error) {
+func generateECDSACACertificate(CN, psk string) ([]byte, []byte, error) {
 	var privateKey *ecdsa.PrivateKey
 	var err error
 	// 生成 ECDSA 密钥对
 	if psk != "" {
-		privateKey, err = DeriveECDSAPrivateKey(psk)
+		privateKey, err = deriveECDSAPrivateKey(psk)
 	} else {
 		privateKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
@@ -161,7 +161,7 @@ func GenerateECDSACACertificate(CN, psk string) ([]byte, []byte, error) {
 // GenerateECDSACertificate 以 ECDSA CA（psk 可派生）自签一张服务端证书，
 // leaf 复用 CA 私钥，返回可直接用于 TLS 的证书对。
 func GenerateECDSACertificate(sni, psk string) (*tls.Certificate, error) {
-	caData, caKeyData, err := GenerateECDSACACertificate("Root CA", psk)
+	caData, caKeyData, err := generateECDSACACertificate("Root CA", psk)
 	if err != nil {
 		return nil, err
 	}

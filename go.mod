@@ -7,7 +7,6 @@ require (
 	github.com/mdp/qrterminal/v3 v3.2.1
 	github.com/pion/dtls/v3 v3.1.5
 	github.com/pion/stun/v3 v3.1.6
-	github.com/pkg/errors v0.9.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
 	github.com/xtaci/kcp-go/v5 v5.6.72
@@ -23,6 +22,7 @@ require (
 	github.com/klauspost/reedsolomon v1.12.6 // indirect
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/transport/v4 v4.0.2 // indirect
+	github.com/pkg/errors v0.9.1 // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	golang.org/x/net v0.56.0 // indirect

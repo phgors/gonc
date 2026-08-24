@@ -42,11 +42,11 @@ func putBuffer(b []byte) {
 	bufPool.Put(b)
 }
 
-// --- SecureStreamConn ---
+// --- secureStreamConn ---
 
-// SecureStreamConn 是 ss 形态的流式加密连接（AES-256-CTR）：首写前置
+// secureStreamConn 是 ss 形态的流式加密连接（AES-256-CTR）：首写前置
 // IV、此后密钥流连续加密；首读先取对端 IV 再连续解密。
-type SecureStreamConn struct {
+type secureStreamConn struct {
 	conn net.Conn
 
 	writeOnce sync.Once
@@ -61,21 +61,21 @@ type SecureStreamConn struct {
 	bufIV [ivSize]byte
 }
 
-// NewSecureStreamConn 构造流式加密连接（密钥须为 32 字节 AES-256）。
-func NewSecureStreamConn(conn net.Conn, key [32]byte) (*SecureStreamConn, error) {
+// newSecureStreamConn 构造流式加密连接（密钥须为 32 字节 AES-256）。
+func newSecureStreamConn(conn net.Conn, key [32]byte) (*secureStreamConn, error) {
 	// 提前初始化 Block，因为 Key 是不变的
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
 	}
-	return &SecureStreamConn{
+	return &secureStreamConn{
 		conn:  conn,
 		block: block,
 	}, nil
 }
 
 // Write 加密并发送：首次写发送 IV+密文，之后仅密文（密钥流连续）。
-func (s *SecureStreamConn) Write(p []byte) (int, error) {
+func (s *secureStreamConn) Write(p []byte) (int, error) {
 	var err error
 	var firstWrite bool
 
@@ -121,7 +121,7 @@ func (s *SecureStreamConn) Write(p []byte) (int, error) {
 }
 
 // writeFull 循环写直到全部发出（应对底层连接的部分写）。
-func (s *SecureStreamConn) writeFull(data []byte) (int, error) {
+func (s *secureStreamConn) writeFull(data []byte) (int, error) {
 	total := 0
 	for total < len(data) {
 		n, err := s.conn.Write(data[total:])
@@ -134,7 +134,7 @@ func (s *SecureStreamConn) writeFull(data []byte) (int, error) {
 }
 
 // Read 读取并解密：首次读先取 16 字节 IV 初始化解密流，之后原地解密。
-func (s *SecureStreamConn) Read(p []byte) (int, error) {
+func (s *secureStreamConn) Read(p []byte) (int, error) {
 	var err error
 	s.readOnce.Do(func() {
 		// 优化：直接读取到内部数组，无堆分配
@@ -156,11 +156,11 @@ func (s *SecureStreamConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *SecureStreamConn) Close() error {
+func (s *secureStreamConn) Close() error {
 	return s.conn.Close()
 }
 
-func (s *SecureStreamConn) CloseWrite() error {
+func (s *secureStreamConn) CloseWrite() error {
 	type closeWriter interface {
 		CloseWrite() error
 	}
@@ -170,11 +170,11 @@ func (s *SecureStreamConn) CloseWrite() error {
 	return errors.New("CloseWrite not supported")
 }
 
-func (s *SecureStreamConn) LocalAddr() net.Addr                { return s.conn.LocalAddr() }
-func (s *SecureStreamConn) RemoteAddr() net.Addr               { return s.conn.RemoteAddr() }
-func (s *SecureStreamConn) SetDeadline(t time.Time) error      { return s.conn.SetDeadline(t) }
-func (s *SecureStreamConn) SetReadDeadline(t time.Time) error  { return s.conn.SetReadDeadline(t) }
-func (s *SecureStreamConn) SetWriteDeadline(t time.Time) error { return s.conn.SetWriteDeadline(t) }
+func (s *secureStreamConn) LocalAddr() net.Addr                { return s.conn.LocalAddr() }
+func (s *secureStreamConn) RemoteAddr() net.Addr               { return s.conn.RemoteAddr() }
+func (s *secureStreamConn) SetDeadline(t time.Time) error      { return s.conn.SetDeadline(t) }
+func (s *secureStreamConn) SetReadDeadline(t time.Time) error  { return s.conn.SetReadDeadline(t) }
+func (s *secureStreamConn) SetWriteDeadline(t time.Time) error { return s.conn.SetWriteDeadline(t) }
 
 // --- SecurePacketConn ---
 

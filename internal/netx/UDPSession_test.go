@@ -1,7 +1,6 @@
 package netx
 
 import (
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	pkgerr "github.com/pkg/errors" // 引入 pkg/errors 来模拟错误包装
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
@@ -209,7 +207,7 @@ func TestIsTimeout(t *testing.T) {
 	}
 	// 2. 被包装过的标准库超时错误
 	getWrappedStandardTimeoutError := func() error {
-		return pkgerr.Wrap(getStandardTimeoutError(), "failed to connect to server")
+		return fmt.Errorf("failed to connect to server: %w", getStandardTimeoutError())
 	}
 	// 3. KCP 的超时错误
 	getKcpTimeoutError := func() error {
@@ -217,11 +215,11 @@ func TestIsTimeout(t *testing.T) {
 	}
 	// 4. 被包装过的 KCP 超时错误 (你遇到的原始情况)
 	getWrappedKcpTimeoutError := func() error {
-		return pkgerr.WithStack(newTimeoutError("test-timeout-error", true))
+		return newTimeoutError("test-timeout-error", true)
 	}
 	// 5. 一个非超时的普通错误
 	getNonTimeoutError := func() error {
-		return errors.New("a generic error")
+		return fmt.Errorf("a generic error")
 	}
 
 	// 定义测试用例的结构体

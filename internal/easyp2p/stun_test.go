@@ -185,9 +185,11 @@ func TestNATDiscoveryContextCancellationPropagates(t *testing.T) {
 }
 
 func TestStunOne(t *testing.T) {
+	// 真公网探测的手动验证面：无外联环境显式 skip（原为静默 return，永绿假象）
 	timeout := 3 * time.Second
 	results, err := getPublicIPsContext(context.Background(), "udp4", ":20000", timeout, nil)
 	if err != nil {
+		t.Skipf("real-network STUN probe failed (expected offline): %v", err)
 		return
 	}
 	if len(results) == 0 {
@@ -210,7 +212,7 @@ func TestStunN(t *testing.T) {
 	networkList := strings.Split("tcp6,tcp4,udp4", ",")
 	allResults, err := getNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
 	if err != nil {
-		fmt.Println("failed: ", err)
+		t.Skipf("real-network STUN probe failed (expected offline): %v", err)
 		return
 	}
 
@@ -358,7 +360,7 @@ func TestAnalyzeRealSTUNResults(t *testing.T) {
 	networkList := strings.Split("tcp6,tcp4,udp4", ",")
 	allResults, err := getNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
 	if err != nil {
-		fmt.Println("failed: ", err)
+		t.Skipf("real-network STUN probe failed (expected offline): %v", err)
 		return
 	}
 	analyzed := analyzeSTUNResults(allResults)

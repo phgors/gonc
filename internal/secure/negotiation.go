@@ -35,7 +35,6 @@ type NegotiationConfig struct {
 	InsecureSkipVerify        bool              // 跳过对端证书校验（自签场景）
 	KcpWithUDP                bool              // UDP 承载时叠加 KCP 会话
 	KcpEncryption             bool              //是否开启kcp加密
-	FramedTCP                 bool              // TCP 叠加长度帧层（可优雅关闭）
 	Key                       string            // 密钥材料（语义由 KeyType 决定）
 	KeyType                   string            // ECDHE or PSK
 	ErrorOnFailKeyingMaterial bool              //如果keyingMaterial异常，协商要报错
@@ -86,7 +85,6 @@ type NegotiatedConn struct {
 	connStack            []string   // 各层名称（tls/dtls/ss/kcp/framed…）
 	connLayers           []net.Conn // 自顶层到原始连接的全部层
 	IsUDP                bool
-	IsFramed             bool
 	WithKCP              bool
 	OnClose              func()
 }
@@ -184,7 +182,7 @@ func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
 // 包装），TCP 视需要叠加长度帧层；产出以 topLayer 为出口的 NegotiatedConn。
 //
 // 上游: easyp2p.p2pSecureNegotiation（P2P 协商）与独立监听/拨号形态
-// 下游: doTLS / doDTLS / NewSecureStreamConn·NewSecurePacketConn（ss/dss）→
+// 下游: doTLS / doDTLS / newSecureStreamConn·NewSecurePacketConn（ss/dss）→
 //
 //	doKCP / netx.BoundUDPConn / netx.FramedConn
 //
@@ -258,7 +256,7 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 		case "ECDHE":
 			copy(keyingMaterial[:], []byte(cfg.Key))
 		case "PSK":
-			k, err := DerivePSK(cfg.Key)
+			k, err := derivePSK(cfg.Key)
 			if err != nil {
 				return nil, fmt.Errorf("failed to derive key for secure stream: %w", err)
 			}
@@ -275,7 +273,7 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 			nconn.connLayers = append([]net.Conn{connss}, nconn.connLayers...)
 			logger.Printf("%sCommunication(Datagram) is encrypted(%s) with AES.\n", cfg.Label, cfg.KeyType)
 		} else {
-			connss, err := NewSecureStreamConn(nconn.connLayers[0], keyingMaterial)
+			connss, err := newSecureStreamConn(nconn.connLayers[0], keyingMaterial)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create secure stream connection: %w", err)
 			}
@@ -300,7 +298,7 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 				return nil, fmt.Errorf("failed to establish KCP session: %w", err)
 			}
 			if cfg.KcpEncryption {
-				k, err := DerivePSK(cfg.Key)
+				k, err := derivePSK(cfg.Key)
 				if err != nil {
 					return nil, fmt.Errorf("failed to derive key for keyingMaterial: %w", err)
 				}
@@ -331,17 +329,6 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 				}
 				nconn.connLayers = append([]net.Conn{buconn}, nconn.connLayers...)
 			}
-		}
-	} else {
-		if cfg.FramedTCP {
-			framedConn := netx.NewFramedConnWithOptions(
-				nconn.connLayers[0],
-				nconn.connLayers[0],
-				netx.FramedConnOptions{DisableGracefulClose: cfg.DisableGracefulClose},
-			)
-			nconn.connLayers = append([]net.Conn{framedConn}, nconn.connLayers...)
-			connStack = append(connStack, "framed")
-			nconn.IsFramed = true
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -406,7 +393,7 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 		tlsConfig.Certificates = config.Certs
 		if config.Key != "" && config.KeyType == "PSK" {
 			tlsConfig.ClientAuth = tls.RequireAnyClientCert
-			tlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			tlsConfig.VerifyPeerCertificate = verifyPeerCertificateByPSK(config.Key)
 			logger.Printf("%sPerforming TLS-S handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming TLS-S handshake...\n", config.Label)
@@ -416,7 +403,7 @@ func doTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, storeK
 		tlsConfig.ServerName = config.TlsSNI
 		if config.Key != "" && config.KeyType == "PSK" {
 			tlsConfig.Certificates = certs
-			tlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			tlsConfig.VerifyPeerCertificate = verifyPeerCertificateByPSK(config.Key)
 			logger.Printf("%sPerforming TLS-C handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming TLS-C handshake...\n", config.Label)
@@ -484,7 +471,7 @@ func doDTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, store
 		dtlsConfig.Certificates = config.Certs
 		if config.Key != "" && config.KeyType == "PSK" {
 			dtlsConfig.ClientAuth = dtls.RequireAnyClientCert
-			dtlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			dtlsConfig.VerifyPeerCertificate = verifyPeerCertificateByPSK(config.Key)
 			logger.Printf("%sPerforming DTLS-S handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming DTLS-S handshake...\n", config.Label)
@@ -494,7 +481,7 @@ func doDTLS(ctx context.Context, config *NegotiationConfig, conn net.Conn, store
 		dtlsConfig.ServerName = config.TlsSNI
 		if config.Key != "" && config.KeyType == "PSK" {
 			dtlsConfig.Certificates = config.Certs
-			dtlsConfig.VerifyPeerCertificate = VerifyPeerCertificateByPSK(config.Key)
+			dtlsConfig.VerifyPeerCertificate = verifyPeerCertificateByPSK(config.Key)
 			logger.Printf("%sPerforming DTLS-C handshake (PSK-based mutual authentication)...\n", config.Label)
 		} else {
 			logger.Printf("%sPerforming DTLS-C handshake...\n", config.Label)

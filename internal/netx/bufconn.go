@@ -2,7 +2,6 @@ package netx
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -21,58 +20,12 @@ func (c *BufferedConn) Read(p []byte) (n int, err error) {
 	return c.Reader.Read(p)
 }
 
-// CloseWrite 半关闭底层连接（不支持时报错）。
-func (c *BufferedConn) CloseWrite() error {
-	type closeWriter interface {
-		CloseWrite() error
-	}
-	if cw, ok := c.Conn.(closeWriter); ok {
-		return cw.CloseWrite()
-	}
-	return errors.New("CloseWrite not supported")
-}
-
 // NewBufferedConn 创建一个新的带缓冲连接
 func NewBufferedConn(c net.Conn) *BufferedConn {
 	return &BufferedConn{
 		Conn:   c,
 		Reader: bufio.NewReader(c),
 	}
-}
-
-// DiscardAndUnwrap 返回原始的 net.Conn，但会先处理掉缓冲区里剩余的数据
-// 注意：一旦调用这个，bufConn 就不能再用了
-func (bc *BufferedConn) DiscardAndUnwrap() net.Conn {
-	// 检查缓冲区里还有多少没读的数据
-	buffered := bc.Reader.Buffered()
-	if buffered > 0 {
-		// 如果有剩余数据，我们需要把这些数据和原始 conn 组合起来
-		// 创建一个 MultiReader：先读剩余的字节，读完后再读 conn
-		leftover, _ := bc.Reader.Peek(buffered) // 拿出剩余数据
-		// 注意：这里需要把 leftover 复制一份，因为 buffer 可能会被重用或回收
-		leftoverCopy := make([]byte, len(leftover))
-		copy(leftoverCopy, leftover)
-
-		// 返回一个新的组合连接
-		return &prefixConn{
-			Conn:   bc.Conn,
-			reader: io.MultiReader(bytes.NewReader(leftoverCopy), bc.Conn),
-		}
-	}
-
-	// 如果缓冲区是空的，直接返回原始连接
-	return bc.Conn
-}
-
-// prefixConn 包装 net.Conn，但在读取时先读前缀数据
-type prefixConn struct {
-	net.Conn
-	reader io.Reader
-}
-
-// Read 先读前缀数据，读完再透传底层连接。
-func (c *prefixConn) Read(p []byte) (n int, err error) {
-	return c.reader.Read(p)
 }
 
 // ReadString 逐字节读取直到分隔符（含）或 EOF，超过 maxLen 报错。

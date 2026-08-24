@@ -43,8 +43,8 @@ type MuxSessionConfig struct {
 	SessionConn net.Conn
 }
 
-// ChanError 是 streamCopy 回传的错误及其方向编号。
-type ChanError struct {
+// chanError 是 streamCopy 回传的错误及其方向编号。
+type chanError struct {
 	id  int
 	err error
 }
@@ -117,7 +117,7 @@ func (s *streamWrapper) RemoteAddr() net.Addr {
 }
 
 // streamCopy 单向拷贝：结束后对支持半关闭的一端收尾，并回传方向编号与错误。
-func streamCopy(dst io.WriteCloser, src io.Reader, errCh chan<- ChanError, id int) {
+func streamCopy(dst io.WriteCloser, src io.Reader, errCh chan<- chanError, id int) {
 	type closeWriter interface {
 		CloseWrite() error
 	}
@@ -125,13 +125,13 @@ func streamCopy(dst io.WriteCloser, src io.Reader, errCh chan<- ChanError, id in
 	if tcpConn, ok := dst.(closeWriter); ok {
 		tcpConn.CloseWrite()
 	}
-	errCh <- ChanError{id: id, err: err}
+	errCh <- chanError{id: id, err: err}
 }
 
 // bidirectionalCopy 双向桥接：任一方向结束即给另一方向 30 秒收尾窗口
 // （半关闭语义下常能无感排空），随后整体结束。
 func bidirectionalCopy(local io.ReadWriteCloser, stream io.ReadWriteCloser) {
-	errCh := make(chan ChanError, 2)
+	errCh := make(chan chanError, 2)
 	go streamCopy(stream, local, errCh, 1)
 	go streamCopy(local, stream, errCh, 2)
 	<-errCh // 等第一个方向结束

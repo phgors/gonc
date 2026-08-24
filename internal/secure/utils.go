@@ -105,8 +105,8 @@ func IsWeakPassword(password string) bool {
 	return false
 }
 
-// DerivePSK 以 HKDF-SHA256 从口令派生 32 字节密钥（固定域盐）。
-func DerivePSK(password string) ([]byte, error) {
+// derivePSK 以 HKDF-SHA256 从口令派生 32 字节密钥（固定域盐）。
+func derivePSK(password string) ([]byte, error) {
 	salt := []byte("gonc-psk-salt")
 	hkdf := hkdf.New(sha256.New, []byte(password), salt, nil)
 

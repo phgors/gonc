@@ -16,9 +16,9 @@ import (
 
 // 定义动作常量
 const (
-	ActionNone  = 0
-	ActionDeny  = 1 // 拒绝
-	ActionAllow = 2 // 允许 (例外)
+	actionNone  = 0
+	actionDeny  = 1 // 拒绝
+	actionAllow = 2 // 允许 (例外)
 )
 
 // ============================================================================
@@ -70,17 +70,17 @@ func (t *radixTree) Insert(ipNet *net.IPNet, action int) {
 
 // Match 检查一个 IP 地址匹配到的动作。
 // 采用最长前缀匹配 (Longest Prefix Match) 原则。
-// 返回: ActionNone, ActionDeny, 或 ActionAllow
+// 返回: actionNone, actionDeny, 或 actionAllow
 func (t *radixTree) Match(ip net.IP) int {
 	node := t.root
-	lastMatchAction := ActionNone
+	lastMatchAction := actionNone
 
 	// IP 地址的总位数 (IPv4 是 32, IPv6 是 128)
 	totalBits := len(ip) * 8
 	for i := 0; i < totalBits; i++ {
 		// 如果当前节点有一个规则动作，记录它。
 		// 我们继续向下遍历以寻找更长（更具体）的匹配。
-		if node.action != ActionNone {
+		if node.action != actionNone {
 			lastMatchAction = node.action
 		}
 
@@ -97,7 +97,7 @@ func (t *radixTree) Match(ip net.IP) int {
 		}
 	}
 	// 检查最后一个节点是否有动作 (例如 /32 或 /128 的精确匹配)
-	if node.action != ActionNone {
+	if node.action != actionNone {
 		lastMatchAction = node.action
 	}
 	return lastMatchAction
@@ -435,10 +435,10 @@ func (a *ACL) shouldDeny(address string, direction string) bool {
 		}
 
 		// deny_inbound 中的 ! 例外已由 LPM 体现在 denyAction 中。
-		if denyAction == ActionDeny {
+		if denyAction == actionDeny {
 			return true
 		}
-		return a.inboundAllowEnabled && allowAction != ActionAllow
+		return a.inboundAllowEnabled && allowAction != actionAllow
 
 	} else if direction == "outbound" {
 		// 首先，尝试将地址解析为 IP
@@ -450,7 +450,7 @@ func (a *ACL) shouldDeny(address string, direction string) bool {
 			} else {
 				action = a.outboundIPv6.Match(ip)
 			}
-			return action == ActionDeny
+			return action == actionDeny
 		}
 
 		// 如果不是有效的 IP 地址，则假定为域名并根据域名规则进行检查
@@ -560,9 +560,9 @@ func LoadACL(path string) (*ACL, error) {
 		}
 
 		// 确定当前规则的动作
-		action := ActionDeny
+		action := actionDeny
 		if isException {
-			action = ActionAllow
+			action = actionAllow
 		}
 
 		// parseIPNet 是一个辅助函数，用于解析 IP/CIDR
@@ -608,13 +608,13 @@ func LoadACL(path string) (*ACL, error) {
 			}
 			if ipv4 := ipNet.IP.To4(); ipv4 != nil {
 				ipNet.IP = ipv4
-				acl.inboundAllowIPv4.Insert(ipNet, ActionAllow)
+				acl.inboundAllowIPv4.Insert(ipNet, actionAllow)
 			} else {
 				ipNet.IP = ipNet.IP.To16()
 				if ipNet.IP == nil {
 					return nil, fmt.Errorf("%s:%d: invalid allow_inbound IP %q", path, lineNumber, line)
 				}
-				acl.inboundAllowIPv6.Insert(ipNet, ActionAllow)
+				acl.inboundAllowIPv6.Insert(ipNet, actionAllow)
 			}
 
 		case "deny_outbound":

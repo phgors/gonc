@@ -1,6 +1,7 @@
 # arch-deepening · 架构深化战役
 
-Status: in-progress
+Status: done
+Completed: 2026-08-24（七票全部落地，ADR 0010 入册）
 Created: 2026-08-24（架构扫描报告 architecture-review-20260824-152713.html，七候选全数采纳）
 
 ## 目标

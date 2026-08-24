@@ -24,27 +24,27 @@ var bufferPool = sync.Pool{
 	},
 }
 
-// packetPool 复用 RefPacket 结构体本身
+// packetPool 复用 refPacket 结构体本身
 var packetPool = sync.Pool{
 	New: func() interface{} {
-		return &RefPacket{}
+		return &refPacket{}
 	},
 }
 
-// RefPacket 包装原始 buffer 和引用计数
-type RefPacket struct {
+// refPacket 包装原始 buffer 和引用计数
+type refPacket struct {
 	data []byte // 有效数据切片 (slice of buf)
 	buf  []byte // 原始 buffer (用于归还给 bufferPool)
 	ref  int32  // 原子计数器
 }
 
 // Retain 增加引用计数 (原子操作)
-func (p *RefPacket) Retain() {
+func (p *refPacket) Retain() {
 	atomic.AddInt32(&p.ref, 1)
 }
 
 // Release 减少引用计数，归零时回收 (原子操作)
-func (p *RefPacket) Release() {
+func (p *refPacket) Release() {
 	newRef := atomic.AddInt32(&p.ref, -1)
 	if newRef == 0 {
 		// 引用归零，回收资源
@@ -57,21 +57,21 @@ func (p *RefPacket) Release() {
 		// 回收结构体本身
 		packetPool.Put(p)
 	} else if newRef < 0 {
-		panic("RefPacket: double free or logic error")
+		panic("refPacket: double free or logic error")
 	}
 }
 
 // ============================================================================
-// 2. UDPSessionConn 定义与实现
+// 2. udpSessionConn 定义与实现
 // ============================================================================
 
-// UDPSessionConn 是 UDPSessionDialer 分发出的单远端虚拟连接：读走专属
+// udpSessionConn 是 UDPSessionDialer 分发出的单远端虚拟连接：读走专属
 // readCh（由 dialer 的 readLoop 分发），写直通共享 socket 的 WriteTo；
 // 对外呈现为普通 net.Conn。
-type UDPSessionConn struct {
+type udpSessionConn struct {
 	dialer        *UDPSessionDialer
 	remoteAddr    net.Addr
-	readCh        chan *RefPacket // 引用计数包的分发通道
+	readCh        chan *refPacket // 引用计数包的分发通道
 	closeOnce     sync.Once
 	closed        chan struct{}
 	deadlineMu    sync.RWMutex
@@ -82,7 +82,7 @@ type UDPSessionConn struct {
 }
 
 // Read 从分发通道取一包并拷贝到调用方缓冲；消费完即释放引用计数。
-func (c *UDPSessionConn) Read(b []byte) (n int, err error) {
+func (c *udpSessionConn) Read(b []byte) (n int, err error) {
 	c.deadlineMu.RLock()
 	readTimeout := c.readDeadline
 	c.deadlineMu.RUnlock()
@@ -125,7 +125,7 @@ func (c *UDPSessionConn) Read(b []byte) (n int, err error) {
 }
 
 // Write 直通共享 socket 向绑定远端发包（PacketConn 并发安全，无写循环）。
-func (c *UDPSessionConn) Write(b []byte) (n int, err error) {
+func (c *udpSessionConn) Write(b []byte) (n int, err error) {
 	c.deadlineMu.RLock()
 	writeTimeout := c.writeDeadline
 	c.deadlineMu.RUnlock()
@@ -146,7 +146,7 @@ func (c *UDPSessionConn) Write(b []byte) (n int, err error) {
 }
 
 // Close 关闭虚拟连接（不关共享 socket）并从 dialer 注销自己。
-func (c *UDPSessionConn) Close() error {
+func (c *udpSessionConn) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.closed)
 		c.dialer.removeConn(c.remoteAddr.String(), c)
@@ -156,7 +156,7 @@ func (c *UDPSessionConn) Close() error {
 }
 
 // LocalAddr 返回本连接的本地地址（共享 socket 的端口 + 拨号推导出的本端 IP）。
-func (c *UDPSessionConn) LocalAddr() net.Addr {
+func (c *udpSessionConn) LocalAddr() net.Addr {
 	listenerUDPAddr, ok := c.dialer.conn.LocalAddr().(*net.UDPAddr)
 	if !ok {
 		// 类型断言失败的兜底（net.ListenUDP 下不应发生）
@@ -177,22 +177,22 @@ func (c *UDPSessionConn) LocalAddr() net.Addr {
 	}
 }
 
-func (c *UDPSessionConn) RemoteAddr() net.Addr { return c.remoteAddr }
+func (c *udpSessionConn) RemoteAddr() net.Addr { return c.remoteAddr }
 
-func (c *UDPSessionConn) SetDeadline(t time.Time) error {
+func (c *udpSessionConn) SetDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
 	c.readDeadline = t
 	c.writeDeadline = t
 	return nil
 }
-func (c *UDPSessionConn) SetReadDeadline(t time.Time) error {
+func (c *udpSessionConn) SetReadDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
 	c.readDeadline = t
 	return nil
 }
-func (c *UDPSessionConn) SetWriteDeadline(t time.Time) error {
+func (c *udpSessionConn) SetWriteDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
 	c.writeDeadline = t
@@ -209,7 +209,7 @@ func (c *UDPSessionConn) SetWriteDeadline(t time.Time) error {
 type UDPSessionDialer struct {
 	conn              net.PacketConn
 	ownConn           bool                         // 是否拥有底层连接（Close 时随之关闭）
-	conns             map[string][]*UDPSessionConn // 源地址 → 虚拟连接（同址可多条）
+	conns             map[string][]*udpSessionConn // 源地址 → 虚拟连接（同址可多条）
 	mu                sync.RWMutex
 	maxPacketSize     int
 	closed            chan struct{}
@@ -231,7 +231,7 @@ func NewUDPSessionDialer(localUDPConn net.PacketConn, ownConn bool, maxPacketSiz
 	d := &UDPSessionDialer{
 		conn:          localUDPConn,
 		ownConn:       ownConn,
-		conns:         make(map[string][]*UDPSessionConn),
+		conns:         make(map[string][]*udpSessionConn),
 		maxPacketSize: maxPacketSize,
 		closed:        make(chan struct{}),
 		logger:        logger,
@@ -291,11 +291,11 @@ func (d *UDPSessionDialer) dialUDP(network string, remoteAddr *net.UDPAddr) (net
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	newConn := &UDPSessionConn{
+	newConn := &udpSessionConn{
 		dialer:     d,
 		remoteAddr: remoteAddr,
 		// 优化: 增大读取 Channel 缓冲区，减少丢包概率
-		readCh:  make(chan *RefPacket, 256),
+		readCh:  make(chan *refPacket, 256),
 		closed:  make(chan struct{}),
 		logger:  d.logger,
 		localIP: localIP,
@@ -397,8 +397,8 @@ func (d *UDPSessionDialer) readLoop() {
 
 		remoteAddrStr := remoteAddr.String()
 
-		// 3. 包装成 RefPacket
-		pkt := packetPool.Get().(*RefPacket)
+		// 3. 包装成 refPacket
+		pkt := packetPool.Get().(*refPacket)
 		pkt.data = buf[:n]
 		pkt.buf = buf
 		pkt.ref = 1 // 初始引用为 1 (readLoop 持有)
@@ -441,7 +441,7 @@ func (d *UDPSessionDialer) readLoop() {
 }
 
 // handleAccept 处理新连接接入
-func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *RefPacket, remoteAddrStr string) {
+func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *refPacket, remoteAddrStr string) {
 	// 检查最近关闭列表 (防止快速重连干扰)
 	d.mu.Lock()
 	if closedAt, ok := d.recentlyClosed[remoteAddrStr]; ok {
@@ -473,10 +473,10 @@ func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *RefPacket, rem
 	}
 
 	// 创建新连接
-	newAcceptedConn := &UDPSessionConn{
+	newAcceptedConn := &udpSessionConn{
 		dialer:     d,
 		remoteAddr: remoteAddr,
-		readCh:     make(chan *RefPacket, 256),
+		readCh:     make(chan *refPacket, 256),
 		closed:     make(chan struct{}),
 		logger:     d.logger,
 		localIP:    localIP,
@@ -511,7 +511,7 @@ func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *RefPacket, rem
 }
 
 // removeConn 注销一个虚拟连接并记录关闭时间（供近期关闭抑制）。
-func (d *UDPSessionDialer) removeConn(remoteAddrStr string, connToRemove *UDPSessionConn) {
+func (d *UDPSessionDialer) removeConn(remoteAddrStr string, connToRemove *udpSessionConn) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -519,7 +519,7 @@ func (d *UDPSessionDialer) removeConn(remoteAddrStr string, connToRemove *UDPSes
 		// 记录关闭时间
 		d.recentlyClosed[remoteAddrStr] = time.Now()
 
-		var updatedConns []*UDPSessionConn
+		var updatedConns []*udpSessionConn
 		for _, conn := range conns {
 			if conn != connToRemove {
 				updatedConns = append(updatedConns, conn)
@@ -568,11 +568,11 @@ func (d *UDPSessionDialer) Close() error {
 	}
 	// 清理所有活跃连接
 	d.mu.Lock()
-	var allConns []*UDPSessionConn
+	var allConns []*udpSessionConn
 	for _, conns := range d.conns {
 		allConns = append(allConns, conns...)
 	}
-	d.conns = make(map[string][]*UDPSessionConn)
+	d.conns = make(map[string][]*udpSessionConn)
 	d.mu.Unlock()
 
 	for _, conn := range allConns {
