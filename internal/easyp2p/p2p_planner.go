@@ -169,5 +169,5 @@ func planRole(info *P2PAddressInfo, roleDebug string) bool {
 	if roleDebug == "C" || roleDebug == "S" {
 		return roleDebug == "C"
 	}
-	return SelectRole(info, &P2PSessionContext{})
+	return SelectRole(info)
 }

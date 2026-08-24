@@ -303,7 +303,7 @@ func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, comman
 // ProxyClientConfigByArgs 解析 flag 风格的经典参数串为代理配置。
 func ProxyClientConfigByArgs(logWriter io.Writer, args []string) (*ProxyClientConfig, error) {
 	config := &ProxyClientConfig{
-		Logger:  termout.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
+		Logger:  termout.NewLog(logWriter, "[:x] "),
 		Network: "tcp", // 默认值
 	}
 
@@ -456,7 +456,7 @@ func ParseProxyURL(logWriter io.Writer, rawURL string) (*ProxyClientConfig, erro
 	}
 
 	config := &ProxyClientConfig{
-		Logger:  termout.NewLog(logWriter, "[:x] ", log.LstdFlags|log.Lmsgprefix),
+		Logger:  termout.NewLog(logWriter, "[:x] "),
 		Network: "tcp",
 	}
 

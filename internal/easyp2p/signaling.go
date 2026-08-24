@@ -92,7 +92,7 @@ func newSignalCore(ctx context.Context, transport signalTransport, logWriter io.
 	return &signalCore{
 		ctx:       ctx,
 		transport: transport,
-		logger:    termout.NewLog(logWriter, prefix, log.LstdFlags|log.Lmsgprefix),
+		logger:    termout.NewLog(logWriter, prefix),
 		waiters:   make(map[string]map[*signalWaiter]struct{}),
 		pending:   make(map[string]signalRecvPayload),
 	}

@@ -42,7 +42,6 @@ func startLinkTunnelOverPipe(t *testing.T, lConf string, tuneAgent func(*AppMuxC
 
 	agentCfg := &AppMuxConfig{
 		AppMode: "linkagent",
-		Engine:  "smux",
 		Logger:  log.New(io.Discard, "", 0),
 	}
 	if tuneAgent != nil {
@@ -54,7 +53,6 @@ func startLinkTunnelOverPipe(t *testing.T, lConf string, tuneAgent func(*AppMuxC
 		AppMode:        "link",
 		LinkLocalConf:  fmt.Sprintf(lConf, port),
 		LinkRemoteConf: "none",
-		Engine:         "smux",
 		Logger:         log.New(io.Discard, "", 0),
 	}
 	go App_mux_main_withconfig(entryConn, linkCfg)

@@ -29,26 +29,11 @@ type BoundUDPConn struct {
 	idleTimeout    time.Duration // 超时时间，0表示不启用
 }
 
-// NewBoundUDPConn 创建连接，remoteAddr为nil时允许任意源地址
-func NewBoundUDPConn(conn net.PacketConn, raddr string, keepOpen bool) *BoundUDPConn {
-	var remoteAddr net.Addr
-	if raddr != "" {
-		host, _, err := net.SplitHostPort(raddr)
-		if err == nil {
-			ip := net.ParseIP(host)
-			if ip != nil {
-				remoteAddr, _ = net.ResolveUDPAddr("udp", raddr)
-			} else {
-				remoteAddr = &NameUDPAddr{
-					Net:     "name",
-					Address: raddr,
-				}
-			}
-		}
-	}
+// NewBoundUDPConn 创建连接，raddr 为 nil 时允许任意源地址。
+func NewBoundUDPConn(conn net.PacketConn, raddr net.Addr, keepOpen bool) *BoundUDPConn {
 	return &BoundUDPConn{
 		conn:           conn,
-		remoteAddr:     remoteAddr,
+		remoteAddr:     raddr,
 		keepOpen:       keepOpen,
 		closeChan:      make(chan struct{}),
 		lastActiveTime: time.Now(),

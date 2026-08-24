@@ -141,9 +141,9 @@ func TestNegotiatedConnCloseCallsOnCloseOnce(t *testing.T) {
 		ctx:        connCtx,
 		cancel:     cancelConn,
 		Config:     cfg,
-		TopLayer:   local,
-		ConnStack:  []string{"tls13"},
-		ConnLayers: []net.Conn{local},
+		topLayer:   local,
+		connStack:  []string{"tls13"},
+		connLayers: []net.Conn{local},
 	}
 	callbackCount := 0
 	nconn.AddOnClose(func() {
@@ -162,14 +162,14 @@ func TestNegotiatedConnCloseCallsOnCloseOnce(t *testing.T) {
 	if nconn.OnClose != nil || nconn.ctx != nil || nconn.cancel != nil {
 		t.Fatal("close did not clear callback and internal lifecycle fields")
 	}
-	if nconn.Config != cfg || nconn.TopLayer != local {
+	if nconn.Config != cfg || nconn.topLayer != local {
 		t.Fatal("close cleared public connection metadata")
 	}
-	if len(nconn.ConnStack) != 1 || nconn.ConnStack[0] != "tls13" {
-		t.Fatalf("close changed connection stack: %v", nconn.ConnStack)
+	if len(nconn.connStack) != 1 || nconn.connStack[0] != "tls13" {
+		t.Fatalf("close changed connection stack: %v", nconn.connStack)
 	}
-	if len(nconn.ConnLayers) != 1 || nconn.ConnLayers[0] != local {
-		t.Fatalf("close changed connection layers: %v", nconn.ConnLayers)
+	if len(nconn.connLayers) != 1 || nconn.connLayers[0] != local {
+		t.Fatalf("close changed connection layers: %v", nconn.connLayers)
 	}
 	select {
 	case <-connCtx.Done():

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"strings"
 	"sync"
@@ -73,16 +72,10 @@ func validateNatIP(natIP net.IP, remoteAddr net.Addr) error {
 	return nil
 }
 
-// GetPublicIPs 是 GetPublicIPsContext 的后台上下文便捷形态。
-func GetPublicIPs(network, bind string, timeout time.Duration, natIPUniq bool, shPktCon net.PacketConn) ([]*STUNResult, error) {
-	return GetPublicIPsContext(context.Background(), network, bind, timeout, natIPUniq, shPktCon)
-}
-
 // GetPublicIPsContext 向会话设置中的全部匹配协议的 STUN 服务器并发探测
 // 公网出口：UDP 共享单一 PacketConn（shPktCon 可注入中继），TCP 逐服务器
-// 拨号；natIPUniq 为真时按 NAT IP（不含端口）去重。超时未完成的服务器
-// 以超时错误入列。
-func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeout time.Duration, natIPUniq bool, shPktCon net.PacketConn) ([]*STUNResult, error) {
+// 拨号。超时未完成的服务器以超时错误入列。
+func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel() // Ensure cancel is called to release context resources
 	stunServers := SessionSettingsFromContext(ctx).STUNServers
@@ -115,7 +108,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			basedUDPConn = sharedUDPConn
 		}
 
-		logDiscard := termout.NewLog(io.Discard, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
+		logDiscard := termout.NewLog(io.Discard, "[UDPSession] ")
 		UDPDialer, err = netx.NewUDPSessionDialer(basedUDPConn, false, 4096, logDiscard)
 		if err != nil {
 			return nil, err
@@ -293,10 +286,8 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 		close(resultsChan)
 	}()
 
-	// --- 收集并过滤结果 ---
+	// --- 收集结果 ---
 	collectedResults := make([]*STUNResult, 0)
-	// 按 NAT IP（不含端口）去重登记
-	uniqueNatIPs := make(map[string]bool)
 
 	for {
 		select {
@@ -327,50 +318,14 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 
 		case r, ok := <-resultsChan:
 			if !ok {
-				// 通道关闭，全部协程结束，返回收集到的去重结果
+				// 通道关闭，全部协程结束，返回收集到的结果
 				if cause := context.Cause(parentCtx); cause != nil {
 					return collectedResults, cause
 				}
 				return collectedResults, nil
 			}
 			delete(pendingResults, r.Index)
-
-			if r.Err == nil {
-				// 成功结果：按 NAT IP（不含端口）判断是否重复
-				natIP, _, err := net.SplitHostPort(r.Nat)
-				if err != nil {
-					// 非标准 host:port 时按整串参与去重
-					natIP = r.Nat
-				}
-				_, found := uniqueNatIPs[natIP]
-				if !natIPUniq || !found {
-					// 新的 NAT IP，收录
-					uniqueNatIPs[natIP] = true
-					collectedResults = append(collectedResults, &STUNResult{
-						Index:   r.Index,
-						Network: r.Network,
-						Local:   r.Local,
-						Nat:     r.Nat,
-						Remote:  r.Remote,
-						Elapsed: r.Elapsed,
-						Err:     nil,
-					})
-				}
-			} else {
-				_, found := uniqueNatIPs[""]
-				if !natIPUniq || !found {
-					// 失败也生成一条结果（Nat 可能为空或缺损）
-					collectedResults = append(collectedResults, &STUNResult{
-						Index:   r.Index,
-						Network: r.Network,
-						Local:   r.Local,
-						Nat:     r.Nat,
-						Remote:  r.Remote,
-						Elapsed: r.Elapsed,
-						Err:     r.Err,
-					})
-				}
-			}
+			collectedResults = append(collectedResults, &r)
 		}
 	}
 }
@@ -409,11 +364,6 @@ func GetFreePort() (int, error) {
 	}
 
 	return 0, fmt.Errorf("no free TCP/UDP ports available")
-}
-
-// GetNetworksPublicIPs 是 GetNetworksPublicIPsContext 的后台上下文便捷形态。
-func GetNetworksPublicIPs(networkList []string, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
-	return GetNetworksPublicIPsContext(context.Background(), networkList, bind, timeout, shPktCon)
 }
 
 // GetNetworksPublicIPsContext 对多个网络协议并发执行 GetPublicIPsContext
@@ -470,7 +420,7 @@ func GetNetworksPublicIPsContext(ctx context.Context, networkList []string, bind
 		wg.Add(1)
 		go func(network string) {
 			defer wg.Done()
-			results, err := GetPublicIPsContext(ctx, network, bindAddrCandidate, timeout, false, shPktCon)
+			results, err := GetPublicIPsContext(ctx, network, bindAddrCandidate, timeout, shPktCon)
 			if err != nil {
 				errorsChan <- fmt.Errorf("network %s: %v", network, err)
 				return

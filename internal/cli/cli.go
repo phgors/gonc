@@ -45,7 +45,7 @@ func Execute(args []string) int {
 //
 // 退出码约定：RunParsed 返回的整数退出码包装为 AppExitError，
 // 由 Execute 经 apps.AppExitCode 统一解包；其它错误一律退出码 1。
-func runConfigured(cmd *cobra.Command, config *apps.AppNetcatConfig, err error) error {
+func runConfigured(config *apps.AppNetcatConfig, err error) error {
 	if err != nil {
 		return err
 	}

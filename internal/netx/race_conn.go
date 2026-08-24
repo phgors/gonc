@@ -109,10 +109,10 @@ func dialTCPRace(ctx context.Context, network, host string, ports []string, dial
 }
 
 // ==========================================
-// 策略 B: UDP 竞速 (RaceConn)
+// 策略 B: UDP 竞速 (raceConn)
 // ==========================================
 
-// dialUDPRace 策略 B：先全部拨出（UDP 无握手代价），再以 RaceConn
+// dialUDPRace 策略 B：先全部拨出（UDP 无握手代价），再以 raceConn
 // 包装，首个收到回复的连接成为赢家。
 func dialUDPRace(ctx context.Context, network, host string, ports []string, dialer DialContextFunc) (net.Conn, error) {
 	var conns []net.Conn
@@ -136,9 +136,9 @@ func dialUDPRace(ctx context.Context, network, host string, ports []string, dial
 		return nil, errors.New("no udp connections established")
 	}
 
-	// 2. 封装成 RaceConn
+	// 2. 封装成 raceConn
 	cCtx, cCancel := context.WithCancel(context.Background())
-	rc := &RaceConn{
+	rc := &raceConn{
 		conns:       conns,
 		winnerIndex: -1,
 		readCh:      make(chan readResult, 100),
@@ -152,8 +152,8 @@ func dialUDPRace(ctx context.Context, network, host string, ports []string, dial
 	return rc, nil
 }
 
-// RaceConn 是 UDP 竞速专用包装器
-type RaceConn struct {
+// raceConn 是 UDP 竞速专用包装器
+type raceConn struct {
 	winnerIndex int32 // 原子操作: -1 未定, >=0 为赢家索引
 	conns       []net.Conn
 	readCh      chan readResult // 读取数据汇聚通道
@@ -170,7 +170,7 @@ type readResult struct {
 
 // startReaders 为每条底层连接起读协程：CAS 抢占赢家，此后只有赢家的
 // 数据上行、非赢家数据直接丢弃，连接关闭时各自回收。
-func (r *RaceConn) startReaders() {
+func (r *raceConn) startReaders() {
 	for i, conn := range r.conns {
 		go func(index int32, c net.Conn) {
 			defer c.Close()
@@ -219,7 +219,7 @@ func (r *RaceConn) startReaders() {
 }
 
 // Read 读取赢家连接的数据（经汇聚通道）。
-func (r *RaceConn) Read(b []byte) (n int, err error) {
+func (r *raceConn) Read(b []byte) (n int, err error) {
 	select {
 	case res := <-r.readCh:
 		if res.err != nil {
@@ -233,7 +233,7 @@ func (r *RaceConn) Read(b []byte) (n int, err error) {
 }
 
 // Write 在赢家产生前向全部连接群发，赢家产生后仅向赢家发送。
-func (r *RaceConn) Write(b []byte) (n int, err error) {
+func (r *raceConn) Write(b []byte) (n int, err error) {
 	winner := atomic.LoadInt32(&r.winnerIndex)
 
 	// 已有赢家，单发
@@ -261,7 +261,7 @@ func (r *RaceConn) Write(b []byte) (n int, err error) {
 }
 
 // Close 停止后台读取并关闭全部底层连接（幂等）。
-func (r *RaceConn) Close() error {
+func (r *raceConn) Close() error {
 	var err error
 	r.closeOnce.Do(func() {
 		r.cancel() // 停止后台读取
@@ -275,7 +275,7 @@ func (r *RaceConn) Close() error {
 }
 
 // RemoteAddr 动态返回赢家地址
-func (r *RaceConn) RemoteAddr() net.Addr {
+func (r *raceConn) RemoteAddr() net.Addr {
 	winner := atomic.LoadInt32(&r.winnerIndex)
 	if winner != -1 {
 		return r.conns[winner].RemoteAddr()
@@ -284,7 +284,7 @@ func (r *RaceConn) RemoteAddr() net.Addr {
 }
 
 // LocalAddr 动态返回赢家本地地址
-func (r *RaceConn) LocalAddr() net.Addr {
+func (r *raceConn) LocalAddr() net.Addr {
 	winner := atomic.LoadInt32(&r.winnerIndex)
 	if winner != -1 {
 		return r.conns[winner].LocalAddr()
@@ -292,21 +292,21 @@ func (r *RaceConn) LocalAddr() net.Addr {
 	return r.conns[0].LocalAddr()
 }
 
-func (r *RaceConn) SetDeadline(t time.Time) error {
+func (r *raceConn) SetDeadline(t time.Time) error {
 	for _, c := range r.conns {
 		c.SetDeadline(t)
 	}
 	return nil
 }
 
-func (r *RaceConn) SetReadDeadline(t time.Time) error {
+func (r *raceConn) SetReadDeadline(t time.Time) error {
 	for _, c := range r.conns {
 		c.SetReadDeadline(t)
 	}
 	return nil
 }
 
-func (r *RaceConn) SetWriteDeadline(t time.Time) error {
+func (r *raceConn) SetWriteDeadline(t time.Time) error {
 	for _, c := range r.conns {
 		c.SetWriteDeadline(t)
 	}

@@ -19,7 +19,7 @@ type natCheckOptions struct {
 	local string // 指定出口网卡/本地绑定 ip:port（默认遍历全部出口）
 }
 
-// newNatCheckFlagSet 注册 nat-check 旗标（命令绑定与帮助共用）。
+// newNatCheckFlagSet 注册 nat-check 旗标。
 func newNatCheckFlagSet(o *natCheckOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("nat-check", pflag.ContinueOnError)
 
@@ -65,7 +65,7 @@ func newNatCheckCommand() *cobra.Command {
 				opts.STUNServers = &o.stun
 			}
 			config, err := apps.NewNatCheckConfig(cmd.ErrOrStderr(), opts)
-			return runConfigured(cmd, config, err)
+			return runConfigured(config, err)
 		},
 	}
 	cmd.Flags().AddFlagSet(newNatCheckFlagSet(&o))

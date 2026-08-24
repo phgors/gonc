@@ -25,7 +25,7 @@ func TestUDP1toN(t *testing.T) {
 	}
 	log.Printf("Shared UDPConn listening on %s", sharedUDPConn.LocalAddr().String())
 
-	logToStderr := termout.NewLog(os.Stderr, "[UDPSession] ", log.LstdFlags|log.Lmsgprefix|log.Lshortfile)
+	logToStderr := termout.NewLog(os.Stderr, "[UDPSession] ")
 	// 2. 使用这个共享的 UDPConn 初始化你的 UDPSessionDialer
 	dialer, err := NewUDPSessionDialer(sharedUDPConn, false, 1500, logToStderr)
 	if err != nil {
@@ -71,7 +71,7 @@ func TestUDP1toN(t *testing.T) {
 	// --- 测试 SetReadDeadline ---
 	fmt.Println("\n--- Testing SetReadDeadline ---")
 	remoteAddrReadTest, _ := net.ResolveUDPAddr("udp", "127.0.0.1:5302")
-	connReadTest, err := dialer.DialUDP("udp", remoteAddrReadTest)
+	connReadTest, err := dialer.dialUDP("udp", remoteAddrReadTest)
 	if err != nil {
 		log.Fatalf("Read Test: Failed to dial: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestUDP1toN(t *testing.T) {
 	// --- 测试 SetWriteDeadline ---
 	fmt.Println("\n--- Testing SetWriteDeadline ---")
 	remoteAddrWriteTest, _ := net.ResolveUDPAddr("udp", "127.0.0.1:5303")
-	connWriteTest, err := dialer.DialUDP("udp", remoteAddrWriteTest)
+	connWriteTest, err := dialer.dialUDP("udp", remoteAddrWriteTest)
 	if err != nil {
 		log.Fatalf("Write Test: Failed to dial: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestUDP1toN(t *testing.T) {
 	// --- 测试 SetDeadline (同时设置读写) ---
 	fmt.Println("\n--- Testing SetDeadline ---")
 	remoteAddrBothTest, _ := net.ResolveUDPAddr("udp", "127.0.0.1:5304")
-	connBothTest, err := dialer.DialUDP("udp", remoteAddrBothTest)
+	connBothTest, err := dialer.dialUDP("udp", remoteAddrBothTest)
 	if err != nil {
 		log.Fatalf("Both Test: Failed to dial: %v", err)
 	}

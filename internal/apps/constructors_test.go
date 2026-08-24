@@ -191,8 +191,8 @@ func TestNewSocks5ServerConfigDerivations(t *testing.T) {
 				if c.network != "tcp" || c.host != "" || c.port != "1080" {
 					t.Fatalf("endpoint = %s/%s:%s, want tcp/:1080", c.network, c.host, c.port)
 				}
-				if c.runApp == nil || c.runApp.Name != ":s5s" {
-					t.Fatalf("runApp = %v, want :s5s seat", c.runApp)
+				if c.runAppSpawn == nil {
+					t.Fatal("runAppSpawn = nil, want :s5s dispatch")
 				}
 				if !c.verboseWithTime {
 					t.Fatal("keep-open session should settle timestamped logging")
@@ -442,8 +442,8 @@ func TestNewP2PConfigDerivations(t *testing.T) {
 				if c.network != "any" || c.p2pSessionKey != "Str0ngK3yA" {
 					t.Fatalf("session = %s %q", c.network, c.p2pSessionKey)
 				}
-				if c.keepOpen || c.runApp != nil {
-					t.Fatal("bare session must not derive keep-open or an app seat")
+				if c.keepOpen || c.runAppSpawn != nil {
+					t.Fatal("bare session must not derive keep-open or an app dispatch")
 				}
 			},
 		},
@@ -490,8 +490,8 @@ func TestNewP2PConfigDerivations(t *testing.T) {
 			name: "linkagent derives mux seat and passive role",
 			opts: P2POptions{SessionKey: "Str0ngK3yA", LinkAgent: true},
 			check: func(t *testing.T, c *AppNetcatConfig) {
-				if c.runApp == nil || c.runApp.Name != ":mux" {
-					t.Fatalf("runApp = %v, want :mux seat", c.runApp)
+				if c.runAppSpawn == nil {
+					t.Fatal("runAppSpawn = nil, want :mux dispatch")
 				}
 				cfg := c.runAppConfig.(*AppMuxConfig)
 				if cfg.AppMode != "linkagent" {

@@ -47,26 +47,26 @@ func TestAllowInbound(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.ip, func(t *testing.T) {
-			if got := loaded.ShouldDeny(tt.ip, "inbound"); got != tt.denied {
+			if got := loaded.shouldDeny(tt.ip, "inbound"); got != tt.denied {
 				t.Fatalf("ShouldDeny(%q, inbound) = %v; want %v", tt.ip, got, tt.denied)
 			}
 		})
 	}
 
-	if ACL_inbound_allow(loaded, &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 49152}) != true {
+	if loaded.InboundAllowed(&net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 49152}) != true {
 		t.Fatal("allowlisted remote TCP address was denied")
 	}
-	if ACL_inbound_allow(loaded, &net.TCPAddr{IP: net.ParseIP("198.51.100.10"), Port: 49152}) != false {
+	if loaded.InboundAllowed(&net.TCPAddr{IP: net.ParseIP("198.51.100.10"), Port: 49152}) != false {
 		t.Fatal("non-allowlisted remote TCP address was allowed")
 	}
-	if ACL_inbound_allow(loaded, &net.IPAddr{IP: net.ParseIP("192.0.2.10")}) != false {
+	if loaded.InboundAllowed(&net.IPAddr{IP: net.ParseIP("192.0.2.10")}) != false {
 		t.Fatal("unparseable remote address must fail closed in allowlist mode")
 	}
 }
 
 func TestAllowInboundEmptyAndLegacyModes(t *testing.T) {
 	emptyAllowlist := loadACLForTest(t, "[allow_inbound]\n")
-	if !emptyAllowlist.ShouldDeny("192.0.2.1", "inbound") {
+	if !emptyAllowlist.shouldDeny("192.0.2.1", "inbound") {
 		t.Fatal("empty allow_inbound section must deny every inbound IP")
 	}
 
@@ -74,13 +74,13 @@ func TestAllowInboundEmptyAndLegacyModes(t *testing.T) {
 [deny_inbound]
 192.0.2.1
 `)
-	if !legacy.ShouldDeny("192.0.2.1", "inbound") {
+	if !legacy.shouldDeny("192.0.2.1", "inbound") {
 		t.Fatal("legacy deny_inbound rule was not applied")
 	}
-	if legacy.ShouldDeny("198.51.100.1", "inbound") {
+	if legacy.shouldDeny("198.51.100.1", "inbound") {
 		t.Fatal("legacy deny-only mode must still allow unmatched IPs")
 	}
-	if !ACL_inbound_allow(legacy, &net.IPAddr{IP: net.ParseIP("198.51.100.1")}) {
+	if !legacy.InboundAllowed(&net.IPAddr{IP: net.ParseIP("198.51.100.1")}) {
 		t.Fatal("legacy deny-only mode must retain fail-open address parsing")
 	}
 }

@@ -72,8 +72,8 @@ func NewNegotiationConfig() *NegotiationConfig {
 	}
 }
 
-// NegotiatedConn 是协商完成的加密连接：ConnLayers 按栈序持有从顶层到
-// 原始连接的每一层，Close 一次收拢；对外经 TopLayer 呈现为普通 net.Conn。
+// NegotiatedConn 是协商完成的加密连接：connLayers 按栈序持有从顶层到
+// 原始连接的每一层，Close 一次收拢；对外经 topLayer 呈现为普通 net.Conn。
 type NegotiatedConn struct {
 	ctx                  context.Context
 	cancel               context.CancelFunc
@@ -82,9 +82,9 @@ type NegotiatedConn struct {
 	closed               bool
 	Config               *NegotiationConfig
 	KeyingMaterial       [32]byte   // 协商派生的密钥材料（ECDHE 导出或 PSK 派生）
-	TopLayer             net.Conn   // 对外暴露的顶层连接
-	ConnStack            []string   // 各层名称（tls/dtls/ss/kcp/framed…）
-	ConnLayers           []net.Conn // 自顶层到原始连接的全部层
+	topLayer             net.Conn   // 对外暴露的顶层连接
+	connStack            []string   // 各层名称（tls/dtls/ss/kcp/framed…）
+	connLayers           []net.Conn // 自顶层到原始连接的全部层
 	IsUDP                bool
 	IsFramed             bool
 	WithKCP              bool
@@ -103,7 +103,7 @@ func (nconn *NegotiatedConn) Close() error {
 		nconn.closed = true
 
 		cancel := nconn.cancel
-		connLayers := nconn.ConnLayers
+		connLayers := nconn.connLayers
 		onCloseCallback = nconn.OnClose
 
 		nconn.OnClose = nil
@@ -147,38 +147,38 @@ func (nconn *NegotiatedConn) AddOnClose(callback func()) {
 }
 
 func (nconn *NegotiatedConn) Read(b []byte) (int, error) {
-	return nconn.TopLayer.Read(b)
+	return nconn.topLayer.Read(b)
 }
 
 func (nconn *NegotiatedConn) Write(b []byte) (int, error) {
-	return nconn.TopLayer.Write(b)
+	return nconn.topLayer.Write(b)
 }
 
 func (nconn *NegotiatedConn) CloseWrite() error {
-	if cw, ok := nconn.TopLayer.(interface{ CloseWrite() error }); ok {
+	if cw, ok := nconn.topLayer.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
 	}
-	return nconn.TopLayer.Close()
+	return nconn.topLayer.Close()
 }
 
 func (nconn *NegotiatedConn) LocalAddr() net.Addr {
-	return nconn.TopLayer.LocalAddr()
+	return nconn.topLayer.LocalAddr()
 }
 
 func (nconn *NegotiatedConn) RemoteAddr() net.Addr {
-	return nconn.TopLayer.RemoteAddr()
+	return nconn.topLayer.RemoteAddr()
 }
 
 func (nconn *NegotiatedConn) SetDeadline(t time.Time) error {
-	return nconn.TopLayer.SetDeadline(t)
+	return nconn.topLayer.SetDeadline(t)
 }
 
 func (nconn *NegotiatedConn) SetReadDeadline(t time.Time) error {
-	return nconn.TopLayer.SetReadDeadline(t)
+	return nconn.topLayer.SetReadDeadline(t)
 }
 
 func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
-	return nconn.TopLayer.SetWriteDeadline(t)
+	return nconn.topLayer.SetWriteDeadline(t)
 }
 
 // DoNegotiation 是 DoNegotiationContext 的后台上下文便捷形态。
@@ -191,7 +191,7 @@ func DoNegotiation(cfg *NegotiationConfig, rawconn net.Conn, logWriter io.Writer
 
 // DoNegotiationContext 在原始连接上协商并叠加安全层：按 SecureLayer 建立
 // TLS/DTLS/ss/dss 加密层，UDP 视需要叠加 KCP 会话（否则 BoundUDP 保活
-// 包装），TCP 视需要叠加长度帧层；产出以 TopLayer 为出口的 NegotiatedConn。
+// 包装），TCP 视需要叠加长度帧层；产出以 topLayer 为出口的 NegotiatedConn。
 //
 // 上游: easyp2p.p2pSecureNegotiation（P2P 协商）与独立监听/拨号形态
 // 下游: doTLS / doDTLS / NewSecureStreamConn·NewSecurePacketConn（ss/dss）→
@@ -207,15 +207,15 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	}
 	nconn := &NegotiatedConn{
 		Config:     cfg,
-		ConnLayers: []net.Conn{rawconn},
+		connLayers: []net.Conn{rawconn},
 	}
 	var connStack []string
 	ctx, cancel := context.WithCancel(parent)
 	defer func() {
 		if nconn.cancel == nil {
 			cancel()
-			for i, c := range nconn.ConnLayers {
-				if i != len(nconn.ConnLayers)-1 { // 最后一个连接是原始连接，发送错误时不关闭，还给调用者处置
+			for i, c := range nconn.connLayers {
+				if i != len(nconn.connLayers)-1 { // 最后一个连接是原始连接，发送错误时不关闭，还给调用者处置
 					c.Close()
 				}
 			}
@@ -241,24 +241,24 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 	var keyingMaterial [32]byte
 	switch {
 	case strings.HasPrefix(cfg.SecureLayer, "tls"):
-		conn_tls, err := doTLS(ctxTimeout, cfg, nconn.ConnLayers[0], &keyingMaterial, logger)
+		conn_tls, err := doTLS(ctxTimeout, cfg, nconn.connLayers[0], &keyingMaterial, logger)
 		if err != nil {
 			if ctxErr := ctxTimeout.Err(); ctxErr != nil {
 				err = ctxErr
 			}
 			return nil, fmt.Errorf("failed to establish TLS connection: %w", err)
 		}
-		nconn.ConnLayers = append([]net.Conn{conn_tls}, nconn.ConnLayers...)
+		nconn.connLayers = append([]net.Conn{conn_tls}, nconn.connLayers...)
 		connStack = append(connStack, cfg.SecureLayer)
 	case cfg.SecureLayer == "dtls":
-		conn_dtls, err := doDTLS(ctxTimeout, cfg, nconn.ConnLayers[0], &keyingMaterial, logger)
+		conn_dtls, err := doDTLS(ctxTimeout, cfg, nconn.connLayers[0], &keyingMaterial, logger)
 		if err != nil {
 			if ctxErr := ctxTimeout.Err(); ctxErr != nil {
 				err = ctxErr
 			}
 			return nil, fmt.Errorf("failed to establish DTLS connection: %w", err)
 		}
-		nconn.ConnLayers = append([]net.Conn{conn_dtls}, nconn.ConnLayers...)
+		nconn.connLayers = append([]net.Conn{conn_dtls}, nconn.connLayers...)
 		connStack = append(connStack, cfg.SecureLayer)
 	case cfg.SecureLayer == "ss" || cfg.SecureLayer == "dss":
 		switch cfg.KeyType {
@@ -275,18 +275,18 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 		}
 
 		if cfg.SecureLayer == "dss" {
-			connss, err := NewSecurePacketConn(nconn.ConnLayers[0], keyingMaterial)
+			connss, err := NewSecurePacketConn(nconn.connLayers[0], keyingMaterial)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create secure packet connection: %w", err)
 			}
-			nconn.ConnLayers = append([]net.Conn{connss}, nconn.ConnLayers...)
+			nconn.connLayers = append([]net.Conn{connss}, nconn.connLayers...)
 			logger.Printf("%sCommunication(Datagram) is encrypted(%s) with AES.\n", cfg.Label, cfg.KeyType)
 		} else {
-			connss, err := NewSecureStreamConn(nconn.ConnLayers[0], keyingMaterial)
+			connss, err := NewSecureStreamConn(nconn.connLayers[0], keyingMaterial)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create secure stream connection: %w", err)
 			}
-			nconn.ConnLayers = append([]net.Conn{connss}, nconn.ConnLayers...)
+			nconn.connLayers = append([]net.Conn{connss}, nconn.connLayers...)
 			logger.Printf("%sCommunication(Stream) is encrypted(%s) with AES.\n", cfg.Label, cfg.KeyType)
 		}
 		connStack = append(connStack, cfg.SecureLayer)
@@ -299,7 +299,7 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 			if cfg.ReadIdleTimeoutSecond > 0 {
 				kcp_handshake_timeout_sec = cfg.ReadIdleTimeoutSecond
 			}
-			sess_kcp, err := doKCP(ctx, cfg, nconn.ConnLayers[0], time.Duration(kcp_handshake_timeout_sec)*time.Second, logger)
+			sess_kcp, err := doKCP(ctx, cfg, nconn.connLayers[0], time.Duration(kcp_handshake_timeout_sec)*time.Second, logger)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					err = ctxErr
@@ -313,40 +313,40 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 				}
 				copy(keyingMaterial[:], k)
 			}
-			nconn.ConnLayers = append([]net.Conn{sess_kcp}, nconn.ConnLayers...)
+			nconn.connLayers = append([]net.Conn{sess_kcp}, nconn.connLayers...)
 			nconn.WithKCP = true
 			connStack = append(connStack, "kcp")
 		} else {
 			isWrappered := false
 			if nconn, ok := rawconn.(*NegotiatedConn); ok {
-				if len(nconn.ConnStack) > 0 {
+				if len(nconn.connStack) > 0 {
 					isWrappered = true
 				}
 			}
 			if !isWrappered {
-				pktconn := netx.NewPacketConnWrapper(nconn.ConnLayers[0], nconn.ConnLayers[0].RemoteAddr())
+				pktconn := netx.NewPacketConnWrapper(nconn.connLayers[0], nconn.connLayers[0].RemoteAddr())
 
 				if cfg.KeepAlive > 0 {
-					startUDPKeepAlive(ctx, pktconn, nconn.ConnLayers[0].RemoteAddr(),
+					startUDPKeepAlive(ctx, pktconn, nconn.connLayers[0].RemoteAddr(),
 						[]byte(cfg.UdpKeepAlivePayload),
 						time.Duration(cfg.KeepAlive)*time.Second, make(chan time.Duration, 1))
 				}
 
-				buconn := netx.NewBoundUDPConn(pktconn, nconn.ConnLayers[0].RemoteAddr().String(), false)
+				buconn := netx.NewBoundUDPConn(pktconn, nconn.connLayers[0].RemoteAddr(), false)
 				if cfg.UDPIdleTimeoutSecond != 0 {
 					buconn.SetIdleTimeout(time.Duration(cfg.UDPIdleTimeoutSecond) * time.Second)
 				}
-				nconn.ConnLayers = append([]net.Conn{buconn}, nconn.ConnLayers...)
+				nconn.connLayers = append([]net.Conn{buconn}, nconn.connLayers...)
 			}
 		}
 	} else {
 		if cfg.FramedTCP {
 			framedConn := netx.NewFramedConnWithOptions(
-				nconn.ConnLayers[0],
-				nconn.ConnLayers[0],
+				nconn.connLayers[0],
+				nconn.connLayers[0],
 				netx.FramedConnOptions{DisableGracefulClose: cfg.DisableGracefulClose},
 			)
-			nconn.ConnLayers = append([]net.Conn{framedConn}, nconn.ConnLayers...)
+			nconn.connLayers = append([]net.Conn{framedConn}, nconn.connLayers...)
 			connStack = append(connStack, "framed")
 			nconn.IsFramed = true
 		}
@@ -357,8 +357,8 @@ func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawcon
 
 	nconn.ctx = ctx
 	nconn.cancel = cancel
-	nconn.TopLayer = nconn.ConnLayers[0]
-	nconn.ConnStack = connStack
+	nconn.topLayer = nconn.connLayers[0]
+	nconn.connStack = connStack
 	nconn.KeyingMaterial = keyingMaterial
 	// logger.Printf("%skeyingMaterial: %x\n", cfg.Label, keyingMaterial)
 	return nconn, nil
@@ -640,7 +640,7 @@ func doKCP(ctx context.Context, config *NegotiationConfig, conn net.Conn, timeou
 
 	pktconn := netx.NewPacketConnWrapper(conn, conn.RemoteAddr())
 	startUDPKeepAlive(ctx, pktconn, conn.RemoteAddr(), []byte(config.UdpKeepAlivePayload), 2*time.Second, intervalChange)
-	buconn := netx.NewBoundUDPConn(pktconn, conn.RemoteAddr().String(), false)
+	buconn := netx.NewBoundUDPConn(pktconn, conn.RemoteAddr(), false)
 	if config.KCPIdleTimeoutSecond > 0 {
 		buconn.SetIdleTimeout(time.Duration(config.KCPIdleTimeoutSecond) * time.Second)
 	}

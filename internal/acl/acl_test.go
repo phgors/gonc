@@ -19,7 +19,7 @@ func writeTempACL(content string) (string, error) {
 	return f.Name(), err
 }
 
-func TestACL_ShouldDeny(t *testing.T) {
+func TestACL_shouldDeny(t *testing.T) {
 	// 更新了配置文件，为 deny_outbound 添加了 IP 和 CIDR 规则，
 	// 并移除了 '*' 以便能精确测试其他规则。
 	conf := `
@@ -92,7 +92,7 @@ google.com
 
 	for _, tt := range tests {
 		t.Run(tt.address+"_"+tt.direction, func(t *testing.T) {
-			denied := acl.ShouldDeny(tt.address, tt.direction)
+			denied := acl.shouldDeny(tt.address, tt.direction)
 			if denied != tt.expect {
 				t.Errorf("ShouldDeny(%q, %q) = %v; want %v", tt.address, tt.direction, denied, tt.expect)
 			}

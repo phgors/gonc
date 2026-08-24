@@ -29,38 +29,24 @@ type AppS5SConfig struct {
 	AccessCtrl     *acl.ACL     // 出网 ACL
 	EnableSocks5   bool         // 提供 SOCKS5 协议入口
 	EnableHTTP     bool         // 提供 HTTP 代理入口
-	UpstreamProxy  string       // 上游代理链原始串（仅 TCP CONNECT 转发）
-	UpstreamClient *ProxyClient // 上游代理链客户端（UpstreamProxy 解析产物）
-}
-
-// s5sSpec 是 :s5s 应用的结构化输入。
-type s5sSpec struct {
-	Auth          string
-	EnableConnect bool
-	EnableUDP     bool
-	EnableBind    bool
-	EnableSocks5  bool
-	EnableHTTP    bool
-	Upstream      string
-	LocalBind     string
-	ServerIP      string
+	UpstreamClient *ProxyClient // 上游代理链客户端（Upstream 串的解析产物）
 }
 
 // buildS5SConfig 组装 :s5s 应用配置：鉴权拆分、出站绑定清单与上游代理链
-// 解析（派生内核，结构化构造器与旧旗标解析共用）。
-func buildS5SConfig(logWriter io.Writer, spec s5sSpec) (*AppS5SConfig, error) {
+// 解析（NewSocks5ServerConfig 的派生内核；CONNECT 与 SOCKS5 入口恒开）。
+func buildS5SConfig(logWriter io.Writer, o Socks5ServerOptions) (*AppS5SConfig, error) {
 	config := &AppS5SConfig{
-		Logger:        termout.NewLog(logWriter, "[:s5s] ", log.LstdFlags|log.Lmsgprefix),
-		EnableConnect: spec.EnableConnect,
-		EnableUDP:     spec.EnableUDP,
-		EnableBind:    spec.EnableBind,
-		EnableSocks5:  spec.EnableSocks5,
-		EnableHTTP:    spec.EnableHTTP,
-		ServerIP:      spec.ServerIP,
+		Logger:        termout.NewLog(logWriter, "[:s5s] "),
+		EnableConnect: true,
+		EnableUDP:     o.EnableUDP,
+		EnableBind:    o.EnableBind,
+		EnableSocks5:  true,
+		EnableHTTP:    o.EnableHTTP,
+		ServerIP:      o.ServerIP,
 	}
 
-	if spec.LocalBind != "" {
-		parts := strings.Split(spec.LocalBind, ",")
+	if o.OutboundBind != "" {
+		parts := strings.Split(o.OutboundBind, ",")
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
 			if p == "" {
@@ -70,22 +56,21 @@ func buildS5SConfig(logWriter io.Writer, spec s5sSpec) (*AppS5SConfig, error) {
 		}
 	}
 
-	if spec.Upstream != "" {
+	if o.Upstream != "" {
 		localAddr, err := resolveS5SFirstHopLocalAddr(config.Localbind)
 		if err != nil {
 			return nil, fmt.Errorf("invalid -local for -x first hop: %w", err)
 		}
-		config.UpstreamClient, err = ParseProxyChainURLWithLocalAddr(logWriter, spec.Upstream, localAddr)
+		config.UpstreamClient, err = ParseProxyChainURLWithLocalAddr(logWriter, o.Upstream, localAddr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid upstream proxy chain: %w", err)
 		}
-		config.UpstreamProxy = spec.Upstream
 	}
 
-	if spec.Auth != "" {
-		authParts := strings.SplitN(spec.Auth, ":", 2)
+	if o.Auth != "" {
+		authParts := strings.SplitN(o.Auth, ":", 2)
 		if len(authParts) != 2 {
-			return nil, fmt.Errorf("invalid auth format for -auth: %s. Expected user:pass", spec.Auth)
+			return nil, fmt.Errorf("invalid auth format for -auth: %s. Expected user:pass", o.Auth)
 		}
 		config.Username = authParts[0]
 		config.Password = authParts[1]
@@ -107,15 +92,10 @@ func resolveS5SFirstHopLocalAddr(localbind []string) (net.Addr, error) {
 	return nil, nil
 }
 
-// 一行注册：:s5s 的连接分发经注册表生效（预初始化归 NewSocks5ServerConfig
-// 结构化所有）。
-func init() {
-	registerBuiltinApp(&BuiltinApp{
-		Name: ":s5s",
-		Spawn: func(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
-			App_s5s_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5SConfig), statsIn, statsOut)
-		},
-	})
+// spawnS5SApp 是 :s5s 的连接分发入口：替身 IO 上启动 SOCKS5/HTTP 服务端
+// （预初始化归 NewSocks5ServerConfig 结构化所有，配置经 runAppConfig 传入）。
+func spawnS5SApp(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
+	App_s5s_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5SConfig), statsIn, statsOut)
 }
 
 // App_s5s_main_withconfig 是 :s5s 应用主体：按首字节分流协议（0x05 为

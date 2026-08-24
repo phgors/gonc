@@ -79,7 +79,6 @@ type UDPSessionConn struct {
 	writeDeadline time.Time
 	logger        *log.Logger
 	localIP       net.IP
-	accepted      bool // 是否为被动接入（Accept 路径）创建
 }
 
 // Read 从分发通道取一包并拷贝到调用方缓冲；消费完即释放引用计数。
@@ -249,9 +248,9 @@ func NewUDPSessionDialer(localUDPConn net.PacketConn, ownConn bool, maxPacketSiz
 	return d, nil
 }
 
-// DialUDP 向远端建立一个虚拟会话连接；监听为通配地址时以临时拨号
-// 探测实际本地出口 IP。
-func (d *UDPSessionDialer) DialUDP(network string, remoteAddr *net.UDPAddr) (net.Conn, error) {
+// dialUDP 向远端建立一个虚拟会话连接；监听为通配地址时以临时拨号
+// 探测实际本地出口 IP（DialContext 的实现体）。
+func (d *UDPSessionDialer) dialUDP(network string, remoteAddr *net.UDPAddr) (net.Conn, error) {
 	if network != "udp" && network != "udp4" && network != "udp6" {
 		return nil, fmt.Errorf("unsupported network type: %s", network)
 	}
@@ -296,11 +295,10 @@ func (d *UDPSessionDialer) DialUDP(network string, remoteAddr *net.UDPAddr) (net
 		dialer:     d,
 		remoteAddr: remoteAddr,
 		// 优化: 增大读取 Channel 缓冲区，减少丢包概率
-		readCh:   make(chan *RefPacket, 256),
-		closed:   make(chan struct{}),
-		logger:   d.logger,
-		localIP:  localIP,
-		accepted: false,
+		readCh:  make(chan *RefPacket, 256),
+		closed:  make(chan struct{}),
+		logger:  d.logger,
+		localIP: localIP,
 	}
 
 	d.conns[remoteAddrStr] = append(d.conns[remoteAddrStr], newConn)
@@ -348,7 +346,7 @@ func (d *UDPSessionDialer) DialContext(ctx context.Context, network string, addr
 		return nil, err
 	}
 
-	return d.DialUDP(network, remoteAddr)
+	return d.dialUDP(network, remoteAddr)
 }
 
 // readLoop 负责读取并分发数据包 (1对多逻辑核心)
@@ -458,7 +456,7 @@ func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *RefPacket, rem
 	d.logger.Printf("Accepting new connection from %s", remoteAddrStr)
 
 	// 模拟 net.Dial 来获取 localIP，虽然对于被动连接，localIP 通常是 listener 的 IP
-	// 但为了和DialUDP行为一致，我们仍然尝试获取一个“有效”的 localIP
+	// 但为了和 dialUDP 行为一致，我们仍然尝试获取一个“有效”的 localIP
 	var localIP net.IP
 	listenerAddr := d.conn.LocalAddr().(*net.UDPAddr)
 	if listenerAddr != nil {
@@ -482,7 +480,6 @@ func (d *UDPSessionDialer) handleAccept(remoteAddr net.Addr, pkt *RefPacket, rem
 		closed:     make(chan struct{}),
 		logger:     d.logger,
 		localIP:    localIP,
-		accepted:   true,
 	}
 
 	// 增加引用给新连接

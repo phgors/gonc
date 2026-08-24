@@ -54,7 +54,7 @@ func (bc *BufferedConn) DiscardAndUnwrap() net.Conn {
 		copy(leftoverCopy, leftover)
 
 		// 返回一个新的组合连接
-		return &PrefixConn{
+		return &prefixConn{
 			Conn:   bc.Conn,
 			reader: io.MultiReader(bytes.NewReader(leftoverCopy), bc.Conn),
 		}
@@ -64,14 +64,14 @@ func (bc *BufferedConn) DiscardAndUnwrap() net.Conn {
 	return bc.Conn
 }
 
-// PrefixConn 包装 net.Conn，但在读取时先读前缀数据
-type PrefixConn struct {
+// prefixConn 包装 net.Conn，但在读取时先读前缀数据
+type prefixConn struct {
 	net.Conn
 	reader io.Reader
 }
 
 // Read 先读前缀数据，读完再透传底层连接。
-func (c *PrefixConn) Read(p []byte) (n int, err error) {
+func (c *prefixConn) Read(p []byte) (n int, err error) {
 	return c.reader.Read(p)
 }
 

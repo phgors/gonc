@@ -35,12 +35,6 @@ func (tw *SwitchableWriter) Enable(b bool) {
 	tw.mu.Unlock()
 }
 
-func (tw *SwitchableWriter) SetOutput(w io.Writer) {
-	tw.mu.Lock()
-	tw.w = w
-	tw.mu.Unlock()
-}
-
 // 计算显示长度（遇到 \r 或 \n 停止）
 func visibleLen(p []byte) int {
 	n := 0
@@ -178,55 +172,26 @@ func (tw *SwitchableWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// ShortTimeWriter 在每行日志前追加短时间戳
-// 格式：YYYYMMDD-HHMMSS(.mmm)
-type ShortTimeWriter struct {
-	w         io.Writer
-	withMilli bool
+// shortTimeWriter 在每行日志前追加 YYYYMMDD-HHMMSS 短时间戳；
+// 底层为 SwitchableWriter 且关闭时静默丢弃。
+type shortTimeWriter struct {
+	w io.Writer
 }
 
-func NewShortTimeWriter(w io.Writer, withMilli bool) *ShortTimeWriter {
-	return &ShortTimeWriter{
-		w:         w,
-		withMilli: withMilli,
-	}
+func newShortTimeWriter(w io.Writer) *shortTimeWriter {
+	return &shortTimeWriter{w: w}
 }
 
-func (tw *ShortTimeWriter) Write(p []byte) (int, error) {
+func (tw *shortTimeWriter) Write(p []byte) (int, error) {
 	if sw, ok := tw.w.(*SwitchableWriter); ok && !sw.enabled {
 		return len(p), nil
 	}
-	var ts string
-	if tw.withMilli {
-		ts = time.Now().Format("20060102-150405.000")
-	} else {
-		ts = time.Now().Format("20060102-150405")
-	}
+	ts := time.Now().Format("20060102-150405")
 	return fmt.Fprintf(tw.w, "%s %s", ts, p)
 }
 
-const timeFlags = log.Ldate | log.Ltime | log.Lmicroseconds
-
-func NewLog(w io.Writer, tag string, flag int) *log.Logger {
-	flag &^= timeFlags
-
-	// 强制使用 Lmsgprefix
-	flag |= log.Lmsgprefix
-
-	return log.New(
-		NewShortTimeWriter(w, false),
-		tag,
-		flag,
-	)
-}
-
-// NewMilli 创建一个带毫秒时间戳的 logger
-func NewLogMilli(w io.Writer, tag string, flag int) *log.Logger {
-	flag &^= timeFlags
-	flag |= log.Lmsgprefix
-	return log.New(
-		NewShortTimeWriter(w, true),
-		tag,
-		flag,
-	)
+// NewLog 创建带短时间戳与前缀的日志器：时间位统一由 shortTimeWriter
+// 呈现（不接受 log 旗标参数），前缀按 Lmsgprefix 置于时间戳之后。
+func NewLog(w io.Writer, tag string) *log.Logger {
+	return log.New(newShortTimeWriter(w), tag, log.Lmsgprefix)
 }

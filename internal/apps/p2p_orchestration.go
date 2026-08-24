@@ -111,15 +111,11 @@ type P2PSessionOptions struct {
 	SessionKey     string
 	LocalBind      string
 	LocalBindIP    string
-	MultiPath      bool
 	WaitRendezvous bool // mqtt-wait 会合形态
 	SendHello      bool // mqtt-hello 会合形态
 	HelloPayload   easyp2p.HelloPayload
 	PlainTransport bool
 	ShadowStream   bool
-	UDPTransport   bool
-	KCPEnabled     bool // kcp/kcps 任一启用
-	AutoPSK        bool
 	KeepOpen       bool
 	ShowProgress   bool
 	RelayConfig    *ProxyClientConfig // 中继回退的 SOCKS5 配置
@@ -135,11 +131,6 @@ type P2PSessionOptions struct {
 	SessionReady     func() bool
 	ConnectionCount  func() int32
 	MarkSessionReady func()
-}
-
-// kcpTransportEnabled 报告是否启用 KCP 传输（仅 UDP 承载时有意义）。
-func (o *P2PSessionOptions) kcpTransportEnabled() bool {
-	return o.UDPTransport && o.KCPEnabled
 }
 
 // reportStatus 经 sink 上报状态（sink 为 nil 时丢弃）。
@@ -166,15 +157,11 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		SessionKey:     ncconfig.p2pSessionKey,
 		LocalBind:      ncconfig.localbind,
 		LocalBindIP:    ncconfig.localbindIP,
-		MultiPath:      ncconfig.useMutilPath,
 		WaitRendezvous: ncconfig.useMQTTWait,
 		SendHello:      ncconfig.useMQTTHello,
 		HelloPayload:   ncconfig.MQTTHelloPayload,
 		PlainTransport: ncconfig.plainTransport,
 		ShadowStream:   ncconfig.shadowStream,
-		UDPTransport:   ncconfig.udpProtocol,
-		KCPEnabled:     ncconfig.kcpEnabled || ncconfig.kcpSEnabled,
-		AutoPSK:        ncconfig.autoPSK,
 		KeepOpen:       ncconfig.keepOpen,
 		ShowProgress:   ncconfig.progressEnabled,
 		RelayConfig:    ncconfig.arg_proxyc_Config,
@@ -305,7 +292,7 @@ func reportP2PDialError(opts *P2PSessionOptions, reportSessionID string, err err
 // dialP2P 完成一次完整的 P2P 拨号：信令会合 → 密码套件决策 → 中继准备 →
 // 地址交换与 NAT 穿透 → 安全协商。
 //
-// 上游: runP2PSession · dialP2PMultipath
+// 上游: runP2PSession
 // 下游: easyp2p.MqttWaitSession/MQTTHelloSession → Easy_P2P_MPWithOptions →
 //
 //	p2pSecureNegotiation → secure.DoNegotiationContext
@@ -437,10 +424,6 @@ func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo
 			} else if strings.HasPrefix(config.SecureLayer, "ss") {
 				config.SecureLayer = "dss"
 			}
-		}
-		if opts.AutoPSK {
-			config.Key = string(connInfo.SharedKey[:])
-			config.KeyType = "ECDHE"
 		}
 	case "ss":
 		config.Key = string(connInfo.SharedKey[:])

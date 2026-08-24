@@ -31,9 +31,6 @@ func TestNewP2PSessionOptionsMapsHostConfig(t *testing.T) {
 	if opts.SessionKey != config.p2pSessionKey || opts.Network != config.network {
 		t.Fatalf("session identity not mapped: key=%q network=%q", opts.SessionKey, opts.Network)
 	}
-	if !opts.UDPTransport || !opts.KCPEnabled {
-		t.Fatal("UDP/KCP transport flags not mapped")
-	}
 	if !opts.FallbackRelay || opts.RelayConfig == nil {
 		t.Fatal("relay fallback flags not mapped")
 	}

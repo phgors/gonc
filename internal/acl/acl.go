@@ -407,9 +407,11 @@ type ACL struct {
 	outboundAllowEnabled bool
 }
 
-// ShouldDeny 检查对于给定的地址和方向，请求是否应该被拒绝。
-// 出站 allow_outbound 规则包含端口，必须通过 ShouldDenyOutbound 检查。
-func (a *ACL) ShouldDeny(address string, direction string) bool {
+// shouldDeny 是按方向求值的核心（地址为 IP 字符串或域名）：
+// 入站含 allow_inbound 白名单的 fail-closed 语义；出站只查 deny 树与
+// 域名规则——allow_outbound 规则包含端口，必须经 ShouldDenyOutbound
+// 检查（直接以 "outbound" 调用本方法会静默跳过端口白名单）。
+func (a *ACL) shouldDeny(address string, direction string) bool {
 	if a == nil {
 		return false
 	}
@@ -471,7 +473,7 @@ func (a *ACL) ShouldDenyOutbound(host string, port int) bool {
 		// 拨号/解析路径会照旧报出该主机格式错误。
 		return a.outboundAllowEnabled
 	}
-	if a.ShouldDeny(normalizedHost, "outbound") {
+	if a.shouldDeny(normalizedHost, "outbound") {
 		return true
 	}
 	if !a.outboundAllowEnabled {
@@ -481,20 +483,30 @@ func (a *ACL) ShouldDenyOutbound(host string, port int) bool {
 }
 
 // ShouldDenyOutboundAddress 是持有规范 host:port 目标（含上游代理路径）
-// 的调用方的便捷封装。
+// 的调用方的便捷封装：地址不合法时 fail closed（直接拒绝）。
 func (a *ACL) ShouldDenyOutboundAddress(address string) bool {
 	if a == nil {
 		return false
 	}
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(address))
+	host, port, err := splitHostPortRange(address)
 	if err != nil {
 		return true
 	}
+	return a.ShouldDenyOutbound(host, port)
+}
+
+// splitHostPortRange 拆出 host 与 1-65535 的端口（地址两侧空白容忍）；
+// ShouldDenyOutboundAddress 与 ResolveAddrWithACL 的共用解析。
+func splitHostPortRange(address string) (string, int, error) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(address))
+	if err != nil {
+		return "", 0, err
+	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
-		return true
+		return "", 0, fmt.Errorf("invalid port %q: must be between 1 and 65535", portStr)
 	}
-	return a.ShouldDenyOutbound(host, port)
+	return host, port, nil
 }
 
 // LoadACL 从给定路径加载并解析 ACL 配置文件。
@@ -645,31 +657,30 @@ func LoadACL(path string) (*ACL, error) {
 	return acl, nil
 }
 
-func ACL_inbound_allow(acl *ACL, remoteAddr net.Addr) bool {
-	if acl == nil {
+// InboundAllowed 裁决一条入站连接是否放行：未配置 ACL 默认允许；
+// 地址缺失或不可解析时按白名单语义 fail closed（deny-only 形态保持
+// 兼容放行）。
+func (a *ACL) InboundAllowed(remoteAddr net.Addr) bool {
+	if a == nil {
 		return true // 没有设置访问控制，默认允许所有连接
 	}
 	if remoteAddr == nil {
-		return !acl.inboundAllowEnabled
+		return !a.inboundAllowEnabled
 	}
 	host, _, err := net.SplitHostPort(remoteAddr.String())
 	if err != nil {
-		return !acl.inboundAllowEnabled
+		return !a.inboundAllowEnabled
 	}
-	return !acl.ShouldDeny(host, "inbound")
+	return !a.shouldDeny(host, "inbound")
 }
 
 // ResolveAddrWithACL 解析地址，根据 localIPs 的优先级选择最佳的本地和远程地址对
 // localIPs: 本地 IP 列表，索引越小优先级越高
 // 返回: (本地地址, 远程地址, 是否被ACL拒绝, 错误)
 func ResolveAddrWithACL(ctx context.Context, acl *ACL, network string, localIPs []string, address string) (net.Addr, net.Addr, bool, error) {
-	host, portStr, err := net.SplitHostPort(address)
+	host, port, err := splitHostPortRange(address)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("invalid address format: %w", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return nil, nil, false, fmt.Errorf("invalid port %q: must be between 1 and 65535", portStr)
 	}
 
 	// 白名单匹配原始请求的 host+port；deny_outbound 仍然优先。
@@ -747,7 +758,7 @@ MatchLoop:
 
 			// 3.2 IP 级 ACL 检查 (Lazy check)
 			// 在这里检查是为了如果高优 IP 被封禁，可以回退到下一个 IP
-			if acl != nil && acl.ShouldDeny(remoteIP.String(), "outbound") {
+			if acl != nil && acl.shouldDeny(remoteIP.String(), "outbound") {
 				// 记录一下被拒绝，但继续尝试其他组合，
 				// 除非遍历完所有组合都失败，否则不立即返回 ACL 错误
 				denied = true

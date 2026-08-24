@@ -64,7 +64,7 @@ func TestGetPublicIPsClosesSuccessfulTCPConnection(t *testing.T) {
 		peerClosed <- readErr
 	}()
 
-	results, err := GetPublicIPsContext(WithSessionSettings(context.Background(), settings), "tcp4", ":0", 2*time.Second, false, nil)
+	results, err := GetPublicIPsContext(WithSessionSettings(context.Background(), settings), "tcp4", ":0", 2*time.Second, nil)
 	if err != nil {
 		t.Fatalf("GetPublicIPs returned error: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestGetPublicIPsContextCancellationClosesTCPConnection(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(WithSessionSettings(context.Background(), settings))
 	result := make(chan error, 1)
 	go func() {
-		_, callErr := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, false, nil)
+		_, callErr := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, nil)
 		result <- callErr
 	}()
 
@@ -163,7 +163,7 @@ func TestNATDiscoveryContextCancellationPropagates(t *testing.T) {
 	cancel(cancelCause)
 
 	t.Run("all public IPs", func(t *testing.T) {
-		_, err := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, false, nil)
+		_, err := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, nil)
 		if !errors.Is(err, cancelCause) {
 			t.Fatalf("GetPublicIPsContext error = %v, want %v", err, cancelCause)
 		}
@@ -186,7 +186,7 @@ func TestNATDiscoveryContextCancellationPropagates(t *testing.T) {
 
 func TestStunOne(t *testing.T) {
 	timeout := 3 * time.Second
-	results, err := GetPublicIPs("udp4", ":20000", timeout, false, nil)
+	results, err := GetPublicIPsContext(context.Background(), "udp4", ":20000", timeout, nil)
 	if err != nil {
 		return
 	}
@@ -208,7 +208,7 @@ func TestStunOne(t *testing.T) {
 func TestStunN(t *testing.T) {
 	timeout := 30 * time.Second
 	networkList := strings.Split("tcp6,tcp4,udp4", ",")
-	allResults, err := GetNetworksPublicIPs(networkList, "", timeout, nil)
+	allResults, err := GetNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
 	if err != nil {
 		fmt.Println("failed: ", err)
 		return
@@ -356,7 +356,7 @@ func TestAnalyzeSTUNResults(t *testing.T) {
 func TestAnalyzeRealSTUNResults(t *testing.T) {
 	timeout := 3 * time.Second
 	networkList := strings.Split("tcp6,tcp4,udp4", ",")
-	allResults, err := GetNetworksPublicIPs(networkList, "", timeout, nil)
+	allResults, err := GetNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
 	if err != nil {
 		fmt.Println("failed: ", err)
 		return

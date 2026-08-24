@@ -31,13 +31,13 @@ func newSessionConfig(logWriter io.Writer) *AppNetcatConfig {
 		swriter = termout.NewSwitchableWriter(logWriter, true)
 	}
 	return &AppNetcatConfig{
-		LogWriter:           swriter,
-		Logger:              log.New(swriter, "", 0),
-		ctx:                 context.Background(),
-		tlsECCertEnabled:    true,
-		stunSrv:             strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","),
-		mqttServers:         strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","),
-		verbose:             true,
+		LogWriter:        swriter,
+		Logger:           log.New(swriter, "", 0),
+		ctx:              context.Background(),
+		tlsECCertEnabled: true,
+		stunSrv:          strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","),
+		mqttServers:      strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","),
+		verbose:          true,
 	}
 }
 
@@ -48,7 +48,7 @@ func settleLogging(config *AppNetcatConfig) {
 		return
 	}
 	if config.verboseWithTime || config.keepOpen || isAppModeRequiredKeepOpen(config) {
-		config.Logger = termout.NewLog(config.LogWriter, "["+constructorArgv0+"] ", log.LstdFlags|log.Lmsgprefix)
+		config.Logger = termout.NewLog(config.LogWriter, "["+constructorArgv0+"] ")
 		config.verboseWithTime = true
 	}
 }
@@ -203,17 +203,7 @@ func NewSocks5ServerConfig(logWriter io.Writer, o Socks5ServerOptions) (*AppNetc
 	}
 
 	// :s5s 应用席位结构化选中（鉴权拆分、上游链与出站绑定解析在应用配置内）。
-	appCfg, err := buildS5SConfig(logWriter, s5sSpec{
-		Auth:          o.Auth,
-		EnableConnect: true,
-		EnableUDP:     o.EnableUDP,
-		EnableBind:    o.EnableBind,
-		EnableSocks5:  true,
-		EnableHTTP:    o.EnableHTTP,
-		Upstream:      o.Upstream,
-		LocalBind:     o.OutboundBind,
-		ServerIP:      o.ServerIP,
-	})
+	appCfg, err := buildS5SConfig(logWriter, o)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +211,7 @@ func NewSocks5ServerConfig(logWriter io.Writer, o Socks5ServerOptions) (*AppNetc
 	if appCfg.UpstreamClient != nil && config.accessControl != nil {
 		config.Logger.Printf(":s5s -x enabled: outbound ACL checks the requested host and port; resolved-IP rules cannot be verified because DNS is handled by the upstream proxy.\n")
 	}
-	config.runApp = lookupBuiltinApp(":s5s")
+	config.runAppSpawn = spawnS5SApp
 	config.runAppConfig = appCfg
 
 	if conflictCheck(config) != 0 {
@@ -439,7 +429,7 @@ func configureP2PAppMode(config *AppNetcatConfig) error {
 	}
 	if muxCfg != nil {
 		muxCfg.AccessCtrl = config.accessControl
-		config.runApp = lookupBuiltinApp(":mux")
+		config.runAppSpawn = spawnMuxApp
 		config.runAppConfig = muxCfg
 	}
 
@@ -457,7 +447,7 @@ func configureP2PAppMode(config *AppNetcatConfig) error {
 // 弱密钥拒绝 / 二维码）、网络协议族收窄、默认加密
 // （UDP 场景 KCP + TLS/DTLS，ss 轻量加密）与中继约束。
 func deriveP2PSession(config *AppNetcatConfig) error {
-	if config.kcpEnabled || config.kcpSEnabled {
+	if config.kcpEnabled {
 		config.udpProtocol = true
 	}
 	if err := splitLocalBind(config); err != nil {

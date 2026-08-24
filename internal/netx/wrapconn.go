@@ -3,7 +3,6 @@
 package netx
 
 import (
-	"io"
 	"net"
 	"time"
 )
@@ -14,46 +13,44 @@ type DummyAddr string
 func (d DummyAddr) Network() string { return string(d) }
 func (d DummyAddr) String() string  { return string(d) }
 
-// PipeConn 在协商连接与内置应用之间建立替身输入输出：
-// 应用侧以 PipeConn 自身按 net.Conn 读写，宿主侧经 In 读应用输出、
-// 经 Out 写应用输入（同一对内存管道的两端）。
+// PipeConn 在协商连接与内置应用之间建立替身输入输出：应用侧以
+// PipeConn 自身按 net.Conn 读写（app 末端），宿主侧经 Host 同一末端
+// 读应用输出、写应用输入。
 type PipeConn struct {
 	net.Conn
-	In, in   net.Conn
-	Out, out net.Conn
+	Host net.Conn
+	app  net.Conn
 }
 
+// NewPipeConn 建立替身管道：原始连接承载地址信息，net.Pipe 两端
+// 分属应用与宿主。
 func NewPipeConn(originalConn net.Conn) *PipeConn {
 	a, b := net.Pipe()
 
 	return &PipeConn{
 		Conn: originalConn,
-		in:   a,
-		Out:  b,
-		In:   b,
-		out:  a,
+		app:  a,
+		Host: b,
 	}
 }
 
-// 实现 net.Conn 接口
+// 实现 net.Conn 接口（应用侧读写落在 app 末端）
 func (p *PipeConn) Read(b []byte) (n int, err error) {
-	return p.in.Read(b)
+	return p.app.Read(b)
 }
 
 func (p *PipeConn) Write(b []byte) (n int, err error) {
-	return p.out.Write(b)
+	return p.app.Write(b)
 }
 
 func (p *PipeConn) Close() error {
-	p.Out.Close()
-	p.out.Close()
+	p.Host.Close()
+	p.app.Close()
 	return nil
 }
 
 func (p *PipeConn) CloseWrite() error {
-	if c, ok := p.out.(io.Closer); ok {
-		c.Close()
-	}
+	p.app.Close()
 	return nil
 }
 
@@ -64,17 +61,14 @@ func (p *PipeConn) LocalAddr() net.Addr {
 func (p *PipeConn) RemoteAddr() net.Addr {
 	return p.Conn.RemoteAddr()
 }
+
+// deadline 仅作用于应用侧末端（与旧实现一致：宿主侧不设 deadline）
 func (p *PipeConn) SetDeadline(t time.Time) error {
-	err := p.in.SetDeadline(t)
-	if err != nil {
-		return err
-	}
-	err = p.out.SetDeadline(t)
-	return err
+	return p.app.SetDeadline(t)
 }
 func (p *PipeConn) SetReadDeadline(t time.Time) error {
-	return p.in.SetReadDeadline(t)
+	return p.app.SetReadDeadline(t)
 }
 func (p *PipeConn) SetWriteDeadline(t time.Time) error {
-	return p.out.SetWriteDeadline(t)
+	return p.app.SetWriteDeadline(t)
 }

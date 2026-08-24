@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -133,12 +134,14 @@ func loopbackUDPP2PInfo(localAddr, remoteAddr string) *P2PAddressInfo {
 }
 
 func runTCPTraversal(ctx context.Context, info *P2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
-	conn, isClient, err := Auto_P2P_TCP_NAT_Traversal(
+	isClient := planRole(info, os.Getenv("ROLE_DEBUG"))
+	conn, err := Auto_P2P_TCP_NAT_Traversal(
 		ctx,
 		"tcp4",
 		"tcp-context-test",
 		info,
 		&P2PSessionContext{},
+		isClient,
 		0,
 		logWriter,
 	)
@@ -146,12 +149,14 @@ func runTCPTraversal(ctx context.Context, info *P2PAddressInfo, logWriter io.Wri
 }
 
 func runUDPTraversal(ctx context.Context, info *P2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
-	conn, isClient, _, err := Auto_P2P_UDP_NAT_Traversal(
+	isClient := planRole(info, os.Getenv("ROLE_DEBUG"))
+	conn, _, err := Auto_P2P_UDP_NAT_Traversal(
 		ctx,
 		"udp4",
 		"udp-context-test",
 		info,
 		&P2PSessionContext{},
+		isClient,
 		0,
 		nil,
 		logWriter,
@@ -201,10 +206,9 @@ func TestAutoP2PUDPTraversalSuccessfulConnectionTransfer(t *testing.T) {
 	addrA, addrB := reserveUDPAddrPair(t)
 	infoA := loopbackUDPP2PInfo(addrA, addrB)
 	infoB := loopbackUDPP2PInfo(addrB, addrA)
-	sessCtx := &P2PSessionContext{}
 
-	aIsClient := SelectRole(infoA, sessCtx)
-	bIsClient := SelectRole(infoB, sessCtx)
+	aIsClient := SelectRole(infoA)
+	bIsClient := SelectRole(infoB)
 	if aIsClient == bIsClient {
 		t.Fatal("loopback peers selected the same UDP traversal role")
 	}
@@ -323,10 +327,9 @@ func TestAutoP2PTCPTraversalSuccessfulOwnershipTransfer(t *testing.T) {
 	addrA, addrB := reserveTCPAddrPair(t)
 	infoA := loopbackP2PInfo(addrA, addrB)
 	infoB := loopbackP2PInfo(addrB, addrA)
-	sessCtx := &P2PSessionContext{}
 
-	aIsClient := SelectRole(infoA, sessCtx)
-	bIsClient := SelectRole(infoB, sessCtx)
+	aIsClient := SelectRole(infoA)
+	bIsClient := SelectRole(infoB)
 	if aIsClient == bIsClient {
 		t.Fatal("loopback peers selected the same TCP traversal role")
 	}

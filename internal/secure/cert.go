@@ -7,7 +7,6 @@ import (
 	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -107,116 +106,6 @@ func VerifyPeerCertificateByPSK(psk string) func(rawCerts [][]byte, verifiedChai
 
 		return nil
 	}
-}
-
-// GenerateRSACACertificate 生成自签名 RSA CA 证书，返回证书与私钥的 PEM。
-func GenerateRSACACertificate(CN string) ([]byte, []byte, error) {
-	// 生成 RSA 密钥对
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, nil, err
-	}
-	// 生成随机序列号
-	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
-	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// 准备自签名证书模板
-	template := x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject: pkix.Name{
-			CommonName: CN,
-		},
-		NotBefore:             time.Now().AddDate(-1, 0, 0),
-		NotAfter:              time.Now().AddDate(1, 0, 0),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-
-	// 生成自签名 CA 证书
-	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	key := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})
-
-	return cert, key, nil
-}
-
-// GenerateRSACertificate 以临时 RSA CA 自签一张服务端证书（leaf 复用
-// CA 私钥），返回可直接用于 TLS 的证书对。
-func GenerateRSACertificate(sni string) (*tls.Certificate, error) {
-	ca_data, cakey_data, err := GenerateRSACACertificate("Root CA")
-	if err != nil {
-		return nil, err
-	}
-	caCertBlock, _ := pem.Decode(ca_data)
-	caKeyBlock, _ := pem.Decode(cakey_data)
-	caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	caKey, err := x509.ParsePKCS1PrivateKey(caKeyBlock.Bytes)
-	if err != nil {
-		return nil, err
-	}
-
-	// // 生成 RSA 密钥对
-	// privateKey, err := rsa.GenerateKey(rand.Reader, 1024)
-	// if err != nil {
-	// 	return nil, err
-	// }
-	// 直接使用 CA 证书的私钥，而不生成新的私钥
-	privateKey := caKey
-
-	// 生成随机序列号
-	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
-	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
-	if err != nil {
-		return nil, err
-	}
-
-	// 创建证书
-	template := &x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject: pkix.Name{
-			CommonName: sni,
-		},
-		NotBefore:   time.Now().AddDate(-1, 0, 0),
-		NotAfter:    time.Now().AddDate(1, 0, 0),
-		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:    []string{sni},
-	}
-
-	certBytes, err := x509.CreateCertificate(rand.Reader, template, caCert, &privateKey.PublicKey, caKey)
-	if err != nil {
-		return nil, err
-	}
-	certPEM := new(bytes.Buffer)
-	pem.Encode(certPEM, &pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: certBytes,
-	})
-
-	certPrivKeyPEM := new(bytes.Buffer)
-	pem.Encode(certPrivKeyPEM, &pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
-	})
-
-	// 将证书和私钥组合为 tls.Certificate
-	certificate, err := tls.X509KeyPair(certPEM.Bytes(), certPrivKeyPEM.Bytes())
-	if err != nil {
-		return nil, err
-	}
-
-	return &certificate, nil
 }
 
 // GenerateECDSACACertificate 生成自签名 ECDSA CA 证书；psk 非空时私钥

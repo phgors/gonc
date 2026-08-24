@@ -48,7 +48,7 @@ type socks5ServerOptions struct {
 	kcp          bool   // 监听连接使用 KCP（UDP）加速
 }
 
-// newSocks5ServerFlagSet 注册 server 旗标（命令绑定与帮助共用）。
+// newSocks5ServerFlagSet 注册 server 旗标。
 func newSocks5ServerFlagSet(o *socks5ServerOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("socks5 server", pflag.ContinueOnError)
 
@@ -113,7 +113,7 @@ func newSocks5ServerCommand() *cobra.Command {
 				KCP:          o.kcp,
 				ACLFile:      o.acl,
 			})
-			return runConfigured(cmd, config, err)
+			return runConfigured(config, err)
 		},
 	}
 	cmd.Flags().AddFlagSet(newSocks5ServerFlagSet(&o))
@@ -131,7 +131,7 @@ type socks5ClientOptions struct {
 	kcp   bool   // 到代理的连接使用 KCP（UDP）
 }
 
-// newSocks5ClientFlagSet 注册 client 旗标（命令绑定与帮助共用）。
+// newSocks5ClientFlagSet 注册 client 旗标。
 func newSocks5ClientFlagSet(o *socks5ClientOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("socks5 client", pflag.ContinueOnError)
 	fs.StringVar(&o.proxy, "proxy", "", "SOCKS5 代理地址：socks5://[user:pass@]host:port（加密代理用 socks5s://host:port?psk=key）")
@@ -173,7 +173,7 @@ func newSocks5ClientCommand() *cobra.Command {
 				TargetHost: args[0],
 				TargetPort: args[1],
 			})
-			return runConfigured(cmd, config, err)
+			return runConfigured(config, err)
 		},
 	}
 	cmd.Flags().AddFlagSet(newSocks5ClientFlagSet(&o))

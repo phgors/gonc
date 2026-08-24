@@ -33,7 +33,7 @@ type p2pOptions struct {
 	ipv4, ipv6    bool   // 仅使用 IPv4 / IPv6
 }
 
-// newP2PFlagSet 注册 p2p 旗标（命令绑定与帮助共用）。
+// newP2PFlagSet 注册 p2p 旗标。
 func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("p2p", pflag.ContinueOnError)
 
@@ -86,40 +86,6 @@ func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	return fs
 }
 
-// configOptions 把已绑定的旗标值与位置参数（会话密钥）映射为构造器输入；
-// fs 用于判断带默认值的服务器清单旗标是否被用户显式设置（含显式置空）。
-func (o *p2pOptions) configOptions(fs *pflag.FlagSet, sessionKey string) apps.P2POptions {
-	opts := apps.P2POptions{
-		SessionKey:         sessionKey,
-		Wait:               o.wait,
-		Hello:              o.hello,
-		Relay:              o.relay,
-		RelayFallback:      o.relayFallback,
-		LocalBind:          o.local,
-		Plain:              o.plain,
-		TLS:                o.tls,
-		ShadowStream:       o.ss,
-		KCP:                o.kcp,
-		UDP:                o.udp,
-		IPv4:               o.ipv4,
-		IPv6:               o.ipv6,
-		ACLFile:            o.acl,
-		Link:               o.link,
-		LinkAgent:          o.linkagent,
-		ReportURL:          o.reportURL,
-		ShowQRCode:         o.qr,
-		Progress:           o.progress,
-		Quiet:              o.quiet,
-	}
-	if fs.Changed("stun") {
-		opts.STUNServers = &o.stun
-	}
-	if fs.Changed("broker") {
-		opts.MQTTBrokers = &o.broker
-	}
-	return opts
-}
-
 // newP2PCommand 构造 `gonc p2p <session-key>` 子命令。
 func newP2PCommand() *cobra.Command {
 	var o p2pOptions
@@ -145,8 +111,38 @@ session-key 支持：
   gonc p2p @psk.txt --relay-fallback socks5://1.2.3.4:1080   # 穿透失败走中继`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := apps.NewP2PConfig(cmd.ErrOrStderr(), o.configOptions(cmd.Flags(), args[0]))
-			return runConfigured(cmd, config, err)
+			opts := apps.P2POptions{
+				SessionKey:    args[0],
+				Wait:          o.wait,
+				Hello:         o.hello,
+				Relay:         o.relay,
+				RelayFallback: o.relayFallback,
+				LocalBind:     o.local,
+				Plain:         o.plain,
+				TLS:           o.tls,
+				ShadowStream:  o.ss,
+				KCP:           o.kcp,
+				UDP:           o.udp,
+				IPv4:          o.ipv4,
+				IPv6:          o.ipv6,
+				ACLFile:       o.acl,
+				Link:          o.link,
+				LinkAgent:     o.linkagent,
+				ReportURL:     o.reportURL,
+				ShowQRCode:    o.qr,
+				Progress:      o.progress,
+				Quiet:         o.quiet,
+			}
+			// 服务器清单只在用户显式给出时传递（含显式置空），
+			// 未给即用库默认清单。
+			if cmd.Flags().Changed("stun") {
+				opts.STUNServers = &o.stun
+			}
+			if cmd.Flags().Changed("broker") {
+				opts.MQTTBrokers = &o.broker
+			}
+			config, err := apps.NewP2PConfig(cmd.ErrOrStderr(), opts)
+			return runConfigured(config, err)
 		},
 	}
 	cmd.Flags().AddFlagSet(newP2PFlagSet(&o))

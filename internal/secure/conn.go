@@ -48,7 +48,6 @@ func putBuffer(b []byte) {
 // IV、此后密钥流连续加密；首读先取对端 IV 再连续解密。
 type SecureStreamConn struct {
 	conn net.Conn
-	key  [32]byte
 
 	writeOnce sync.Once
 	readOnce  sync.Once
@@ -71,7 +70,6 @@ func NewSecureStreamConn(conn net.Conn, key [32]byte) (*SecureStreamConn, error)
 	}
 	return &SecureStreamConn{
 		conn:  conn,
-		key:   key,
 		block: block,
 	}, nil
 }
@@ -107,7 +105,7 @@ func (s *SecureStreamConn) Write(p []byte) (int, error) {
 		s.encStream.XORKeyStream(buf[ivSize:], p)
 
 		// 3. 一次性发送
-		if _, err := s.WriteFull(buf); err != nil {
+		if _, err := s.writeFull(buf); err != nil {
 			return 0, err
 		}
 		return len(p), nil
@@ -119,11 +117,11 @@ func (s *SecureStreamConn) Write(p []byte) (int, error) {
 	defer putBuffer(buf)
 
 	s.encStream.XORKeyStream(buf, p)
-	return s.WriteFull(buf)
+	return s.writeFull(buf)
 }
 
-// WriteFull 循环写直到全部发出（应对底层连接的部分写）。
-func (s *SecureStreamConn) WriteFull(data []byte) (int, error) {
+// writeFull 循环写直到全部发出（应对底层连接的部分写）。
+func (s *SecureStreamConn) writeFull(data []byte) (int, error) {
 	total := 0
 	for total < len(data) {
 		n, err := s.conn.Write(data[total:])
@@ -184,7 +182,6 @@ func (s *SecureStreamConn) SetWriteDeadline(t time.Time) error { return s.conn.S
 // 适配 UDP 语义（包内 IV 前置）。
 type SecurePacketConn struct {
 	conn  net.Conn
-	key   [32]byte
 	block cipher.Block // 缓存 block，避免每次加解密重建
 }
 
@@ -194,7 +191,7 @@ func NewSecurePacketConn(conn net.Conn, key [32]byte) (*SecurePacketConn, error)
 	if err != nil {
 		return nil, err
 	}
-	return &SecurePacketConn{conn: conn, key: key, block: block}, nil
+	return &SecurePacketConn{conn: conn, block: block}, nil
 }
 
 // Write 逐包加密：每包独立生成 IV，按 IV+密文 一次性写出。
@@ -268,7 +265,6 @@ func (s *SecurePacketConn) SetWriteDeadline(t time.Time) error { return s.conn.S
 // 实现 PacketConn 接口。
 type SecureUDPConn struct {
 	conn  *net.UDPConn
-	key   [32]byte
 	block cipher.Block // 缓存 block
 }
 
@@ -278,7 +274,7 @@ func NewSecureUDPConn(conn *net.UDPConn, key [32]byte) (*SecureUDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SecureUDPConn{conn: conn, key: key, block: block}, nil
+	return &SecureUDPConn{conn: conn, block: block}, nil
 }
 
 // WriteTo 向指定地址发送一个加密包（IV 前置）。

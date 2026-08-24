@@ -43,12 +43,8 @@ var framePool = sync.Pool{
 	},
 }
 
-// NewFramedConn 将一个会话包装成一个带帧的全双工流
-func NewFramedConn(r io.ReadCloser, w io.WriteCloser) *FramedConn {
-	return NewFramedConnWithOptions(r, w, FramedConnOptions{})
-}
-
-// NewFramedConnWithOptions 以选项构造帧层连接。
+// NewFramedConnWithOptions 以选项构造帧层连接：将一个会话包装成一个
+// 带帧的全双工流。
 func NewFramedConnWithOptions(r io.ReadCloser, w io.WriteCloser, options FramedConnOptions) *FramedConn {
 	return &FramedConn{
 		sessR:                r,
