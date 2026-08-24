@@ -115,7 +115,7 @@ func NewNatCheckConfig(logWriter io.Writer, o NatCheckOptions) (*AppNetcatConfig
 		return nil, err
 	}
 	// 探测是功能模块而非连接会话；STUN 清单经 ctx 设置随探测下发。
-	config.featureModulesRun = append(config.featureModulesRun, "nat-checker")
+	config.natCheckMode = true
 	if conflictCheck(config) != 0 {
 		return nil, fmt.Errorf("conflicting options")
 	}

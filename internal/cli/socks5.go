@@ -162,9 +162,7 @@ func newSocks5ClientCommand() *cobra.Command {
   gonc socks5 client --proxy socks5s://1.2.3.4:1080?psk=Str0ngK3yA example.com 443`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if o.proxy == "" {
-				return fmt.Errorf("socks5 client requires --proxy")
-			}
+			// --proxy 必填由 MarkFlagRequired 统一裁决（缺失时 RunE 不会执行）
 			config, err := apps.NewSocks5ClientConfig(cmd.ErrOrStderr(), apps.Socks5ClientOptions{
 				Proxy:      o.proxy,
 				TLS:        o.tls,

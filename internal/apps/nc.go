@@ -82,9 +82,12 @@ type AppNetcatConfig struct {
 	fileACL           string
 	plainTransport    bool
 	p2pReportURL      string
-	featureModulesRun []string
-	verbose           bool
-	verboseWithTime   bool
+	// natCheckMode 功能模块形态（NAT 检测）：非连接会话，RunParsed 直派
+	// runNATChecker——历史版本曾用 []string+switch 的字符串注册表，单模块
+	// 下属假想面，已退役。
+	natCheckMode    bool
+	verbose         bool
+	verboseWithTime bool
 }
 
 // AppExitError 携带进程退出码的错误：RunParsed 的返回值经它传给
@@ -127,8 +130,8 @@ func RunParsed(console net.Conn, config *AppNetcatConfig) int {
 	ensureSignalHandler()
 	startPprofFromEnv(config)
 	defer console.Close()
-	if len(config.featureModulesRun) != 0 {
-		return runFeatureModules(console, config)
+	if config.natCheckMode {
+		return runNATChecker(console, config)
 	}
 
 	if config.p2pSessionKey != "" {
@@ -591,27 +594,9 @@ func runDialMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, por
 	return handleSingleConnection(console, ncconfig, conn)
 }
 
-// runFeatureModules 运行非连接型功能模块（当前仅 nat-checker）。
-func runFeatureModules(console net.Conn, ncconfig *AppNetcatConfig) int {
-	ret := 0
-	for _, module := range ncconfig.featureModulesRun {
-		switch module {
-		case "nat-checker":
-			ret = runNATChecker(console, ncconfig)
-			if ret != 0 {
-				return ret
-			}
-		default:
-			ncconfig.Logger.Printf("Unknown feature module: %s\n", module)
-			return 1
-		}
-	}
-	return 0
-}
-
-// init_TLS 生成 TLS 证书：按 EC 开关（可由 PSK 派生）生成；
+// initTLS 生成 TLS 证书：按 EC 开关（可由 PSK 派生）生成；
 // 服务端形态强制持有证书。
-func init_TLS(ncconfig *AppNetcatConfig, genCertForced bool) ([]tls.Certificate, error) {
+func initTLS(ncconfig *AppNetcatConfig, genCertForced bool) ([]tls.Certificate, error) {
 	var certs []tls.Certificate
 	if isTLSEnabled(ncconfig) {
 		if ncconfig.listenMode {
@@ -883,7 +868,7 @@ func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationCon
 	config.InsecureSkipVerify = true
 
 	genCertForced := ncconfig.presharedKey != ""
-	certs, err := init_TLS(ncconfig, genCertForced)
+	certs, err := initTLS(ncconfig, genCertForced)
 	if err != nil {
 		return nil, err
 	}

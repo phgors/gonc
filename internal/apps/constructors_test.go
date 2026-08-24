@@ -46,8 +46,8 @@ func TestNewNatCheckConfigDerivations(t *testing.T) {
 				if !reflect.DeepEqual(stunSet(c.stunServers), defaultStun) {
 					t.Fatalf("stun list = %v, want library defaults", c.stunServers)
 				}
-				if !reflect.DeepEqual(c.featureModulesRun, []string{"nat-checker"}) {
-					t.Fatalf("feature modules = %v", c.featureModulesRun)
+				if !c.natCheckMode {
+					t.Fatal("nat-check 构造应置位功能模块形态")
 				}
 				if c.keepOpen {
 					t.Fatal("probe session must not derive keep-open")
