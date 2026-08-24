@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -186,33 +185,14 @@ func TestP2PSessionOverLoopbackSignal(t *testing.T) {
 	}
 }
 
-// startLoopbackS5S 在真回环 TCP 上起一个 :s5s 服务端（每连接一会话），
-// 返回地址与「中继控制连接关闭」信号——拨号直穿成功后未用中继被清理
-// 时，对应服务端会话结束即发信号。
+// startLoopbackS5S 薄包 startS5SListenerNotify：每会话结束发信号——
+// 拨号直穿成功后未用中继被清理时，对应 :s5s 会话结束即发信号。
 func startLoopbackS5S(t *testing.T) (host, port string, relayGone chan struct{}) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen loopback s5s: %v", err)
-	}
-	t.Cleanup(func() { ln.Close() })
 	gone := make(chan struct{}, 8)
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				s5sAppMainWithConfig(c, [32]byte{}, newS5STestConfig(),
-					termout.NewProgressStats(), termout.NewProgressStats())
-				gone <- struct{}{}
-			}(conn)
-		}
-	}()
-	tcpAddr := ln.Addr().(*net.TCPAddr)
-	return "127.0.0.1", strconv.Itoa(tcpAddr.Port), gone
+	addr := startS5SListenerNotify(t, newS5STestConfig(), func() { gone <- struct{}{} })
+	h, p, _ := net.SplitHostPort(addr)
+	return h, p, gone
 }
 
 // TestDialP2PFullChainOverLoopbackSignal 会合 seam 贯通后的全链特征化：

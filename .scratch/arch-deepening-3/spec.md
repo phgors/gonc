@@ -1,6 +1,7 @@
 # arch-deepening-3 · 架构深化战役（第三轮）
 
-Status: in-progress
+Status: done
+Completed: 2026-08-25（八票全落地；416 测试全绿）
 Created: 2026-08-25（第三轮扫描报告 architecture-review-20260825-031452.html，七候选全采纳；ADR 0005–0012 复核无冲突）
 
 ## 目标

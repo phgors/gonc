@@ -345,11 +345,7 @@ func startUDPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	if ncconfig.keepOpen {
 		stats_in := termout.NewProgressStats()
 		stats_out := termout.NewProgressStats()
-		if ncconfig.progressEnabled {
-			wg := &sync.WaitGroup{}
-			done := make(chan bool)
-			showProgress(ncconfig, stats_in, stats_out, done, wg)
-		}
+		defer startSessionProgress(ncconfig, stats_in, stats_out)()
 		for {
 			newSess, err := usessListener.Accept()
 			if err != nil {
@@ -456,11 +452,7 @@ func startTCPListener(console net.Conn, ncconfig *AppNetcatConfig, network, host
 	if ncconfig.keepOpen {
 		stats_in := termout.NewProgressStats()
 		stats_out := termout.NewProgressStats()
-		if ncconfig.progressEnabled {
-			wg := &sync.WaitGroup{}
-			done := make(chan bool)
-			showProgress(ncconfig, stats_in, stats_out, done, wg)
-		}
+		defer startSessionProgress(ncconfig, stats_in, stats_out)()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
@@ -699,6 +691,22 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.Progress
 		Ready:     func() bool { return ncconfig.runtime.isReady() },
 		ConnCount: func() int32 { return ncconfig.runtime.connectionCount() },
 	}, statsIn, statsOut, done, wg)
+}
+
+// startSessionProgress 按 progressEnabled 启动进度渲染，返回的 stop 须在
+// 会话结束时调用——四处手搓 wg/done 舞步（TCP/UDP 监听 keepOpen 两处 +
+// 单连接形态）的单一归宿（形态对齐 p2p_orchestration 的 startP2PProgress）。
+func startSessionProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.ProgressStats) func() {
+	if !ncconfig.progressEnabled {
+		return func() {}
+	}
+	wg := &sync.WaitGroup{}
+	done := make(chan bool)
+	showProgress(ncconfig, statsIn, statsOut, done, wg)
+	return func() {
+		done <- true
+		wg.Wait()
+	}
 }
 
 // conflictCheck 逐条裁决旗标互斥（返回 1 即冲突，日志已说明原因）。
@@ -1008,15 +1016,7 @@ func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn ne
 	stats_in := termout.NewProgressStats()
 	stats_out := termout.NewProgressStats()
 
-	if ncconfig.progressEnabled {
-		wg := &sync.WaitGroup{}
-		done := make(chan bool)
-		showProgress(ncconfig, stats_in, stats_out, done, wg)
-		defer func() {
-			done <- true
-			wg.Wait()
-		}()
-	}
+	defer startSessionProgress(ncconfig, stats_in, stats_out)()
 
 	return handleConnection(console, ncconfig, ncconfig.connConfig, conn, stats_in, stats_out)
 }

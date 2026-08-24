@@ -19,6 +19,13 @@ import (
 // startS5SListener 在回环地址上启动真实的 :s5s 服务端，返回监听地址。
 func startS5SListener(t *testing.T, cfg *AppS5SConfig) string {
 	t.Helper()
+	return startS5SListenerNotify(t, cfg, nil)
+}
+
+// startS5SListenerNotify 是带每会话结束通知的扩展形态——relay 清理观测
+// （p2p_loopback）等需要知道 :s5s 会话何时结束的用例共用同一 harness。
+func startS5SListenerNotify(t *testing.T, cfg *AppS5SConfig, onSessionDone func()) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("s5s listen: %v", err)
@@ -30,7 +37,13 @@ func startS5SListener(t *testing.T, cfg *AppS5SConfig) string {
 			if err != nil {
 				return
 			}
-			go s5sAppMainWithConfig(conn, [32]byte{}, cfg, termout.NewProgressStats(), termout.NewProgressStats())
+			go func(c net.Conn) {
+				defer c.Close()
+				s5sAppMainWithConfig(c, [32]byte{}, cfg, termout.NewProgressStats(), termout.NewProgressStats())
+				if onSessionDone != nil {
+					onSessionDone()
+				}
+			}(conn)
 		}
 	}()
 	return ln.Addr().String()
