@@ -12,7 +12,7 @@ var (
 
 func TestEasyP2PMPOptionsNormalized(t *testing.T) {
 	relay := &RelayPacketConn{}
-	signal := &MQTTSignalSession{}
+	signal := &mqttSignalSession{}
 	options := EasyP2PMPOptions{
 		Bind:             "127.0.0.1:0",
 		MultipathEnabled: true,

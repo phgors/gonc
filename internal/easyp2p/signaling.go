@@ -183,7 +183,7 @@ func (c *signalCore) deliverMessage(waiter *signalWaiter, topic string, index in
 // exchange 是信令交换的编排核心：订阅 → 按形态发布（burst 风暴 + 保活
 // ticker 的后台发布器）→ 等待匹配消息或超时/取消。
 //
-// 上游: MQTT_SecureExchangeWithSession（加密交换）与各 adapter 的 exchange
+// 上游: mQTT_SecureExchangeWithSession（加密交换）与各 adapter 的 exchange
 // 下游: signalTransport.subscribeTopic/publishTopic · addWaiter/dispatchMessage
 // 不变量: 自载荷一律过滤（多 broker 回声不误配）；匹配成功后仍保活发布
 //
@@ -273,7 +273,7 @@ func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSa
 	}
 
 	switch exmode {
-	case EXMODE_waitOnly:
+	case eXMODE_waitOnly:
 	case exmodePublishOnly:
 		success := c.transport.publishTopicPreferred(exchangeCtx, topic, qos, sendData, preferredBrokerIndex)
 		if success == 0 {
@@ -292,7 +292,7 @@ func (c *signalCore) exchange(ctx context.Context, exmode int, sendData, topicSa
 
 	select {
 	case r := <-waiter.recvCh:
-		if exmode != EXMODE_waitOnly {
+		if exmode != eXMODE_waitOnly {
 			c.transport.publishTopic(c.ctx, topic, qos, sendData, 1, 0)
 			stopPublisherAfter(signalPublishKeepAlive)
 			keepAlive = true

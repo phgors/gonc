@@ -86,7 +86,7 @@ func TestSignalCoreKeepsOnlyLatestMessageBeforeWaiter(t *testing.T) {
 
 func TestMQTTSignalSessionCloseHasNoFixedDelay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	session := &MQTTSignalSession{
+	session := &mqttSignalSession{
 		ctx:    ctx,
 		cancel: cancel,
 	}
@@ -94,7 +94,7 @@ func TestMQTTSignalSessionCloseHasNoFixedDelay(t *testing.T) {
 	startedAt := time.Now()
 	session.Close()
 	if elapsed := time.Since(startedAt); elapsed >= 100*time.Millisecond {
-		t.Fatalf("MQTTSignalSession.Close took %s, want less than 100ms", elapsed)
+		t.Fatalf("mqttSignalSession.Close took %s, want less than 100ms", elapsed)
 	}
 }
 

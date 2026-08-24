@@ -64,7 +64,7 @@ func TestGetPublicIPsClosesSuccessfulTCPConnection(t *testing.T) {
 		peerClosed <- readErr
 	}()
 
-	results, err := GetPublicIPsContext(WithSessionSettings(context.Background(), settings), "tcp4", ":0", 2*time.Second, nil)
+	results, err := getPublicIPsContext(WithSessionSettings(context.Background(), settings), "tcp4", ":0", 2*time.Second, nil)
 	if err != nil {
 		t.Fatalf("GetPublicIPs returned error: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestGetPublicIPsContextCancellationClosesTCPConnection(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(WithSessionSettings(context.Background(), settings))
 	result := make(chan error, 1)
 	go func() {
-		_, callErr := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, nil)
+		_, callErr := getPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, nil)
 		result <- callErr
 	}()
 
@@ -138,10 +138,10 @@ func TestGetPublicIPsContextCancellationClosesTCPConnection(t *testing.T) {
 	select {
 	case callErr := <-result:
 		if !errors.Is(callErr, cancelCause) {
-			t.Fatalf("GetPublicIPsContext error = %v, want %v", callErr, cancelCause)
+			t.Fatalf("getPublicIPsContext error = %v, want %v", callErr, cancelCause)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("GetPublicIPsContext did not return after cancellation")
+		t.Fatal("getPublicIPsContext did not return after cancellation")
 	}
 
 	select {
@@ -163,16 +163,16 @@ func TestNATDiscoveryContextCancellationPropagates(t *testing.T) {
 	cancel(cancelCause)
 
 	t.Run("all public IPs", func(t *testing.T) {
-		_, err := GetPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, nil)
+		_, err := getPublicIPsContext(ctx, "tcp4", ":0", 30*time.Second, nil)
 		if !errors.Is(err, cancelCause) {
-			t.Fatalf("GetPublicIPsContext error = %v, want %v", err, cancelCause)
+			t.Fatalf("getPublicIPsContext error = %v, want %v", err, cancelCause)
 		}
 	})
 
 	t.Run("multiple networks", func(t *testing.T) {
-		_, err := GetNetworksPublicIPsContext(ctx, []string{"tcp4"}, ":0", 30*time.Second, nil)
+		_, err := getNetworksPublicIPsContext(ctx, []string{"tcp4"}, ":0", 30*time.Second, nil)
 		if !errors.Is(err, cancelCause) {
-			t.Fatalf("GetNetworksPublicIPsContext error = %v, want %v", err, cancelCause)
+			t.Fatalf("getNetworksPublicIPsContext error = %v, want %v", err, cancelCause)
 		}
 	})
 
@@ -186,7 +186,7 @@ func TestNATDiscoveryContextCancellationPropagates(t *testing.T) {
 
 func TestStunOne(t *testing.T) {
 	timeout := 3 * time.Second
-	results, err := GetPublicIPsContext(context.Background(), "udp4", ":20000", timeout, nil)
+	results, err := getPublicIPsContext(context.Background(), "udp4", ":20000", timeout, nil)
 	if err != nil {
 		return
 	}
@@ -208,7 +208,7 @@ func TestStunOne(t *testing.T) {
 func TestStunN(t *testing.T) {
 	timeout := 30 * time.Second
 	networkList := strings.Split("tcp6,tcp4,udp4", ",")
-	allResults, err := GetNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
+	allResults, err := getNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
 	if err != nil {
 		fmt.Println("failed: ", err)
 		return
@@ -293,7 +293,7 @@ func TestAnalyzeSTUNResults(t *testing.T) {
 	results := getSampleSTUNResults()
 	analyzed := analyzeSTUNResults(results)
 
-	expected := []AnalyzedStunResult{
+	expected := []analyzedStunResult{
 		{
 			NATType: "hard",
 			Network: "udp4",
@@ -333,7 +333,7 @@ func TestAnalyzeSTUNResults(t *testing.T) {
 	}
 
 	// 转成 map[key]=result 方便比对顺序无关
-	expectedMap := make(map[string]AnalyzedStunResult)
+	expectedMap := make(map[string]analyzedStunResult)
 	for _, e := range expected {
 		key := e.Network + "|" + e.NAT
 		expectedMap[key] = e
@@ -356,7 +356,7 @@ func TestAnalyzeSTUNResults(t *testing.T) {
 func TestAnalyzeRealSTUNResults(t *testing.T) {
 	timeout := 3 * time.Second
 	networkList := strings.Split("tcp6,tcp4,udp4", ",")
-	allResults, err := GetNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
+	allResults, err := getNetworksPublicIPsContext(context.Background(), networkList, "", timeout, nil)
 	if err != nil {
 		fmt.Println("failed: ", err)
 		return

@@ -28,9 +28,9 @@ func TestDoAutoP2PEx2PreservesCancelCause(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(want)
 
-	_, _, err := Do_autoP2PEx2(ctx, []string{"tcp4"}, "", "context-cause-test", time.Second, true, nil, io.Discard, nil)
+	_, _, err := do_autoP2PEx2(ctx, []string{"tcp4"}, "", "context-cause-test", time.Second, true, nil, io.Discard, nil)
 	if !errors.Is(err, want) {
-		t.Fatalf("Do_autoP2PEx2 error = %v, want cancellation cause", err)
+		t.Fatalf("do_autoP2PEx2 error = %v, want cancellation cause", err)
 	}
 }
 
@@ -39,8 +39,8 @@ func TestMQTTSignalExchangePreservesParentCancelCause(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(want)
 
-	signal := &MQTTSignalSession{}
-	_, _, _, err := signal.exchange(ctx, EXMODE_waitOnly, "", "", "", time.Second, nil, signalNoPreferredBroker)
+	signal := &mqttSignalSession{}
+	_, _, _, err := signal.exchange(ctx, eXMODE_waitOnly, "", "", "", time.Second, nil, signalNoPreferredBroker)
 	if !errors.Is(err, want) {
 		t.Fatalf("MQTT exchange error = %v, want cancellation cause", err)
 	}
@@ -109,8 +109,8 @@ func reserveUDPAddrPair(t *testing.T) (string, string) {
 	return firstAddr, secondAddr
 }
 
-func loopbackP2PInfo(localAddr, remoteAddr string) *P2PAddressInfo {
-	return &P2PAddressInfo{
+func loopbackP2PInfo(localAddr, remoteAddr string) *p2PAddressInfo {
+	return &p2PAddressInfo{
 		Network:       "tcp4",
 		LocalLAN:      localAddr,
 		LocalNAT:      localAddr,
@@ -121,8 +121,8 @@ func loopbackP2PInfo(localAddr, remoteAddr string) *P2PAddressInfo {
 	}
 }
 
-func loopbackUDPP2PInfo(localAddr, remoteAddr string) *P2PAddressInfo {
-	return &P2PAddressInfo{
+func loopbackUDPP2PInfo(localAddr, remoteAddr string) *p2PAddressInfo {
+	return &p2PAddressInfo{
 		Network:       "udp4",
 		LocalLAN:      localAddr,
 		LocalNAT:      localAddr,
@@ -133,14 +133,14 @@ func loopbackUDPP2PInfo(localAddr, remoteAddr string) *P2PAddressInfo {
 	}
 }
 
-func runTCPTraversal(ctx context.Context, info *P2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
+func runTCPTraversal(ctx context.Context, info *p2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
 	isClient := planRole(info, os.Getenv("ROLE_DEBUG"))
-	conn, err := Auto_P2P_TCP_NAT_Traversal(
+	conn, err := auto_P2P_TCP_NAT_Traversal(
 		ctx,
 		"tcp4",
 		"tcp-context-test",
 		info,
-		&P2PSessionContext{},
+		&p2PSessionContext{},
 		isClient,
 		0,
 		logWriter,
@@ -148,14 +148,14 @@ func runTCPTraversal(ctx context.Context, info *P2PAddressInfo, logWriter io.Wri
 	result <- traversalResult{conn: conn, isClient: isClient, err: err}
 }
 
-func runUDPTraversal(ctx context.Context, info *P2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
+func runUDPTraversal(ctx context.Context, info *p2PAddressInfo, logWriter io.Writer, result chan<- traversalResult) {
 	isClient := planRole(info, os.Getenv("ROLE_DEBUG"))
-	conn, _, err := Auto_P2P_UDP_NAT_Traversal(
+	conn, _, err := auto_P2P_UDP_NAT_Traversal(
 		ctx,
 		"udp4",
 		"udp-context-test",
 		info,
-		&P2PSessionContext{},
+		&p2PSessionContext{},
 		isClient,
 		0,
 		nil,
@@ -207,8 +207,8 @@ func TestAutoP2PUDPTraversalSuccessfulConnectionTransfer(t *testing.T) {
 	infoA := loopbackUDPP2PInfo(addrA, addrB)
 	infoB := loopbackUDPP2PInfo(addrB, addrA)
 
-	aIsClient := SelectRole(infoA)
-	bIsClient := SelectRole(infoB)
+	aIsClient := selectRole(infoA)
+	bIsClient := selectRole(infoB)
 	if aIsClient == bIsClient {
 		t.Fatal("loopback peers selected the same UDP traversal role")
 	}
@@ -328,8 +328,8 @@ func TestAutoP2PTCPTraversalSuccessfulOwnershipTransfer(t *testing.T) {
 	infoA := loopbackP2PInfo(addrA, addrB)
 	infoB := loopbackP2PInfo(addrB, addrA)
 
-	aIsClient := SelectRole(infoA)
-	bIsClient := SelectRole(infoB)
+	aIsClient := selectRole(infoA)
+	bIsClient := selectRole(infoB)
 	if aIsClient == bIsClient {
 		t.Fatal("loopback peers selected the same TCP traversal role")
 	}

@@ -73,10 +73,10 @@ func validateNatIP(natIP net.IP, remoteAddr net.Addr) error {
 	return nil
 }
 
-// GetPublicIPsContext 向会话设置中的全部匹配协议的 STUN 服务器并发探测
+// getPublicIPsContext 向会话设置中的全部匹配协议的 STUN 服务器并发探测
 // 公网出口：UDP 共享单一 PacketConn（shPktCon 可注入中继），TCP 逐服务器
 // 拨号。超时未完成的服务器以超时错误入列。
-func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
+func getPublicIPsContext(parentCtx context.Context, network, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel() // Ensure cancel is called to release context resources
 	stunServers := SessionSettingsFromContext(ctx).STUNServers
@@ -369,10 +369,10 @@ func GetFreePort() (int, error) {
 	return 0, fmt.Errorf("no free TCP/UDP ports available")
 }
 
-// GetNetworksPublicIPsContext 对多个网络协议并发执行 GetPublicIPsContext
+// getNetworksPublicIPsContext 对多个网络协议并发执行 getPublicIPsContext
 // 并合并结果；未指定 bind 时自动挑选 TCP/UDP 双可绑定的端口（多轮 UDP
 // 探测各自换端口避免冲突）。
-func GetNetworksPublicIPsContext(ctx context.Context, networkList []string, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
+func getNetworksPublicIPsContext(ctx context.Context, networkList []string, bind string, timeout time.Duration, shPktCon net.PacketConn) ([]*STUNResult, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, cause
 	}
@@ -423,7 +423,7 @@ func GetNetworksPublicIPsContext(ctx context.Context, networkList []string, bind
 		wg.Add(1)
 		go func(network string) {
 			defer wg.Done()
-			results, err := GetPublicIPsContext(ctx, network, bindAddrCandidate, timeout, shPktCon)
+			results, err := getPublicIPsContext(ctx, network, bindAddrCandidate, timeout, shPktCon)
 			if err != nil {
 				errorsChan <- fmt.Errorf("network %s: %v", network, err)
 				return
@@ -452,17 +452,17 @@ func GetNetworksPublicIPsContext(ctx context.Context, networkList []string, bind
 	}
 }
 
-// AnalyzedStunResult 是 NAT 类型分析后的出口结论。
-type AnalyzedStunResult struct {
+// analyzedStunResult 是 NAT 类型分析后的出口结论。
+type analyzedStunResult struct {
 	NATType string `json:"nattype"` // NAT 类型（easy/hard/symm）
 	Network string `json:"network"`
 	LAN     string `json:"lan"`
 	NAT     string `json:"nat"`
 }
 
-// NatIPLocalKey 按（协议， 本地地址， NAT IP）分组的键：同一分组内比较
+// natIPLocalKey 按（协议， 本地地址， NAT IP）分组的键：同一分组内比较
 // NAT 端口一致性，判定 hard 与 symm。
-type NatIPLocalKey struct {
+type natIPLocalKey struct {
 	Network string
 	Local   string
 	NATIP   string // 仅 NAT 的 IP 部分
@@ -483,20 +483,20 @@ func succeededSTUNResults(allResults []*STUNResult) int {
 // analyzeSTUNResults 把成功结果按（协议， 本地地址， NAT IP）分组分析
 // NAT 类型：单结果按端口是否保形定 easy/hard；多结果端口一致为 easy 或
 // hard（视保形与否），端口漂移为 symm。
-func analyzeSTUNResults(allResults []*STUNResult) []*AnalyzedStunResult {
+func analyzeSTUNResults(allResults []*STUNResult) []*analyzedStunResult {
 	// 按（协议， 本地地址， NAT IP）分组成功结果
-	groupedByNetworkLocal := make(map[NatIPLocalKey][]*STUNResult)
+	groupedByNetworkLocal := make(map[natIPLocalKey][]*STUNResult)
 	for _, r := range allResults {
 		if r.Err != nil {
 			continue // 只分析成功结果
 		}
 		natIP, _, _ := net.SplitHostPort(r.Nat)
 
-		key := NatIPLocalKey{Network: r.Network, Local: r.Local, NATIP: natIP}
+		key := natIPLocalKey{Network: r.Network, Local: r.Local, NATIP: natIP}
 		groupedByNetworkLocal[key] = append(groupedByNetworkLocal[key], r)
 	}
 
-	var analyzedOutputs []*AnalyzedStunResult
+	var analyzedOutputs []*analyzedStunResult
 
 	for key, results := range groupedByNetworkLocal {
 		if len(results) == 0 {
@@ -513,14 +513,14 @@ func analyzeSTUNResults(allResults []*STUNResult) []*AnalyzedStunResult {
 
 		if len(results) == 1 {
 			if lanPortStr == natPortStr {
-				analyzedOutputs = append(analyzedOutputs, &AnalyzedStunResult{
+				analyzedOutputs = append(analyzedOutputs, &analyzedStunResult{
 					NATType: "easy",
 					Network: key.Network,
 					LAN:     key.Local,
 					NAT:     results[0].Nat,
 				})
 			} else {
-				analyzedOutputs = append(analyzedOutputs, &AnalyzedStunResult{
+				analyzedOutputs = append(analyzedOutputs, &analyzedStunResult{
 					NATType: "hard",
 					Network: key.Network,
 					LAN:     key.Local,
@@ -531,14 +531,14 @@ func analyzeSTUNResults(allResults []*STUNResult) []*AnalyzedStunResult {
 		} else {
 			if len(seenPorts) == 1 {
 				if lanPortStr == natPortStr {
-					analyzedOutputs = append(analyzedOutputs, &AnalyzedStunResult{
+					analyzedOutputs = append(analyzedOutputs, &analyzedStunResult{
 						NATType: "easy",
 						Network: key.Network,
 						LAN:     key.Local,
 						NAT:     results[0].Nat,
 					})
 				} else {
-					analyzedOutputs = append(analyzedOutputs, &AnalyzedStunResult{
+					analyzedOutputs = append(analyzedOutputs, &analyzedStunResult{
 						NATType: "hard",
 						Network: key.Network,
 						LAN:     key.Local,
@@ -546,7 +546,7 @@ func analyzeSTUNResults(allResults []*STUNResult) []*AnalyzedStunResult {
 					})
 				}
 			} else {
-				analyzedOutputs = append(analyzedOutputs, &AnalyzedStunResult{
+				analyzedOutputs = append(analyzedOutputs, &analyzedStunResult{
 					NATType: "symm",
 					Network: key.Network,
 					LAN:     key.Local,

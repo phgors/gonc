@@ -20,7 +20,7 @@ type SessionPlanInput struct {
 
 // SessionPlan 是规划出的候选列表。
 type SessionPlan struct {
-	Candidates        []*P2PAddressInfo
+	Candidates        []*p2PAddressInfo
 	HaveCommonNetwork bool
 }
 
@@ -78,13 +78,13 @@ func PlanSession(in SessionPlanInput) SessionPlan {
 	}
 
 	return SessionPlan{
-		Candidates:        SortP2PAddressInfos(finalResults),
+		Candidates:        sortP2PAddressInfos(finalResults),
 		HaveCommonNetwork: haveCommonNetwork,
 	}
 }
 
 // isPunchableUDP4 报告候选是否为可直接打洞的 udp4 条目。
-func isPunchableUDP4(info *P2PAddressInfo) bool {
+func isPunchableUDP4(info *p2PAddressInfo) bool {
 	return info.Network == "udp4" && !info.LANProbeOnly &&
 		info.LocalNATType != "relay" && info.RemoteNATType != "relay"
 }
@@ -97,7 +97,7 @@ type AttemptOutcome struct {
 
 // AttemptPlanInput 是下一次尝试的决策输入。
 type AttemptPlanInput struct {
-	Candidates     []*P2PAddressInfo // PlanSession 的输出
+	Candidates     []*p2PAddressInfo // PlanSession 的输出
 	RelayAvailable bool
 	Multipath      bool
 	History        []AttemptOutcome
@@ -112,7 +112,7 @@ type AttemptPlan struct {
 	Success        bool // Stop 且已获得连接
 	Retryable      bool // Stop 且整体值得重试
 	CandidateIndex int
-	Candidate      *P2PAddressInfo
+	Candidate      *p2PAddressInfo
 	Round          int
 	IsClient       bool
 }
@@ -131,8 +131,8 @@ func PlanNextAttempt(in AttemptPlanInput) AttemptPlan {
 		if last.Err == nil && !in.Multipath {
 			return AttemptPlan{Stop: true, Success: true}
 		}
-		if last.Err != nil && (IsUnRetryable(last.Err) || n >= maxRounds) {
-			return AttemptPlan{Stop: true, Retryable: !IsUnRetryable(last.Err)}
+		if last.Err != nil && (isUnRetryable(last.Err) || n >= maxRounds) {
+			return AttemptPlan{Stop: true, Retryable: !isUnRetryable(last.Err)}
 		}
 	}
 
@@ -164,10 +164,10 @@ func PlanNextAttempt(in AttemptPlanInput) AttemptPlan {
 	return AttemptPlan{Stop: true, Retryable: true}
 }
 
-// planRole 是角色矩阵的纯函数形态（SelectRole 的 env 调试覆盖被提升为参数）。
-func planRole(info *P2PAddressInfo, roleDebug string) bool {
+// planRole 是角色矩阵的纯函数形态（selectRole 的 env 调试覆盖被提升为参数）。
+func planRole(info *p2PAddressInfo, roleDebug string) bool {
 	if roleDebug == "C" || roleDebug == "S" {
 		return roleDebug == "C"
 	}
-	return SelectRole(info)
+	return selectRole(info)
 }

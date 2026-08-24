@@ -11,12 +11,12 @@ import (
 func TestChoosePunchRoute(t *testing.T) {
 	tests := []struct {
 		name string
-		info *P2PAddressInfo
+		info *p2PAddressInfo
 		want punchRoute
 	}{
 		{
 			name: "same LAN prefers the LAN address",
-			info: &P2PAddressInfo{
+			info: &p2PAddressInfo{
 				Network:   "tcp4",
 				LocalLAN:  "192.168.1.10:1000",
 				LocalNAT:  "192.168.1.10:1000",
@@ -27,7 +27,7 @@ func TestChoosePunchRoute(t *testing.T) {
 		},
 		{
 			name: "different networks route via NAT",
-			info: &P2PAddressInfo{
+			info: &p2PAddressInfo{
 				Network:   "tcp4",
 				LocalLAN:  "192.168.1.10:1000",
 				LocalNAT:  "1.1.1.1:1000",
@@ -87,10 +87,10 @@ func TestPlanPunchTTL(t *testing.T) {
 	}{
 		{name: "server keeps default TTL", isClient: false, want: 64},
 		{name: "client uses the configured short TTL", isClient: true, shortTTL: 3, want: 3},
-		{name: "client on default short TTL keeps it", isClient: true, shortTTL: DefaultPunchingShortTTL, want: DefaultPunchingShortTTL},
-		{name: "multi-exit IPv4 client deepens the short TTL", isClient: true, network: "udp4", multiExit: 2, shortTTL: DefaultPunchingShortTTL, want: 10},
-		{name: "multi-exit IPv6 client keeps the short TTL", isClient: true, network: "udp6", multiExit: 2, shortTTL: DefaultPunchingShortTTL, want: DefaultPunchingShortTTL},
-		{name: "single-exit IPv4 client keeps the short TTL", isClient: true, network: "udp4", multiExit: 1, shortTTL: DefaultPunchingShortTTL, want: DefaultPunchingShortTTL},
+		{name: "client on default short TTL keeps it", isClient: true, shortTTL: defaultPunchingShortTTL, want: defaultPunchingShortTTL},
+		{name: "multi-exit IPv4 client deepens the short TTL", isClient: true, network: "udp4", multiExit: 2, shortTTL: defaultPunchingShortTTL, want: 10},
+		{name: "multi-exit IPv6 client keeps the short TTL", isClient: true, network: "udp6", multiExit: 2, shortTTL: defaultPunchingShortTTL, want: defaultPunchingShortTTL},
+		{name: "single-exit IPv4 client keeps the short TTL", isClient: true, network: "udp4", multiExit: 1, shortTTL: defaultPunchingShortTTL, want: defaultPunchingShortTTL},
 	}
 
 	for _, tt := range tests {
@@ -128,7 +128,7 @@ func TestPlanUDPPingCount(t *testing.T) {
 }
 
 func TestPlanUDPAttempt(t *testing.T) {
-	lanInfo := &P2PAddressInfo{
+	lanInfo := &p2PAddressInfo{
 		Network:       "udp4",
 		LocalLAN:      "192.168.1.10:1000",
 		LocalNAT:      "192.168.1.10:1000",
@@ -137,7 +137,7 @@ func TestPlanUDPAttempt(t *testing.T) {
 		RemoteNAT:     "192.168.1.20:2000",
 		RemoteNATType: "easy",
 	}
-	relayInfo := &P2PAddressInfo{
+	relayInfo := &p2PAddressInfo{
 		Network:       "udp4",
 		LocalLAN:      "192.168.1.10:1000",
 		LocalNAT:      "3.3.3.3:1000",
@@ -148,8 +148,8 @@ func TestPlanUDPAttempt(t *testing.T) {
 	}
 
 	t.Run("client uses the short TTL and direct ports on an easy LAN route", func(t *testing.T) {
-		plan := planUDPAttempt(lanInfo, true, 0, 1, DefaultPunchingShortTTL)
-		if plan.TTL != DefaultPunchingShortTTL || plan.Ports != (punchPorts{}) {
+		plan := planUDPAttempt(lanInfo, true, 0, 1, defaultPunchingShortTTL)
+		if plan.TTL != defaultPunchingShortTTL || plan.Ports != (punchPorts{}) {
 			t.Fatalf("LAN plan = %+v", plan)
 		}
 		if plan.RelayMode {
@@ -158,17 +158,17 @@ func TestPlanUDPAttempt(t *testing.T) {
 	})
 
 	t.Run("relay mode restores the default TTL and drops birthday ports", func(t *testing.T) {
-		plan := planUDPAttempt(relayInfo, true, 0, 1, DefaultPunchingShortTTL)
+		plan := planUDPAttempt(relayInfo, true, 0, 1, defaultPunchingShortTTL)
 		if !plan.RelayMode || plan.TTL != 64 || plan.Ports != (punchPorts{}) {
 			t.Fatalf("relay plan = %+v", plan)
 		}
 	})
 
 	t.Run("hard pair waits for the birthday reply window", func(t *testing.T) {
-		plan := planUDPAttempt(relayInfo, false, 0, 1, DefaultPunchingShortTTL)
+		plan := planUDPAttempt(relayInfo, false, 0, 1, defaultPunchingShortTTL)
 		relayInfo.RemoteNATType = "hard"
 		defer func() { relayInfo.RemoteNATType = "relay" }()
-		plan = planUDPAttempt(relayInfo, false, 0, 1, DefaultPunchingShortTTL)
+		plan = planUDPAttempt(relayInfo, false, 0, 1, defaultPunchingShortTTL)
 		if plan.PingCount != 4+udpRPPTimeout*2 || !plan.Ports.RandomSrc {
 			t.Fatalf("hard-pair plan = %+v", plan)
 		}
@@ -176,7 +176,7 @@ func TestPlanUDPAttempt(t *testing.T) {
 }
 
 func TestPlanTCPAttempt(t *testing.T) {
-	lanInfo := &P2PAddressInfo{
+	lanInfo := &p2PAddressInfo{
 		Network:       "tcp4",
 		LocalLAN:      "192.168.1.10:1000",
 		LocalNAT:      "192.168.1.10:1000",
@@ -185,7 +185,7 @@ func TestPlanTCPAttempt(t *testing.T) {
 		RemoteNAT:     "192.168.1.20:2000",
 		RemoteNATType: "easy",
 	}
-	wanInfo := &P2PAddressInfo{
+	wanInfo := &p2PAddressInfo{
 		Network:       "tcp4",
 		LocalLAN:      "192.168.1.10:1000",
 		LocalNAT:      "1.1.1.1:1000",
@@ -244,7 +244,7 @@ func TestSyncPunchRoundFailureIsUnretryable(t *testing.T) {
 	if err == nil {
 		t.Fatal("round-1 sync without a signal session = nil, want error")
 	}
-	if !IsUnRetryable(err) {
+	if !isUnRetryable(err) {
 		t.Fatalf("round sync failure = %v, want unretryable", err)
 	}
 }

@@ -34,7 +34,7 @@ func DefaultSessionSettings() *SessionSettings {
 			"stun.nextcloud.com:443",
 		},
 		TopicExchange:           "nat-exchange/",
-		PunchingShortTTL:        DefaultPunchingShortTTL,
+		PunchingShortTTL:        defaultPunchingShortTTL,
 		PunchingRandomPortCount: 600,
 	}
 }

@@ -1,6 +1,6 @@
 # 03 · easyp2p 导出面收窄 + 回环信令 adapter 转正为测试面
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02
 
 ## 问题
@@ -16,6 +16,11 @@ Blocked by: 02
 
 ## 验收
 
-- [ ] 零外部调用导出符号清零（以 grep 复核）
-- [ ] dialP2P 链路特征化测试绿（不碰真 broker/公网）
-- [ ] go build / go test 全绿
+- [x] 零外部调用导出符号清零（31 符号未导出化：规划器 API、双执行器、STUN 查询、错误契约、Cap*/EXMODE 常量、MQTT 会话构造器；外部消费面恰为 18 符号 keep-set）
+- [x] dialP2P 链路特征化测试绿（p2p_loopback_characterization_test.go：回环 hub + 本地假 STUN，穿透→协商全链路，角色互补断言）
+- [x] go build / go test 全绿（318 passed）
+
+## Comments
+
+- 2026-08-24 特征化测试覆盖 dialP2P 的穿透→协商核心（Easy_P2P_MPWithOptions + p2pSecureNegotiation，即 dialP2P 的会合后链路）；会合三件（MqttWait/MqttHello/信令交换）的确定性测试在 easyp2p 包内已有（signaling_loopback_test），apps 侧会合包装直连 easyp2p 导出函数、无注入 seam，不在本票造 seam。
+- 2026-08-24 收窄连带：MQTTSignalSession 双层构造器同名冲突，settings 包装层改名 newMQTTSignalSessionFromSettings。

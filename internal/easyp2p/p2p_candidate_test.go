@@ -35,7 +35,7 @@ func TestCanonicalLANProbeSelectionKeepsPeerRolesComplementary(t *testing.T) {
 		t.Fatalf("canonical candidates are not mirrors:\nA=%+v\nB=%+v", selectedA, selectedB)
 	}
 
-	if SelectRole(selectedA) == SelectRole(selectedB) {
+	if selectRole(selectedA) == selectRole(selectedB) {
 		t.Fatalf("mirrored candidates selected the same role:\nA=%+v\nB=%+v", selectedA, selectedB)
 	}
 }

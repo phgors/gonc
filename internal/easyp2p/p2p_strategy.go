@@ -23,8 +23,8 @@ type punchRoute struct {
 }
 
 // choosePunchRoute 按地址相似度选择最佳目标地址（内网优先）。
-func choosePunchRoute(info *P2PAddressInfo) punchRoute {
-	sameNAT, similarLAN := CompareP2PAddresses(info)
+func choosePunchRoute(info *p2PAddressInfo) punchRoute {
+	sameNAT, similarLAN := compareP2PAddresses(info)
 	if sameNAT && similarLAN {
 		return punchRoute{RemoteAddr: info.RemoteLAN, Reason: "same LAN", InSameLAN: true, SameNAT: sameNAT, SimilarLAN: similarLAN}
 	}
@@ -62,7 +62,7 @@ func planPunchTTL(isClient bool, network string, localPublicIPv4Count, shortTTL 
 	if !isClient {
 		return 64
 	}
-	if shortTTL == DefaultPunchingShortTTL && strings.HasSuffix(network, "4") && localPublicIPv4Count > 1 {
+	if shortTTL == defaultPunchingShortTTL && strings.HasSuffix(network, "4") && localPublicIPv4Count > 1 {
 		return 10
 	}
 	return shortTTL
@@ -91,7 +91,7 @@ type tcpAttemptPlan struct {
 }
 
 // planTCPAttempt 是 TCP 穿透的策略决策（纯函数）。
-func planTCPAttempt(info *P2PAddressInfo, isClient bool, round int) tcpAttemptPlan {
+func planTCPAttempt(info *p2PAddressInfo, isClient bool, round int) tcpAttemptPlan {
 	route := choosePunchRoute(info)
 	return tcpAttemptPlan{
 		Route:                 route,
@@ -115,7 +115,7 @@ type udpAttemptPlan struct {
 }
 
 // planUDPAttempt 是 UDP 穿透的策略决策（纯函数）。
-func planUDPAttempt(info *P2PAddressInfo, isClient bool, round, localPublicIPv4Count, shortTTL int) udpAttemptPlan {
+func planUDPAttempt(info *p2PAddressInfo, isClient bool, round, localPublicIPv4Count, shortTTL int) udpAttemptPlan {
 	route := choosePunchRoute(info)
 	plan := udpAttemptPlan{
 		Route:     route,
@@ -136,12 +136,12 @@ func planUDPAttempt(info *P2PAddressInfo, isClient bool, round, localPublicIPv4C
 
 // syncPunchRound 是回合同步守卫的单一来源：round>0 时经信令同步两侧回合，
 // 失败视为不可重试（信令不可用换候选也没用）。
-func syncPunchRound(ctx context.Context, sessionUid string, sessCtx *P2PSessionContext, isClient bool, round int, logWriter io.Writer) error {
+func syncPunchRound(ctx context.Context, sessionUid string, sessCtx *p2PSessionContext, isClient bool, round int, logWriter io.Writer) error {
 	if round <= 0 {
 		return nil
 	}
-	if err := Mqtt_P2P_Round_Sync(ctx, sessionUid, sessCtx, isClient, round, 25*time.Second, logWriter); err != nil {
-		return WrapUnRetryable(fmt.Errorf("failed to sync P2P round: %w", err))
+	if err := mqtt_P2P_Round_Sync(ctx, sessionUid, sessCtx, isClient, round, 25*time.Second, logWriter); err != nil {
+		return wrapUnRetryable(fmt.Errorf("failed to sync P2P round: %w", err))
 	}
 	return nil
 }

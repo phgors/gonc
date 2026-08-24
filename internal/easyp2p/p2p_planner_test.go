@@ -30,7 +30,7 @@ func plannerSessionMirroredInput(t *testing.T) (SessionPlanInput, SessionPlanInp
 	return a, b
 }
 
-func assertMirror(t *testing.T, a, b *P2PAddressInfo) {
+func assertMirror(t *testing.T, a, b *p2PAddressInfo) {
 	t.Helper()
 	if a.Network != b.Network ||
 		a.LocalLAN != b.RemoteLAN || a.LocalNAT != b.RemoteNAT || a.LocalNATType != b.RemoteNATType ||
@@ -84,14 +84,14 @@ func TestPlanSessionFiltersTCP4ForMultiExitUDPPunch(t *testing.T) {
 	}
 }
 
-func plannerCandidates(n int) []*P2PAddressInfo {
-	candidates := make([]*P2PAddressInfo, 0, n)
+func plannerCandidates(n int) []*p2PAddressInfo {
+	candidates := make([]*p2PAddressInfo, 0, n)
 	for i := 0; i < n; i++ {
 		relay := "hard"
 		if i == n-1 {
 			relay = "relay"
 		}
-		candidates = append(candidates, &P2PAddressInfo{
+		candidates = append(candidates, &p2PAddressInfo{
 			Network:       "tcp4",
 			LocalLAN:      "10.0.0.1:1000",
 			LocalNAT:      "1.1.1.1:1000",
@@ -129,7 +129,7 @@ func TestPlanNextAttemptAdvancesCandidateAndRound(t *testing.T) {
 // 不可重试失败：立即停止且整体不可重试。
 func TestPlanNextAttemptStopsOnUnretryableFailure(t *testing.T) {
 	candidates := plannerCandidates(5)
-	history := []AttemptOutcome{{CandidateIndex: 0, Err: WrapUnRetryable(errors.New("round sync failed"))}}
+	history := []AttemptOutcome{{CandidateIndex: 0, Err: wrapUnRetryable(errors.New("round sync failed"))}}
 
 	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: history})
 	if !plan.Stop || plan.Retryable {
@@ -206,8 +206,8 @@ func TestPlannerRoleMatrixComplementary(t *testing.T) {
 		{"easy", "easy"},
 	}
 	for _, tt := range tests {
-		a := &P2PAddressInfo{LocalNATType: tt.local, RemoteNATType: tt.remote, LocalLAN: "10.0.0.1:1", LocalNAT: "1.1.1.1:1", RemoteLAN: "10.0.0.2:2", RemoteNAT: "2.2.2.2:2"}
-		b := &P2PAddressInfo{LocalNATType: tt.remote, RemoteNATType: tt.local, LocalLAN: "10.0.0.2:2", LocalNAT: "2.2.2.2:2", RemoteLAN: "10.0.0.1:1", RemoteNAT: "1.1.1.1:1"}
+		a := &p2PAddressInfo{LocalNATType: tt.local, RemoteNATType: tt.remote, LocalLAN: "10.0.0.1:1", LocalNAT: "1.1.1.1:1", RemoteLAN: "10.0.0.2:2", RemoteNAT: "2.2.2.2:2"}
+		b := &p2PAddressInfo{LocalNATType: tt.remote, RemoteNATType: tt.local, LocalLAN: "10.0.0.2:2", LocalNAT: "2.2.2.2:2", RemoteLAN: "10.0.0.1:1", RemoteNAT: "1.1.1.1:1"}
 		if planRole(a, "") == planRole(b, "") {
 			t.Fatalf("mirrored %s/%s candidates selected the same role", tt.local, tt.remote)
 		}
