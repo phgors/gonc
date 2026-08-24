@@ -552,6 +552,22 @@ func (pc *Socks5UDPPacketConn) GetUDPAssociateAddr() net.Addr {
 	return pc.localUDPConn.RemoteAddr()
 }
 
+// socks5UDPAssociateEndpoint 从（可能经 netx.ConnFromPacketConn 包装的）
+// 协商前连接提取 UDP ASSOCIATE 的服务器侧地址——包装链知识单源于此
+//（历史上 nc 交付点与 P2P 编排两处逐字重复双重类型断言，改任一包装
+// 即断无关日志）；非该形态返回 nil。
+func socks5UDPAssociateEndpoint(conn net.Conn) net.Addr {
+	pktConn, ok := conn.(*netx.ConnFromPacketConn)
+	if !ok {
+		return nil
+	}
+	s5conn, ok := pktConn.PacketConn.(*Socks5UDPPacketConn)
+	if !ok {
+		return nil
+	}
+	return s5conn.GetUDPAssociateAddr()
+}
+
 // ReadFrom 从 SOCKS5 代理读取一个UDP包，实现 net.PacketConn 接口。
 // 它调用 localUDPConn.Read() 获取SOCKS5响应，然后解析出真正的源地址。
 func (pc *Socks5UDPPacketConn) ReadFrom(b []byte) (n int, addr net.Addr, err error) {

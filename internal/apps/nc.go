@@ -562,10 +562,8 @@ func runDialMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, por
 	if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
 		proxyRemoteAddr := ""
 		if hasProxyConfig(ncconfig) {
-			if pktConn, ok := conn.(*netx.ConnFromPacketConn); ok {
-				if s5conn, ok := pktConn.PacketConn.(*Socks5UDPPacketConn); ok {
-					proxyRemoteAddr = s5conn.GetUDPAssociateAddr().String()
-				}
+			if ep := socks5UDPAssociateEndpoint(conn); ep != nil {
+				proxyRemoteAddr = ep.String()
 			}
 		}
 		if proxyRemoteAddr != "" {

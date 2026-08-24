@@ -222,18 +222,28 @@ func isExpectedNetClose(err error) bool {
 
 // Socks5uConfig 是隧道内 SOCKS5（socks5u）服务端的运行配置：鉴权、
 // 出站约束（ACL/本地绑定）、PROXY 头协商与上游/DNS 转发。
+//
+// 三种部署形态各取字段子集（历史上三处内联构造无属主、「哪个形态设
+// 哪个字段」的知识散在调用点，现按注释纪律落于字段契约）：
+// :s5s 独立服务端（proxyserver） / link 本地监听（runLinkListener） /
+// linkagent 远端流（startRemoteStreamAcceptLoop）。
 type Socks5uConfig struct {
-	Logger     *log.Logger
-	Username   string // 用户名/密码鉴权（留空即免鉴权）
-	Password   string
-	ServerIP   string   // 对外通告的服务器地址（BIND/UDP ASSOCIATE）
-	Localbind  []string // 出站连接的本地源地址清单
+	Logger   *log.Logger
+	Username string // 用户名/密码鉴权（留空即免鉴权）——:s5s 与 link 本地监听设
+	Password string
+	// ServerIP 对外通告的服务器地址（BIND/UDP ASSOCIATE）——仅 :s5s 设
+	ServerIP string
+	// Localbind 出站连接的本地源地址清单——:s5s 直取配置、linkagent
+	// 远端流按逗号拆分注入、link 本地监听不设（出站走 R 侧）
+	Localbind  []string
 	AccessCtrl *acl.ACL
 	// ExpectProxyHeader：若为 true，从 mux stream 收到 OK 之后会先读取一个完整的
 	// PROXY v2 头部（用于解析源/目的地址记日志），并原样转发到 targetConn。
+	// 仅 linkagent 远端流形态设（握手期协商出对端 listener 开启 pp=v2）。
 	ExpectProxyHeader bool
 
-	//:s5s chained tcp proxy dialer
+	// Outbound 上游链拨号器——仅 :s5s 上游链形态（-x）设，且仅 CONNECT
+	// 消费（裁决在 handleDirectTCPConnect）；隧道两形态恒 nil。
 	Outbound Dialer
 }
 

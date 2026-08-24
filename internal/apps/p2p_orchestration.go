@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/netx"
 	"github.com/threatexpert/gonc/v3/internal/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
@@ -402,10 +401,8 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	}
 	if nconn.IsUDP {
 		proxyRemoteAddr := ""
-		if pktConn, ok := rawconn.(*netx.ConnFromPacketConn); ok {
-			if s5conn, ok := pktConn.PacketConn.(*Socks5UDPPacketConn); ok {
-				proxyRemoteAddr = s5conn.GetUDPAssociateAddr().String()
-			}
+		if ep := socks5UDPAssociateEndpoint(rawconn); ep != nil {
+			proxyRemoteAddr = ep.String()
 		}
 		if proxyRemoteAddr != "" {
 			opts.Logger.Printf("UDP ready for: %s -> %s -> %s\n", rawconn.LocalAddr().String(), proxyRemoteAddr, rawconn.RemoteAddr().String())
