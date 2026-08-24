@@ -942,6 +942,16 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 	outExited := make(chan struct{}) //
 	wg.Add(2)
 
+	// 输入侧经 abort 轮询读包装：远端断开（inExited→close(abort)）后，
+	// 本会话残留的 console 读取协程在 ≤200ms 内退出——历史上它阻塞在
+	// console.Read 上，keepOpen 切换会话时会吞掉新会话的首段 stdin
+	//（第三轮扫描票 03 覆盖时暴露的真竞态）。deadline 不可用的 console
+	//（如终端 stdin）退化为旧行为，局限见 errConsoleReadAborted 注释。
+	inputReader := io.Reader(input)
+	if inputConn, ok := input.(net.Conn); ok {
+		inputReader = abortableConsoleReader{conn: inputConn, abort: abort}
+	}
+
 	go func() {
 		defer wg.Done()
 		defer close(outExited)
@@ -949,7 +959,7 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		if ncconfig.runtime.stdinIsCharDevice() && !binaryInputMode {
 			copyCharDeviceWithProgress(ncconfig, nconn, input, stats_out)
 		} else {
-			copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0)
+			copyWithProgress(ncconfig, connWriter, inputReader, blocksize, !nconn.IsUDP, stats_out, 0)
 		}
 
 		time.Sleep(1 * time.Second)
@@ -1009,6 +1019,42 @@ func handleSingleConnection(console net.Conn, ncconfig *AppNetcatConfig, conn ne
 	}
 
 	return handleConnection(console, ncconfig, ncconfig.connConfig, conn, stats_in, stats_out)
+}
+
+// errConsoleReadAborted 是 abort 轮询读在会话中止后的读错误。
+// 局限记录：console 不支持 SetReadDeadline（如真实终端 stdin）时，
+// abortableConsoleReader 退化为阻塞读——keepOpen 切换仍可能丢首段
+// stdin（终端句柄无法抢占在途读，属平台限制）。
+var errConsoleReadAborted = errors.New("console read aborted")
+
+// abortableConsoleReader 把 console 的阻塞读转为带 abort 的轮询读：
+// 无数据时按 200ms 窗口轮询并复查 abort，关闭后 Read 立即报
+// errConsoleReadAborted——残留读取协程因此不吞新会话数据。
+type abortableConsoleReader struct {
+	conn  net.Conn
+	abort chan struct{}
+}
+
+// Read 读到数据即刻返回；闲窗以 200ms deadline 轮询复查 abort。
+func (r abortableConsoleReader) Read(p []byte) (int, error) {
+	for {
+		select {
+		case <-r.abort:
+			return 0, errConsoleReadAborted
+		default:
+		}
+		_ = r.conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		n, err := r.conn.Read(p)
+		if n > 0 {
+			return n, nil
+		}
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue // 轮询窗无数据：复查 abort
+			}
+			return 0, err
+		}
+	}
 }
 
 // handleConnection 对裸连接执行安全协商，随后进入标准交付。
