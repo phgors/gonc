@@ -10,7 +10,7 @@ import (
 )
 
 // scriptedPacketConn 是阻塞式脚本 PacketConn：ReadFrom 等在注入通道上
-//（无超时轮询）、Close 后返回 ErrClosed——驱动 UDPSessionDialer 的
+// （无超时轮询）、Close 后返回 ErrClosed——驱动 UDPSessionDialer 的
 // readLoop 全程无 socket（fakePacketConn 的即时超时形态会令 readLoop
 // 空转，故另立此类型）。local 给定具体 IP（非通配），dialUDP 因此跳过
 // 真网络探测本地出口的兜底路径。
@@ -67,10 +67,10 @@ func (c *scriptedPacketConn) Close() error {
 	return nil
 }
 
-func (c *scriptedPacketConn) LocalAddr() net.Addr                              { return c.local }
-func (c *scriptedPacketConn) SetDeadline(time.Time) error                      { return nil }
-func (c *scriptedPacketConn) SetReadDeadline(time.Time) error                  { return nil }
-func (c *scriptedPacketConn) SetWriteDeadline(time.Time) error                 { return nil }
+func (c *scriptedPacketConn) LocalAddr() net.Addr              { return c.local }
+func (c *scriptedPacketConn) SetDeadline(time.Time) error      { return nil }
+func (c *scriptedPacketConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *scriptedPacketConn) SetWriteDeadline(time.Time) error { return nil }
 
 var (
 	udpPeerX = &net.UDPAddr{IP: net.IPv4(10, 0, 0, 30), Port: 3330}
