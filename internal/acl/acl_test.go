@@ -135,7 +135,7 @@ google.com
 	for _, tt := range tests2 {
 		t.Run(tt.address+"_"+tt.direction, func(t *testing.T) {
 			addrStr := ""
-			_, rAddr, denied, err := ResolveAddrWithACL(t.Context(), acl, tt.network, nil, tt.address)
+			_, rAddr, denied, err := ResolveAddrWithACL(t.Context(), acl, tt.network, nil, tt.address, testRouteProbeOK)
 			if rAddr != nil {
 				addrStr = rAddr.String()
 			}
@@ -143,7 +143,7 @@ google.com
 				t.Errorf("ResolveAddrWithACL(%q, %q) = %v(%s); want %v, err=%v", tt.address, tt.direction, denied, addrStr, tt.expect, err)
 			}
 			addrStr = ""
-			_, rAddr2, denied2, _ := ResolveAddrWithACL(t.Context(), nil, tt.network, nil, tt.address)
+			_, rAddr2, denied2, _ := ResolveAddrWithACL(t.Context(), nil, tt.network, nil, tt.address, testRouteProbeOK)
 			if rAddr2 != nil {
 				addrStr = rAddr2.String()
 			}

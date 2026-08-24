@@ -589,7 +589,7 @@ func handleRemoteTCPConnect(config *Socks5uConfig, tunnelStream net.Conn, target
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	lresolvedAddr, rResolvedAddr, isDenied, aclErr := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddr)
+	lresolvedAddr, rResolvedAddr, isDenied, aclErr := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddr, dialUDPRouteProbe)
 	if aclErr != nil {
 		if isDenied {
 			config.Logger.Printf("Access control denied for target %s", targetAddr)
@@ -750,7 +750,7 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 			cacheKey := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 			cachedAddr, cacheHit := targetAddrCache[cacheKey]
 			if !cacheHit {
-				_, resolvedAddr, isDenied, resolveErr := acl.ResolveAddrWithACL(context.Background(), config.AccessCtrl, "udp", config.Localbind, cacheKey)
+				_, resolvedAddr, isDenied, resolveErr := acl.ResolveAddrWithACL(context.Background(), config.AccessCtrl, "udp", config.Localbind, cacheKey, dialUDPRouteProbe)
 				if resolveErr != nil {
 					if isDenied {
 						config.Logger.Printf("Denied to resolve target UDP address %s:%d: %v", targetHost, targetPort, resolveErr)

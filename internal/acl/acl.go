@@ -674,10 +674,16 @@ func (a *ACL) InboundAllowed(remoteAddr net.Addr) bool {
 	return !a.shouldDeny(host, "inbound")
 }
 
+// RouteProbe 探测内核是否允许从 local 路由至 remote（UDP connect 语义，
+// 不发包）；local 为 nil 表示通配（系统自选出站口），命中时返回实际选定的
+// 本地 IP。生产实现由调用方注入（apps 的 DialUDP 探针），acl 自身零网络
+// 副作用——裁决与本地优先策略因此可表驱动裸测。
+type RouteProbe func(local, remote *net.UDPAddr) (localIP net.IP, ok bool)
+
 // ResolveAddrWithACL 解析地址，根据 localIPs 的优先级选择最佳的本地和远程地址对
 // localIPs: 本地 IP 列表，索引越小优先级越高
 // 返回: (本地地址, 远程地址, 是否被ACL拒绝, 错误)
-func ResolveAddrWithACL(ctx context.Context, acl *ACL, network string, localIPs []string, address string) (net.Addr, net.Addr, bool, error) {
+func ResolveAddrWithACL(ctx context.Context, acl *ACL, network string, localIPs []string, address string, probe RouteProbe) (net.Addr, net.Addr, bool, error) {
 	host, port, err := splitHostPortRange(address)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("invalid address format: %w", err)
@@ -765,23 +771,14 @@ MatchLoop:
 				continue
 			}
 
-			// 3.3 路由/连通性探测 (使用 UDP Dial 探测)
+			// 3.3 路由/连通性探测（注入的探针——历史上此处内联 net.DialUDP，
+			// 真网络 IO 藏在「resolve」名下且不可测；探针归调用方后本循环
+			// 为纯逻辑）
 			// 这一步核心在于验证：内核是否允许从 localAddr 路由到 remoteIP
-			probeConn, err := net.DialUDP("udp", localAddr, &net.UDPAddr{IP: remoteIP, Port: port})
-			if err == nil {
+			if localIP, ok := probe(localAddr, &net.UDPAddr{IP: remoteIP, Port: port}); ok {
 				// 成功匹配！
 				selectedRemoteIP = remoteIP
-				// 如果 localAddr 是 nil (未指定)，我们需要获取系统自动分配的 IP
-				if localAddr == nil {
-					// 通过 LocalAddr() 获取系统选定的出站 IP
-					if udpAddr, ok := probeConn.LocalAddr().(*net.UDPAddr); ok {
-						selectedLocalIP = udpAddr.IP
-					}
-				} else {
-					selectedLocalIP = localAddr.IP
-				}
-
-				probeConn.Close()
+				selectedLocalIP = localIP
 				found = true
 				break MatchLoop
 			}

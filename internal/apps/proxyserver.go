@@ -204,7 +204,7 @@ func handleHTTPForwardSimple(clientConn net.Conn, req *http.Request, config *App
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	lResolveAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddrStr)
+	lResolveAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddrStr, dialUDPRouteProbe)
 	if err != nil {
 		if isDenied {
 			// 被 ACL 拒绝：返回 403 Forbidden
@@ -316,7 +316,7 @@ func handleHTTPConnect(clientConn net.Conn, req *http.Request, config *AppS5SCon
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	lResolvedAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, req.Host)
+	lResolvedAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, req.Host, dialUDPRouteProbe)
 	if err != nil {
 		if isDenied {
 			clientConn.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
@@ -489,7 +489,7 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 			cacheKey := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 			cached, hit := targetCache[cacheKey]
 			if !hit {
-				_, targetAddr, isDenied, resolveErr := acl.ResolveAddrWithACL(context.Background(), config.AccessCtrl, "udp", config.Localbind, cacheKey)
+				_, targetAddr, isDenied, resolveErr := acl.ResolveAddrWithACL(context.Background(), config.AccessCtrl, "udp", config.Localbind, cacheKey, dialUDPRouteProbe)
 				if resolveErr != nil {
 					if isDenied {
 						config.Logger.Printf("Denied UDP to %s:%d: %v", targetHost, targetPort, resolveErr)
@@ -596,7 +596,7 @@ func handleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHo
 		targetAddr,
 	)
 
-	lResolveAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddr)
+	lResolveAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddr, dialUDPRouteProbe)
 	if err != nil {
 		if isDenied {
 			sendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)

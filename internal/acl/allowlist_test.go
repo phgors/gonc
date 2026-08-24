@@ -165,7 +165,7 @@ func TestAllowOutboundDeniedBeforeResolution(t *testing.T) {
 [allow_outbound]
 127.0.0.1:1234
 `)
-	_, _, denied, err := ResolveAddrWithACL(context.Background(), loaded, "tcp", nil, "127.0.0.1:1235")
+	_, _, denied, err := ResolveAddrWithACL(context.Background(), loaded, "tcp", nil, "127.0.0.1:1235", testRouteProbeOK)
 	if err == nil || !denied {
 		t.Fatalf("ResolveAddrWithACL unlisted port: denied=%v err=%v; want ACL denial", denied, err)
 	}
