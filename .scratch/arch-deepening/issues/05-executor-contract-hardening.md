@@ -25,5 +25,5 @@ Blocked by: 04
 
 ## Comments
 
-- 2026-08-24 第三步（relay 所有权单点 + BoundUDPConn 协议内化）未做，待单独评估是否落「不做」ADR——relay 双关仍容忍（easyP2PMPOptions.RelayConn 文档已声明不可假定存活）。
+- 2026-08-24 第三步已评估并落 ADR 0011「不做」：relay 所有权经查证本就单点（keepOpen 护栏 + easyp2p 零关闭点，失实的 RelayConn godoc 已修正）；BoundUDPConn 重建协议内化为单消费者假想 seam，不划算。重启触发条件（第二消费者 / keep-open+relay 遗留治理）记录在 ADR。
 - 2026-08-24 冻结测试的成对穿透走同网路由（不触发 +100 改写分支）；+100 副本语义由 clone 深拷贝测试 + 入口 clone 结构性保证。
