@@ -1,6 +1,6 @@
 # 04 · SOCKS5 家族分家 + 端口仲裁收口
 
-Status: ready-for-agent
+Status: done
 Blocked by: 03
 
 ## 问题
@@ -17,7 +17,12 @@ Blocked by: 03
 
 ## 验收
 
-- [ ] socks5u.go 拆分完成，单文件不超千行
-- [ ] GlobalPortRegistry 未导出，抢占裁决表驱动可裸测
-- [ ] 特征化测试帮助护航全绿（不改断言）
-- [ ] go build / go test 全绿
+- [x] socks5u.go 拆分完成（2480 行 → socks5proto/socks5client/socks5_tunnel/socks5bind 四文件 + 两 handler 归 proxyserver.go，原文件删除，单文件不超千行）
+- [x] GlobalPortRegistry 未导出（portRegistry + portArbiter.Acquire/release，抢占裁决表驱动可裸测 portarbiter_test.go）
+- [x] 特征化测试帮助护航全绿（不改断言）
+- [x] go build / go test 全绿（324 passed）
+
+## Comments
+
+- 2026-08-24 reserveLoopbackPort 预占端口保留原样：它解决的是「挑一个 OS 空闲口」问题，与仲裁解决的「会话间抢占裁决」是两个关注点，不属于仲裁面。
+- 2026-08-24 GenerateNetworkFingerprint 连同 getOutboundInterfaceIdentity/getFallbackIdentity 搬入 portarbiter.go 并未导出化（零外部调用方）。

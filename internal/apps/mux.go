@@ -3,8 +3,8 @@ package apps
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
@@ -24,18 +23,6 @@ import (
 
 // DefaultVarMuxKeepAliveTimeout 是 mux 会话 keep-alive 超时的默认秒数。
 const DefaultVarMuxKeepAliveTimeout = 30
-
-// GlobalPortRegistry 是跨会话端口预占注册表——唯一的故意全局量：
-// linkagent 抢占/接管本地监听端口的裁决必须跨会话可见，
-// 其余会话状态一律收进每会话配置（12 号票去全局化）。
-var GlobalPortRegistry sync.Map
-
-// PortOwner 是 GlobalPortRegistry 的登记项：端口持有者指纹与其监听句柄
-// （抢占时以关闭 Listener 的方式驱逐旧会话）。
-type PortOwner struct {
-	OwnerID  string       // 客户端指纹
-	Listener net.Listener // 监听句柄
-}
 
 // AppMuxConfig 是 :mux（多路复用应用）的运行配置，AppMode 决定形态：
 // link（链路隧道）/ linkagent（链路隧道常驻端）。多路复用引擎定于
@@ -513,7 +500,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 
 	if !strings.HasPrefix(rConf, "none") {
 		// 追加 owner 参数
-		fingerprint := GenerateNetworkFingerprint(cfg.SessionConn.LocalAddr().String())
+		fingerprint := generateNetworkFingerprint(cfg.SessionConn.LocalAddr().String())
 		sendConf += fmt.Sprintf("%sowner=%s", separator, fingerprint)
 	}
 	sendConf += "\n"
@@ -634,63 +621,25 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 
 	if rScheme != "none" {
 		// -------------------------------------------------------------
-		// [STEP 2] 严格的端口抢占安全检查
+		// [STEP 2] 端口仲裁：Legacy 持有不可踢、指纹匹配才允许抢占
+		// （规则与指纹生成收在 portarbiter.go，处理器只问仲裁）
 		// -------------------------------------------------------------
 		ownerID := rParams.Get("owner") // 新请求带来的指纹
 
-		bindKey := rHost
-		if !strings.Contains(bindKey, ":") {
-			bindKey = ":" + bindKey
-		}
-
-		if val, loaded := GlobalPortRegistry.Load(bindKey); loaded {
-			oldOwner := val.(*PortOwner)
-
-			// 默认拒绝
-			canPreempt := false
-
-			if oldOwner.OwnerID == "" {
-				// 情况 A: 旧连接是 Legacy 版 (没有指纹)
-				// 逻辑: "旧版无法被踢"。即便是新版也不允许踢旧版。
-				// 必须等旧版自己断开。
-				cfg.Logger.Printf("[mux] Port %s is held by Legacy client. Preemption DENIED.", bindKey)
-				canPreempt = false
-			} else {
-				// 情况 B: 旧连接是 New 版 (有指纹)
-				// 逻辑: "新版有owner，按照认证匹配才能踢"
-				// 必须两个指纹都存在且相等
-				if ownerID != "" && ownerID == oldOwner.OwnerID {
-					cfg.Logger.Printf("[mux] Port %s owner match (%s). Allowing preemption.", bindKey, ownerID)
-					canPreempt = true
-				} else {
-					// 指纹不匹配，或者新请求没带指纹
-					cfg.Logger.Printf("[mux] Port %s locked by %s. Rejecting %s.", bindKey, oldOwner.OwnerID, ownerID)
-					canPreempt = false
-				}
-			}
-
-			if !canPreempt {
-				errMsg := fmt.Sprintf("ERROR: Port %s is locked. Preemption denied.\n", bindKey)
+		acquiredLn, releasePort, acquireErr := portRegistry.Acquire(rHost, ownerID, func() (net.Listener, error) {
+			return prepareLocalListener(rHost, &cfg.LastListenAddress)
+		}, cfg.Logger)
+		if acquireErr != nil {
+			if errors.Is(acquireErr, errPortPreemptDenied) {
+				errMsg := fmt.Sprintf("ERROR: Port %s is locked. Preemption denied.\n", normalizeBindKey(rHost))
 				cfg.SessionConn.Write([]byte(errMsg))
 				return fmt.Errorf("port conflict: permission denied")
 			}
-
-			// 验证通过，执行踢人
-			cfg.Logger.Printf("[mux] Preempting port %s...", bindKey)
-			if oldOwner.Listener != nil {
-				oldOwner.Listener.Close() // 这会强制旧 Session 退出
-			}
-			GlobalPortRegistry.Delete(bindKey)
-			time.Sleep(1 * time.Second)
+			cfg.SessionConn.Write([]byte(fmt.Sprintf("ERROR: bind failed: %v\n", acquireErr)))
+			return acquireErr
 		}
-		// -------------------------------------------------------------
-
-		// 3.1 绑定端口
-		ln, err = prepareLocalListener(rHost, &cfg.LastListenAddress)
-		if err != nil {
-			cfg.SessionConn.Write([]byte(fmt.Sprintf("ERROR: bind failed: %v\n", err)))
-			return err
-		}
+		defer releasePort()
+		ln = acquiredLn
 
 		// 3.2 配置分析
 		rtConfig, err = setupLinkRuntimeConfig(cfg, rScheme, rParams, ln)
@@ -701,24 +650,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 			return err
 		}
 
-		// 3.3 注册当前客户端
 		actualAddr := ln.Addr().String()
-		newOwnerEntry := &PortOwner{
-			OwnerID:  ownerID,
-			Listener: ln,
-		}
-		GlobalPortRegistry.Store(bindKey, newOwnerEntry)
-
-		// 退出时清理 Map (防止僵尸条目)
-		// 只有当 Map 里的还是我自己时才删
-		defer func() {
-			if v, ok := GlobalPortRegistry.Load(bindKey); ok {
-				if v.(*PortOwner) == newOwnerEntry {
-					GlobalPortRegistry.Delete(bindKey)
-				}
-			}
-		}()
-
 		ackMsg = fmt.Sprintf("OK:%s;%s", actualAddr, buildAckCaps())
 	} else {
 		ackMsg = "OK:none;" + buildAckCaps()
@@ -903,62 +835,3 @@ func openMuxStream(session *smux.Session) (net.Conn, error) {
 	return session.OpenStream()
 }
 
-// GenerateNetworkFingerprint 生成纯网络特征指纹 (无 Hostname/Username)
-func GenerateNetworkFingerprint(localAddr string) string {
-	// 1. 获取出口网卡特征 (MAC 或 接口名)
-	netIdentity := getOutboundInterfaceIdentity(localAddr)
-
-	// 2. 生成 SHA256 哈希 (仅依赖网络身份)
-	// 加一个固定的盐值 (Salt) 防止彩虹表，虽然这里没传密码，但好习惯
-	raw := fmt.Sprintf("mux_salt_v1|%s", netIdentity)
-	hash := sha256.Sum256([]byte(raw))
-
-	// 返回前 16 位 Hex
-	return fmt.Sprintf("%x", hash)[:16]
-}
-
-// getOutboundInterfaceIdentity 获取出口网卡的唯一标识 (MAC 或 Name+Index)
-func getOutboundInterfaceIdentity(localAddr string) string {
-	localIP, _, err := net.SplitHostPort(localAddr)
-	if err != nil {
-		return getFallbackIdentity("")
-	}
-
-	ifaces, _ := net.Interfaces()
-	for _, iface := range ifaces {
-		addrs, _ := iface.Addrs()
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-
-			if ip.String() == localIP {
-				// 优先返回 MAC
-				if len(iface.HardwareAddr) > 0 {
-					return fmt.Sprintf("%s|%s|a", localIP, iface.HardwareAddr.String())
-				}
-				// VPN/Tun 接口无 MAC，返回 "Name"
-				return fmt.Sprintf("%s|%s|b", localIP, iface.Name)
-			}
-		}
-	}
-	return getFallbackIdentity(localIP)
-}
-
-// getFallbackIdentity 兜底方案
-func getFallbackIdentity(localIP string) string {
-	ifaces, _ := net.Interfaces()
-	for _, i := range ifaces {
-		if i.Flags&net.FlagLoopback == 0 && len(i.HardwareAddr) > 0 {
-			return fmt.Sprintf("%s|%s|c", localIP, i.HardwareAddr.String())
-		}
-	}
-	if len(ifaces) > 0 {
-		return fmt.Sprintf("%s|%s|d", localIP, ifaces[0].Name)
-	}
-	return fmt.Sprintf("%s||e", localIP)
-}

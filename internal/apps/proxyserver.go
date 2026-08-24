@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
@@ -610,3 +611,175 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 	wg.Wait()
 	return nil
 }
+// handleDirectTCPConnect 处理直连形态的 SOCKS5 CONNECT：上游链形态经
+// Outbound 拨号（仅 host 级 ACL），否则经 ACL 解析后直拨，双向桥接。
+func handleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHost string, targetPort int) error {
+	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
+	if config.Outbound != nil {
+		if config.AccessCtrl != nil && config.AccessCtrl.ShouldDenyOutbound(targetHost, targetPort) {
+			sendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)
+			return fmt.Errorf("access denied by ACL for %s", targetAddr)
+		}
+		config.Logger.Printf(
+			"TCP: %s->%s connecting via upstream proxy...",
+			clientConn.RemoteAddr(),
+			targetAddr,
+		)
+		targetConn, err := config.Outbound.DialTimeout("tcp", targetAddr, 25*time.Second)
+		if err != nil {
+			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+			return fmt.Errorf("upstream TCP connect failed: %w", err)
+		}
+		defer targetConn.Close()
+		sendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
+		bidirectionalCopy(clientConn, targetConn)
+		return nil
+	}
+
+	dialer := &net.Dialer{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	config.Logger.Printf(
+		"TCP: %s->%s connecting...",
+		clientConn.RemoteAddr(),
+		targetAddr,
+	)
+
+	lResolveAddr, rResolvedAddr, isDenied, err := acl.ResolveAddrWithACL(ctx, config.AccessCtrl, "tcp", config.Localbind, targetAddr)
+	if err != nil {
+		if isDenied {
+			sendSocks5Response(clientConn, REP_CONNECTION_NOT_ALLOWED, "0.0.0.0", 0)
+		} else {
+			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		}
+		return err
+	}
+
+	dialer.LocalAddr = lResolveAddr
+	resolvedAddrStr := rResolvedAddr.String()
+
+	// 如果解析结果和原始目标不一样，说明发生了域名解析
+	if resolvedAddrStr != targetAddr {
+		config.Logger.Printf(
+			"TCP: %s->%s(%s) connecting...",
+			clientConn.RemoteAddr(),
+			targetAddr,
+			resolvedAddrStr,
+		)
+	}
+
+	targetConn, err := dialer.DialContext(ctx, "tcp", resolvedAddrStr)
+	if err != nil {
+		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		return fmt.Errorf("tunnel TCP connect failed: %v", err)
+	}
+	defer targetConn.Close()
+	sendSocks5Response(clientConn, REP_SUCCEEDED, "0.0.0.0", 0)
+	bidirectionalCopy(clientConn, targetConn)
+	return nil
+}
+
+// handleTCPListen 处理 SOCKS5 BIND 命令：经共享监听器绑定端口、两次
+// 响应（端口宣告 + 来访者地址）后与来访连接双向桥接；监听器生命周期
+// 由引用计数与空闲超时管理。
+func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost string, targetPort int) error {
+	// 1. 确定 BIND 的 IP 地址
+	bindIP := targetHost
+	if bindIP == "" {
+		// 如果客户端没指定IP，通常沿用连接进来的本地IP
+		local, ok := clientConn.LocalAddr().(*net.TCPAddr)
+		if ok {
+			bindIP = local.IP.String()
+		}
+	}
+
+	// 2. 从管理器获取或创建监听器
+	// 注意：这里没有把 clientConn 传进去，意味着任何知道端口的人可能都能连（SOCKS5标准如此）。
+	// 如果需要隔离用户，可以在 GetOrStartListener key 中加入 config.Username
+	sl, err := globalBindManager.GetOrStartListener(context.Background(), bindIP, targetPort, config.Logger)
+	if err != nil {
+		sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+		return fmt.Errorf("manager get listener failed: %w", err)
+	}
+
+	var onceReleaseSL sync.Once
+	releaseSL := func() {
+		onceReleaseSL.Do(func() {
+			atomic.AddInt32(&sl.Ref, -1)
+		})
+	}
+	defer releaseSL()
+
+	config.Logger.Printf("Client %s attached to BIND listener on %s:%d", clientConn.RemoteAddr(), sl.BindIP, sl.Port)
+
+	// 3. 发送第一次响应 (Reply 1) - 告诉客户端我们在哪个端口监听
+	// 即使是复用旧监听器，这里也必须再次告诉客户端监听端口
+	err = sendSocks5Response(clientConn, REP_SUCCEEDED, config.ServerIP, sl.Port)
+	if err != nil {
+		return fmt.Errorf("send response 1 error: %w", err)
+	}
+
+	// 4. 等待连接接入 (消费者逻辑)
+	var targetConn net.Conn
+
+	// 创建一个用于监测 clientConn 断开的 channel
+	clientClosed := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	// 监控 clientConn 是否异常
+	clientConn.SetReadDeadline(time.Time{}) // 移除 deadline 避免干扰
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 1)
+		if _, err := clientConn.Read(buf); err == nil {
+			// 正常读到数据，说明客户端发了不该发的数据，直接关闭
+			clientConn.Close()
+		}
+		// 读到数据或发生错误，说明连接断开或异常
+		close(clientClosed)
+	}()
+
+	select {
+	case conn, ok := <-sl.ConnQueue:
+		if !ok {
+			// 这种情况一般是监听器被强制关闭了
+			sendSocks5Response(clientConn, REP_GENERAL_SOCKS_SERVER_FAIL, "0.0.0.0", 0)
+			return fmt.Errorf("listener closed unexpectedly")
+		}
+		targetConn = conn
+
+	case <-clientClosed:
+		// 客户端在等待期间断开了
+		return fmt.Errorf("client connection closed while waiting")
+	}
+
+	sl.LastActive = time.Now()
+	releaseSL()
+	defer targetConn.Close()
+
+	_ = clientConn.SetReadDeadline(time.Now())
+	wg.Wait() // 等 goroutine 退出后继续
+	_ = clientConn.SetReadDeadline(time.Time{})
+
+	// 5. 发送第二次响应 (Reply 2) - 告诉客户端谁连上来了
+	remoteAddr := targetConn.RemoteAddr()
+	remote, ok := remoteAddr.(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("failed cast remote addr")
+	}
+
+	err = sendSocks5Response(clientConn, REP_SUCCEEDED, remote.IP.String(), remote.Port)
+	if err != nil {
+		return fmt.Errorf("send response 2 error: %w", err)
+	}
+
+	// 注意：转发结束后，我们不关闭 Listener，只由 monitorLifecycle 去负责
+	bidirectionalCopy(clientConn, targetConn)
+
+	return nil
+}
+
