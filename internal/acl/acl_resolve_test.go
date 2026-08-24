@@ -10,7 +10,7 @@ import (
 )
 
 // testRouteProbeOK 恒成功的测试探针：通配绑定时返回回环出站 IP
-//（裁决类用例只关心 denied/解析，不需要真实路由判定）。
+// （裁决类用例只关心 denied/解析，不需要真实路由判定）。
 func testRouteProbeOK(local, remote *net.UDPAddr) (net.IP, bool) {
 	if local != nil {
 		return local.IP, true

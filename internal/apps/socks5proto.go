@@ -13,7 +13,6 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/acl"
 )
 
-
 // SOCKS5 协议层：协议常量、握手/请求/响应解析、PROXY protocol v2 头；
 // 隧道与独立服务端两种形态共用的服务端侧协议面。
 
@@ -164,8 +163,8 @@ func parseHostPortToSocksAddr(host string) ([]byte, byte, error) {
 
 // readSocks5UDPFrame 从 stream 读取一个 [2字节大端长度][SOCKS5 UDP 数据报]
 // 帧，数据报落在 bodyBuf，返回其长度。空帧返回 errSocks5UDPFrameEmpty
-//（调用方跳过即可）；长度超过 bodyBuf 返回 errSocks5UDPFrameOversize
-//（协议失步，调用方应断流）；IO 错误原样上抛（超时/关闭由调用点分类）。
+// （调用方跳过即可）；长度超过 bodyBuf 返回 errSocks5UDPFrameOversize
+// （协议失步，调用方应断流）；IO 错误原样上抛（超时/关闭由调用点分类）。
 //
 // 上游: handleLocalUDPToTunnel / handleRemoteUDPAssociate 的隧道读循环
 // 下游: 调用点解析 SOCKS5 UDP 报头或直送客户端
@@ -627,4 +626,3 @@ func ReadProxyV2Header(r io.Reader) (raw []byte, src, dst *net.TCPAddr, err erro
 	}
 	return raw, src, dst, nil
 }
-

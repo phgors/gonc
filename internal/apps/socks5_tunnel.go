@@ -17,7 +17,6 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/secure"
 )
 
-
 // SOCKS5 隧道数据面：本地入口（ServeProxyOnTunnel，SOCKS5/HTTP 双协议）
 // 与链路隧道对端出口（handleSocks5ClientOnStream/handleRemote*）；流协议
 // tcp://host:port 与 udp:// 见 docs/architecture.md。
@@ -839,4 +838,3 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 	remoteLocalUDPConn.Close()
 	wg.Wait()
 }
-

@@ -14,7 +14,6 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/secure"
 )
 
-
 // SOCKS5 客户端：完整客户端协议（DialTimeout/BIND 反向/UDP ASSOCIATE
 // PacketConn），供 :s5c、中继回退与 socks5u 上游消费。
 

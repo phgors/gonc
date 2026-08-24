@@ -53,7 +53,7 @@ func ReuseOrNew(w io.Writer) *SwitchableWriter {
 }
 
 // SetEnabled 对 SwitchableWriter 启停输出，其他 writer 静默忽略
-//（组合根对任意 LogWriter 的安全配置面）。
+// （组合根对任意 LogWriter 的安全配置面）。
 func SetEnabled(w io.Writer, enabled bool) {
 	if sw, ok := w.(*SwitchableWriter); ok {
 		sw.Enable(enabled)

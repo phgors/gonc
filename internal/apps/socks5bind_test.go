@@ -55,7 +55,7 @@ func awaitRebindReclaim(t *testing.T, m *BindManager, bindIP string, port int, o
 }
 
 // TestBindListenerReuse 同端口二次获取必复用同实例；release 幂等
-//（多调一次不得把计数减穿触发误回收，长闲置时限下实例存活即为证）。
+// （多调一次不得把计数减穿触发误回收，长闲置时限下实例存活即为证）。
 func TestBindListenerReuse(t *testing.T) {
 	m := newTestBindManager(time.Hour)
 	ctx := context.Background()

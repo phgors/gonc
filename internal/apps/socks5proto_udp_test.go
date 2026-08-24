@@ -114,11 +114,11 @@ func TestParseSocks5UDPDatagram(t *testing.T) {
 
 func TestBuildSocks5UDPDatagramHeader(t *testing.T) {
 	tests := []struct {
-		name     string
-		host     string
-		port     int
-		want     []byte
-		wantErr  bool
+		name    string
+		host    string
+		port    int
+		want    []byte
+		wantErr bool
 	}{
 		{
 			name: "IPv4",
@@ -255,10 +255,10 @@ func newPipePacketConn(t *testing.T) (*Socks5UDPPacketConn, net.Conn) {
 		peerEnd.Close()
 	})
 	return &Socks5UDPPacketConn{
-		client:      &Socks5Client{Config: &ProxyClientConfig{Logger: log.New(io.Discard, "", 0)}},
+		client:       &Socks5Client{Config: &ProxyClientConfig{Logger: log.New(io.Discard, "", 0)}},
 		localUDPConn: clientEnd,
-		readBuf:     make([]byte, 65535),
-		writeBuf:    make([]byte, 22+65535),
+		readBuf:      make([]byte, 65535),
+		writeBuf:     make([]byte, 22+65535),
 	}, peerEnd
 }
 

@@ -68,8 +68,13 @@ func (f *fakePacketConn) Close() error {
 
 func (f *fakePacketConn) LocalAddr() net.Addr { return f.local }
 
-func (f *fakePacketConn) SetDeadline(t time.Time) error      { return f.SetReadDeadline(t) }
-func (f *fakePacketConn) SetReadDeadline(t time.Time) error  { f.mu.Lock(); f.deadln = t; f.mu.Unlock(); return nil }
+func (f *fakePacketConn) SetDeadline(t time.Time) error { return f.SetReadDeadline(t) }
+func (f *fakePacketConn) SetReadDeadline(t time.Time) error {
+	f.mu.Lock()
+	f.deadln = t
+	f.mu.Unlock()
+	return nil
+}
 func (f *fakePacketConn) SetWriteDeadline(t time.Time) error { return nil }
 
 func (f *fakePacketConn) feed(addr net.Addr, data string) {

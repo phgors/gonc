@@ -18,7 +18,7 @@ import (
 // natCheckReport 一次 NAT 检测的报告：原始探测结果与出口地址清单 +
 // 汇总元数据；呈现由 renderNatCheckReport 纯函数完成，报告可裸测。
 type natCheckReport struct {
-	Servers   int   // 配置的 STUN 服务器总数（含协议不匹配被跳过者）
+	Servers   int // 配置的 STUN 服务器总数（含协议不匹配被跳过者）
 	Elapsed   time.Duration
 	Results   []*easyp2p.STUNResult
 	Addresses []easyp2p.PunchingAddressInfo

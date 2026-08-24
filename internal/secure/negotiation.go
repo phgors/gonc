@@ -74,19 +74,19 @@ func NewNegotiationConfig() *NegotiationConfig {
 // NegotiatedConn 是协商完成的加密连接：connLayers 按栈序持有从顶层到
 // 原始连接的每一层，Close 一次收拢；对外经 topLayer 呈现为普通 net.Conn。
 type NegotiatedConn struct {
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	closeOnce            sync.Once
-	closeMu              sync.Mutex
-	closed               bool
-	Config               *NegotiationConfig
-	KeyingMaterial       [32]byte   // 协商派生的密钥材料（ECDHE 导出或 PSK 派生）
-	topLayer             net.Conn   // 对外暴露的顶层连接
-	connStack            []string   // 各层名称（tls/dtls/ss/kcp/framed…）
-	connLayers           []net.Conn // 自顶层到原始连接的全部层
-	IsUDP                bool
-	WithKCP              bool
-	OnClose              func()
+	ctx            context.Context
+	cancel         context.CancelFunc
+	closeOnce      sync.Once
+	closeMu        sync.Mutex
+	closed         bool
+	Config         *NegotiationConfig
+	KeyingMaterial [32]byte   // 协商派生的密钥材料（ECDHE 导出或 PSK 派生）
+	topLayer       net.Conn   // 对外暴露的顶层连接
+	connStack      []string   // 各层名称（tls/dtls/ss/kcp/framed…）
+	connLayers     []net.Conn // 自顶层到原始连接的全部层
+	IsUDP          bool
+	WithKCP        bool
+	OnClose        func()
 }
 
 // Close 关闭协商连接：取消会话上下文、关闭全部层，并执行 AddOnClose

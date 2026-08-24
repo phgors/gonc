@@ -12,7 +12,6 @@ import (
 	"github.com/threatexpert/gonc/v3/internal/netx"
 )
 
-
 // SOCKS5 BIND 监听池：共享监听器（SharedListener）与全局管理器——同一
 // 进程内并发 SOCKS5 会话按 本地IP:端口 复用监听与已接受连接队列。
 
@@ -28,7 +27,7 @@ type SharedListener struct {
 	closeOnce  sync.Once
 	port       int
 	bindIP     string
-	ref        atomic.Int32  // 引用计数（BindManager 的 Acquire/release 维护）
+	ref        atomic.Int32 // 引用计数（BindManager 的 Acquire/release 维护）
 	lastActive atomic.Int64 // UnixNano；Touch 与监控两侧原子读写
 }
 

@@ -560,6 +560,7 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 	wg.Wait()
 	return nil
 }
+
 // handleDirectTCPConnect 处理直连形态的 SOCKS5 CONNECT：上游链形态经
 // Outbound 拨号（仅 host 级 ACL），否则经 ACL 解析后直拨，双向桥接。
 func handleDirectTCPConnect(config *Socks5uConfig, clientConn net.Conn, targetHost string, targetPort int) error {
@@ -724,4 +725,3 @@ func handleTCPListen(config *Socks5uConfig, clientConn net.Conn, targetHost stri
 
 	return nil
 }
-

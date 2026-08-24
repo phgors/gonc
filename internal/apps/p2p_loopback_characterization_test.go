@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	pionstun "github.com/pion/stun/v3"
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
 	"github.com/threatexpert/gonc/v3/internal/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
-	pionstun "github.com/pion/stun/v3"
 )
 
 // startFakeSTUNResponder 在 127.0.0.1 上起一对（TCP/UDP）假 STUN 应答器，
@@ -218,7 +218,7 @@ func startLoopbackS5S(t *testing.T) (host, port string, relayGone chan struct{})
 // dialP2P 经回环 hub 跑通 会合（SYN@/ACK@/salt/cs）→ 穿透（规划器问答 +
 // TCP 执行器）→ 安全协商（hello 载荷携带的 cs=ss 意图）→ 双向字节互传；
 // 双端各配一个进程内 SOCKS5 中继，直穿成功后未用中继必须被清理
-//（服务端会话结束信号钉死）。
+// （服务端会话结束信号钉死）。
 func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
@@ -247,9 +247,9 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 			Network: "tcp",
 			// 中继回退形态（--relay-fallback 同款）：先直连探测后中继
 			// 两轮合并；直穿成功后中继未用必须被清理。
-			SessionKey:    "fullchain-characterization",
-			RelayConfig:   relayCfg,
-			FallbackRelay: true,
+			SessionKey:     "fullchain-characterization",
+			RelayConfig:    relayCfg,
+			FallbackRelay:  true,
 			NegotiationCfg: secure.NewNegotiationConfig(),
 			Logger:         log.New(io.Discard, "", 0),
 			LogWriter:      io.Discard,

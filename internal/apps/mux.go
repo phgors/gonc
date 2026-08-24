@@ -353,17 +353,17 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 	var err error
 	var cert *tls.Certificate
 
-		// 1. TLS 配置分析
-		if params.Get("_tls") == "1" {
-			cfg.UseTLS = true
-			cfg.NtConfig = secure.NewNegotiationConfig()
-			cfg.NtConfig.Label = "[link-tls]"
-			cfg.NtConfig.KeepAlive = 0
-			intent := secure.NegotiationIntent{IsClient: false, UseTLS: true}
-			if err := intent.ApplyTo(cfg.NtConfig); err != nil {
-				return nil, fmt.Errorf("failed to derive TLS negotiation config: %v", err)
-			}
-			sslCertFile := params.Get("cert")
+	// 1. TLS 配置分析
+	if params.Get("_tls") == "1" {
+		cfg.UseTLS = true
+		cfg.NtConfig = secure.NewNegotiationConfig()
+		cfg.NtConfig.Label = "[link-tls]"
+		cfg.NtConfig.KeepAlive = 0
+		intent := secure.NegotiationIntent{IsClient: false, UseTLS: true}
+		if err := intent.ApplyTo(cfg.NtConfig); err != nil {
+			return nil, fmt.Errorf("failed to derive TLS negotiation config: %v", err)
+		}
+		sslCertFile := params.Get("cert")
 		sslKeyFile := params.Get("key")
 		if len(sslCertFile) > 0 && len(sslKeyFile) > 0 {
 			cert, err = secure.LoadCertificate(sslCertFile, sslKeyFile)
@@ -838,4 +838,3 @@ func createMuxSession(keepAliveTimeout int, conn net.Conn, isClient bool) (*smux
 func openMuxStream(session *smux.Session) (net.Conn, error) {
 	return session.OpenStream()
 }
-
