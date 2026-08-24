@@ -937,7 +937,8 @@ func copyCharDeviceWithProgress(ncconfig *AppNetcatConfig, dst io.Writer, src io
 }
 
 // preinitNegotiationConfig 从会话配置快照出协商配置（构造期一次性决策：
-// 证书、角色、安全层映射 tls/dtls/ss/dss 与 KCP）。
+// 证书、SNI 与套件意图——意图经 secure.NegotiationIntent.ApplyTo 落地，
+// 矩阵唯一来源在 secure 侧）。
 func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationConfig, error) {
 	config := secure.NewNegotiationConfig()
 
@@ -953,32 +954,20 @@ func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationCon
 	config.Certs = certs
 	config.TlsSNI = ncconfig.tlsSNI
 
-	if ncconfig.listenMode || ncconfig.tlsServerMode {
-		config.IsClient = false
-	} else {
-		config.IsClient = true
-	}
-
+	keyType := ""
 	if ncconfig.presharedKey != "" {
-		config.KeyType = "PSK"
-		config.Key = ncconfig.presharedKey
+		keyType = "PSK"
 	}
-
-	if ncconfig.udpProtocol {
-		config.KcpWithUDP = isKCPEnabled(ncconfig)
-		if isTLSEnabled(ncconfig) {
-			config.SecureLayer = "dtls"
-		} else if config.KcpWithUDP && config.Key != "" {
-			config.KcpEncryption = true
-		} else if config.Key != "" {
-			config.SecureLayer = "dss"
-		}
-	} else {
-		if isTLSEnabled(ncconfig) {
-			config.SecureLayer = "tls"
-		} else if config.Key != "" {
-			config.SecureLayer = "ss"
-		}
+	intent := secure.NegotiationIntent{
+		IsClient: !ncconfig.listenMode && !ncconfig.tlsServerMode,
+		IsUDP:    ncconfig.udpProtocol,
+		UseTLS:   isTLSEnabled(ncconfig),
+		KCP:      isKCPEnabled(ncconfig),
+		KeyType:  keyType,
+		Key:      ncconfig.presharedKey,
+	}
+	if err := intent.ApplyTo(config); err != nil {
+		return nil, err
 	}
 
 	return config, nil

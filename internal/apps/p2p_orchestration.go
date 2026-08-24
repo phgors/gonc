@@ -297,9 +297,9 @@ func reportP2PDialError(opts *P2PSessionOptions, reportSessionID string, err err
 //
 //	p2pSecureNegotiation → secure.DoNegotiationContext
 //
-// 不变量: 成功返回的连接已叠加密码层、挂好断开上报与 hello 载荷；
+// 不变量: 成功返回的连接已叠加密码层、挂好断开上报；失败或穿透成功后
 //
-//	失败或穿透成功后未选用的中继连接必须关闭
+//	未选用的中继连接必须关闭
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
 	// 使用对端 push 过来的 salt 构建仅与对端单独共享的 topic，
@@ -405,50 +405,43 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	nconn.AddOnClose(func() {
 		opts.reportStatus(reportSessionID, "disconnected", statusNetwork, statusMode, connInfo.PeerAddress)
 	})
-	nconn.MQTTHelloCtrlPayload = helloPayload.CtrlString()
-	nconn.MQTTHelloAppPayload = helloPayload.AppString()
 	return nconn, nil
 }
 
-// p2pSecureNegotiation 按决策好的密码套件在穿透连接上叠加安全协商层。
+// p2pSecureNegotiation 按决策好的密码套件在穿透连接上叠加安全协商层：
+// 套件意图在此组装、经 secure.NegotiationIntent.ApplyTo 落地（矩阵唯一
+// 来源在 secure 侧）；ss/tls 套件在 UDP 上恒叠 KCP，plain 沿用构造期决策。
 func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo, cipherSuite string) (*secure.NegotiatedConn, error) {
 	conn := connInfo.Conns[0]
 	config := *opts.NegotiationCfg
-	config.IsClient = connInfo.IsClient
+	isUDP := strings.HasPrefix(conn.LocalAddr().Network(), "udp")
 
+	var intent secure.NegotiationIntent
+	intent.IsClient = connInfo.IsClient
+	intent.IsUDP = isUDP
 	switch cipherSuite {
 	case "plain":
-		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
-			if strings.HasPrefix(config.SecureLayer, "tls") {
-				config.SecureLayer = "dtls"
-			} else if strings.HasPrefix(config.SecureLayer, "ss") {
-				config.SecureLayer = "dss"
-			}
-		}
+		// plain 沿用构造期（preinitNegotiationConfig）的决策：TLS 开关与
+		// 密钥材料以快照的套件字段为准，KCP 取构造期旗标。
+		intent.UseTLS = strings.HasPrefix(config.SecureLayer, "tls")
+		intent.KCP = config.KcpWithUDP
+		intent.KeyType = config.KeyType
+		intent.Key = config.Key
 	case "ss":
-		config.Key = string(connInfo.SharedKey[:])
-		config.KeyType = "ECDHE"
-
-		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
-			config.KcpWithUDP = true
-			config.SecureLayer = "dss"
-		} else {
-			config.KcpWithUDP = false
-			config.SecureLayer = "ss"
-		}
+		intent.KCP = isUDP
+		intent.KeyType = "ECDHE"
+		intent.Key = string(connInfo.SharedKey[:])
 	case "", "tls":
-		config.Key = opts.SessionKey
-		config.KeyType = "PSK"
-
-		if strings.HasPrefix(conn.LocalAddr().Network(), "udp") {
-			config.KcpWithUDP = true
-			config.SecureLayer = "dtls"
-		} else {
-			config.KcpWithUDP = false
-			config.SecureLayer = "tls13"
-		}
+		intent.UseTLS = true
+		intent.TLSLayer = "tls13"
+		intent.KCP = isUDP
+		intent.KeyType = "PSK"
+		intent.Key = opts.SessionKey
 	default:
 		return nil, fmt.Errorf("unsupported cipher suite: %s", cipherSuite)
+	}
+	if err := intent.ApplyTo(&config); err != nil {
+		return nil, err
 	}
 
 	return secure.DoNegotiationContext(opts.Ctx, &config, conn, opts.Logger)

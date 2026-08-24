@@ -1930,7 +1930,10 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 	var keyingMaterial [32]byte
 	if IsSecureNegotiationNeeded(c.Config) {
 		// 和服务器这个tcp连接是需要安全协商的
-		ntconfig = BuildNTConfigFromPCConfig(c.Config)
+		ntconfig, err = BuildNTConfigFromPCConfig(c.Config)
+		if err != nil {
+			return nil, fmt.Errorf("build negotiation config for SOCKS5 server %s failed: %w", serverAddress, err)
+		}
 		if strings.HasPrefix(network, "udp") {
 			// 那么 UDP 连接需要密钥材料交换
 			// 以便后续的 UDP 数据包可以使用相同的密钥材料进行加密。
@@ -1943,7 +1946,7 @@ func (c *Socks5Client) DialTimeout(network, address string, timeout time.Duratio
 		return nil, fmt.Errorf("dial SOCKS5 server %s error: %w", serverAddress, err)
 	}
 	if ntconfig != nil {
-		nconn, err := secure.DoNegotiation(ntconfig, socks5Conn, io.Discard)
+		nconn, err := secure.DoNegotiationContext(context.Background(), ntconfig, socks5Conn, nil)
 		if err != nil {
 			socks5Conn.Close()
 			return nil, fmt.Errorf("DoNegotiation to SOCKS5 proxy server %s failed: %w", serverAddress, err)
@@ -2102,7 +2105,10 @@ func (c *Socks5Client) RemoteListen(network, address string, timeout time.Durati
 	serverAddress := net.JoinHostPort(c.Config.ServerHost, c.Config.ServerPort)
 	var ntconfig *secure.NegotiationConfig
 	if IsSecureNegotiationNeeded(c.Config) {
-		ntconfig = BuildNTConfigFromPCConfig(c.Config)
+		ntconfig, err = BuildNTConfigFromPCConfig(c.Config)
+		if err != nil {
+			return nil, fmt.Errorf("build negotiation config for SOCKS5 server %s failed: %w", serverAddress, err)
+		}
 	}
 
 	socks5Conn, err := c.Config.dialToServer(timeout)
@@ -2110,7 +2116,7 @@ func (c *Socks5Client) RemoteListen(network, address string, timeout time.Durati
 		return nil, fmt.Errorf("dial SOCKS5 server %s error: %w", serverAddress, err)
 	}
 	if ntconfig != nil {
-		nconn, err := secure.DoNegotiation(ntconfig, socks5Conn, io.Discard)
+		nconn, err := secure.DoNegotiationContext(context.Background(), ntconfig, socks5Conn, nil)
 		if err != nil {
 			socks5Conn.Close()
 			return nil, fmt.Errorf("DoNegotiation to SOCKS5 proxy server failed: %w", err)

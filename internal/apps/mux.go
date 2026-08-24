@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
@@ -361,15 +362,17 @@ func setupLinkRuntimeConfig(muxcfg *MuxSessionConfig, scheme string, params url.
 	var err error
 	var cert *tls.Certificate
 
-	// 1. TLS 配置分析
-	if params.Get("_tls") == "1" {
-		cfg.UseTLS = true
-		cfg.NtConfig = secure.NewNegotiationConfig()
-		cfg.NtConfig.Label = "[link-tls]"
-		cfg.NtConfig.IsClient = false
-		cfg.NtConfig.SecureLayer = "tls"
-		cfg.NtConfig.KeepAlive = 0
-		sslCertFile := params.Get("cert")
+		// 1. TLS 配置分析
+		if params.Get("_tls") == "1" {
+			cfg.UseTLS = true
+			cfg.NtConfig = secure.NewNegotiationConfig()
+			cfg.NtConfig.Label = "[link-tls]"
+			cfg.NtConfig.KeepAlive = 0
+			intent := secure.NegotiationIntent{IsClient: false, UseTLS: true}
+			if err := intent.ApplyTo(cfg.NtConfig); err != nil {
+				return nil, fmt.Errorf("failed to derive TLS negotiation config: %v", err)
+			}
+			sslCertFile := params.Get("cert")
 		sslKeyFile := params.Get("key")
 		if len(sslCertFile) > 0 && len(sslKeyFile) > 0 {
 			cert, err = secure.LoadCertificate(sslCertFile, sslKeyFile)
@@ -423,7 +426,7 @@ func runLinkListener(muxcfg *MuxSessionConfig, session *smux.Session, ln net.Lis
 		// tls处理
 		var keyingMaterial [32]byte
 		if rtConfig.UseTLS {
-			nconn, err := secure.DoNegotiation(rtConfig.NtConfig, c, io.Discard)
+			nconn, err := secure.DoNegotiationContext(context.Background(), rtConfig.NtConfig, c, nil)
 			if err != nil {
 				muxcfg.Logger.Println("[link-s5] TLS negotiation failed:", err)
 				c.Close()

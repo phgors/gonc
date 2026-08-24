@@ -88,8 +88,6 @@ type NegotiatedConn struct {
 	IsUDP                bool
 	IsFramed             bool
 	WithKCP              bool
-	MQTTHelloCtrlPayload string // 会合 hello 的控制段载荷（透传给宿主应用）
-	MQTTHelloAppPayload  string // 会合 hello 的应用段载荷
 	OnClose              func()
 }
 
@@ -181,14 +179,6 @@ func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
 	return nconn.topLayer.SetWriteDeadline(t)
 }
 
-// DoNegotiation 是 DoNegotiationContext 的后台上下文便捷形态。
-func DoNegotiation(cfg *NegotiationConfig, rawconn net.Conn, logWriter io.Writer) (*NegotiatedConn, error) {
-	if logWriter == nil {
-		logWriter = io.Discard
-	}
-	return DoNegotiationContext(context.Background(), cfg, rawconn, log.New(logWriter, "", 0))
-}
-
 // DoNegotiationContext 在原始连接上协商并叠加安全层：按 SecureLayer 建立
 // TLS/DTLS/ss/dss 加密层，UDP 视需要叠加 KCP 会话（否则 BoundUDP 保活
 // 包装），TCP 视需要叠加长度帧层；产出以 topLayer 为出口的 NegotiatedConn。
@@ -204,6 +194,9 @@ func DoNegotiation(cfg *NegotiationConfig, rawconn net.Conn, logWriter io.Writer
 func DoNegotiationContext(parent context.Context, cfg *NegotiationConfig, rawconn net.Conn, logger *log.Logger) (result *NegotiatedConn, err error) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
+	}
+	if !isValidSecureLayer(cfg.SecureLayer) {
+		return nil, fmt.Errorf("unknown secure layer: %q (valid: tls/tls10…tls13, dtls, ss, dss, empty=plain)", cfg.SecureLayer)
 	}
 	nconn := &NegotiatedConn{
 		Config:     cfg,

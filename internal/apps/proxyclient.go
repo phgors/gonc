@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -65,8 +66,12 @@ func (c *HttpConnectClient) DialTimeout(network, address string, timeout time.Du
 		return nil, fmt.Errorf("connect to HTTP proxy server %s failed: %w", serverAddress, err)
 	}
 	if IsSecureNegotiationNeeded(c.Config) {
-		ntconfig := BuildNTConfigFromPCConfig(c.Config)
-		nconn, err := secure.DoNegotiation(ntconfig, proxyConn, io.Discard)
+		ntconfig, err := BuildNTConfigFromPCConfig(c.Config)
+		if err != nil {
+			proxyConn.Close()
+			return nil, fmt.Errorf("build negotiation config for HTTP proxy %s failed: %w", serverAddress, err)
+		}
+		nconn, err := secure.DoNegotiationContext(context.Background(), ntconfig, proxyConn, nil)
 		if err != nil {
 			proxyConn.Close()
 			return nil, fmt.Errorf("DoNegotiation to HTTP proxy server %s failed: %w", serverAddress, err)
@@ -223,39 +228,32 @@ func (c *ProxyClientConfig) dialToServer(timeout time.Duration) (net.Conn, error
 	return dialer.Dial(c.Network, serverAddress)
 }
 
-// BuildNTConfigFromPCConfig 从代理配置推导安全协商配置：TLS 映射
-// tls/dtls，PSK 映射 ss/dss，UDP+KCP+PSK 启用 KCP 加密。
-func BuildNTConfigFromPCConfig(config *ProxyClientConfig) *secure.NegotiationConfig {
-	ntconfig := secure.NewNegotiationConfig()
-	ntconfig.IsClient = true
-
+// BuildNTConfigFromPCConfig 从代理配置推导安全协商配置：意图（TLS/PSK/
+// UDP/KCP）经 secure.NegotiationIntent.ApplyTo 落地（矩阵唯一来源），
+// 再补证书与 SNI 接线。
+func BuildNTConfigFromPCConfig(config *ProxyClientConfig) (*secure.NegotiationConfig, error) {
+	keyType := ""
 	if config.PresharedKey != "" {
-		ntconfig.KeyType = "PSK"
-		ntconfig.Key = config.PresharedKey
+		keyType = "PSK"
+	}
+	ntconfig := secure.NewNegotiationConfig()
+	intent := secure.NegotiationIntent{
+		IsClient: true,
+		IsUDP:    strings.HasPrefix(config.Network, "udp"),
+		UseTLS:   config.TlsEnabled,
+		KCP:      config.KcpWithUDP,
+		KeyType:  keyType,
+		Key:      config.PresharedKey,
+	}
+	if err := intent.ApplyTo(ntconfig); err != nil {
+		return nil, err
 	}
 
 	if config.TlsEnabled {
 		ntconfig.Certs = []tls.Certificate{*config.Cert}
 		ntconfig.TlsSNI = config.ServerHost
 	}
-
-	if strings.HasPrefix(config.Network, "udp") {
-		ntconfig.KcpWithUDP = config.KcpWithUDP
-		if config.TlsEnabled {
-			ntconfig.SecureLayer = "dtls"
-		} else if config.KcpWithUDP && config.PresharedKey != "" {
-			ntconfig.KcpEncryption = true
-		} else if config.PresharedKey != "" {
-			ntconfig.SecureLayer = "dss"
-		}
-	} else {
-		if config.TlsEnabled {
-			ntconfig.SecureLayer = "tls"
-		} else if config.PresharedKey != "" {
-			ntconfig.SecureLayer = "ss"
-		}
-	}
-	return ntconfig
+	return ntconfig, nil
 }
 
 // IsSecureNegotiationNeeded 报告该代理配置是否需要安全协商
