@@ -30,7 +30,7 @@ func startS5SListener(t *testing.T, cfg *AppS5SConfig) string {
 			if err != nil {
 				return
 			}
-			go App_s5s_main_withconfig(conn, [32]byte{}, cfg, termout.NewProgressStats(), termout.NewProgressStats())
+			go s5sAppMainWithConfig(conn, [32]byte{}, cfg, termout.NewProgressStats(), termout.NewProgressStats())
 		}
 	}()
 	return ln.Addr().String()

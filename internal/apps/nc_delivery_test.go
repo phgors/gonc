@@ -103,7 +103,7 @@ func TestHandleNegotiatedConnectionStdioDelivery(t *testing.T) {
 		t.Fatal("delivery point did not return after both ends closed")
 	}
 
-	if !ncconfig.runtime.ready {
+	if !ncconfig.runtime.isReady() {
 		t.Fatal("session runtime was not marked ready by the delivery point")
 	}
 	if got := ncconfig.runtime.connectionCount(); got != 0 {

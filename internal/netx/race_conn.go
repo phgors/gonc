@@ -45,11 +45,9 @@ func parseRaceAddress(address string) (host string, ports []string, err error) {
 	}
 
 	ports = append(ports, p)
-	if len(parts) > 1 {
-		// 处理后续的 ?p2?p3
-		extras := strings.Split(parts[1], "?")
-		ports = append(ports, extras...)
-	}
+	// 后续 ?p2?p3 已被首分割拆出，直接续接（历史版本曾对 parts[1] 二次
+	// 按 "?" 分割——首分割已无 "?" 可分，p3 起被静默丢弃，按注释纪律修正）
+	ports = append(ports, parts[1:]...)
 	return h, ports, nil
 }
 

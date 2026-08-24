@@ -263,8 +263,9 @@ func IsSecureNegotiationNeeded(config *ProxyClientConfig) bool {
 }
 
 // ProxyClientConfigByCommandline 解析经典串形态的代理配置
-// （"-tls -psk key host:port"），proxyProt 覆盖协议、auth 覆盖鉴权。
-func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, commandline string) (*ProxyClientConfig, error) {
+// （"-tls -psk key host:port"）；协议恒 socks5（恒空参数退役前的
+// proxyProt/auth 覆盖全库无调用方）。
+func ProxyClientConfigByCommandline(logWriter io.Writer, commandline string) (*ProxyClientConfig, error) {
 	args, err := parseCommandLine(commandline)
 	if err != nil {
 		return nil, fmt.Errorf("parse command line failed: %v", err)
@@ -277,23 +278,7 @@ func ProxyClientConfigByCommandline(logWriter io.Writer, proxyProt, auth, comman
 	if err != nil {
 		return nil, err
 	}
-
-	switch proxyProt {
-	case "", "5", "socks5":
-		config.Prot = "socks5"
-	case "connect", "http":
-		config.Prot = "http"
-	default:
-		return nil, fmt.Errorf("invalid proxy protocol: %s", proxyProt)
-	}
-
-	if auth != "" {
-		authParts := strings.SplitN(auth, ":", 2)
-		if len(authParts) != 2 {
-			return nil, fmt.Errorf("invalid auth format: expected user:pass")
-		}
-		config.User, config.Pass = authParts[0], authParts[1]
-	}
+	config.Prot = "socks5"
 
 	return config, nil
 }
@@ -532,12 +517,6 @@ func splitProxyChain(chain string) []string {
 // IsProxyURLFormat 检测 -x 参数是否为 URL 格式
 func IsProxyURLFormat(s string) bool {
 	return strings.Contains(s, "://")
-}
-
-// ParseProxyChainURL 解析逗号分隔的代理链 URL，返回链式 ProxyClient
-// 例如: "socks5://user:pass@1.1.1.1:1080,https://2.2.2.2:8080"
-func ParseProxyChainURL(logWriter io.Writer, chain string) (*ProxyClient, error) {
-	return ParseProxyChainURLWithLocalAddr(logWriter, chain, nil)
 }
 
 // ParseProxyChainURLWithLocalAddr 解析代理链并指定首跳的本地源地址。

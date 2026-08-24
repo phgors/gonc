@@ -47,7 +47,7 @@ func startLinkTunnelOverPipe(t *testing.T, lConf string, tuneAgent func(*AppMuxC
 	if tuneAgent != nil {
 		tuneAgent(agentCfg)
 	}
-	go App_mux_main_withconfig(agentConn, agentCfg)
+	go muxAppMainWithConfig(agentConn, agentCfg)
 
 	linkCfg := &AppMuxConfig{
 		AppMode:        "link",
@@ -55,7 +55,7 @@ func startLinkTunnelOverPipe(t *testing.T, lConf string, tuneAgent func(*AppMuxC
 		LinkRemoteConf: "none",
 		Logger:         log.New(io.Discard, "", 0),
 	}
-	go App_mux_main_withconfig(entryConn, linkCfg)
+	go muxAppMainWithConfig(entryConn, linkCfg)
 
 	awaitTCPReady(t, entryAddr)
 	return entryAddr

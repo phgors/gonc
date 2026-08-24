@@ -461,7 +461,7 @@ func do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 		capMultiExitUDPPunch, // 多出口并行UDP打洞能力
 	}
 
-	if os.Getenv("CAP_MEP_DEBUG") == "0" {
+	if SessionSettingsFromContext(ctx).DebugDisableMEPCap {
 		for i, v := range myInfoForExchange.Caps {
 			if v == capMultiExitUDPPunch {
 				myInfoForExchange.Caps[i] = "!" + v
@@ -1047,7 +1047,7 @@ func auto_P2P_UDP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		}()
 		// 定义公共的PING发送函数
 		sendPing := func(i int) bool {
-			if os.Getenv("BIPA_DEBUG") == "1" {
+			if SessionSettingsFromContext(ctx).DebugSuppressPunchSend {
 				//only test birthday paradox
 				return true
 			}

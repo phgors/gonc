@@ -13,6 +13,15 @@ type SessionSettings struct {
 	TopicExchange           string   // 信令主题前缀
 	PunchingShortTTL        int      // 先发侧穿透探测包的短 TTL
 	PunchingRandomPortCount int      // 随机端口穿透探测的数量上限
+
+	// DebugDisableMEPCap 广播能力清单时关闭多出口并行 UDP 打洞能力
+	//（对端老版本互操作调试；原 CAP_MEP_DEBUG=0 环境变量抬升入册——
+	// 环境变量属接口外隐形旁路，照 RoleDebug 先例可见化）。
+	DebugDisableMEPCap bool
+	// DebugSuppressPunchSend 抑制 UDP 执行器的主动打洞发包（生日悖论
+	// 概率验证专用；原 BIPA_DEBUG=1 环境变量抬升入册。生产恒 false：
+	// 置位只收包不发，打洞必然失败）。
+	DebugSuppressPunchSend bool
 }
 
 // DefaultSessionSettings 返回默认设置（原包级全局量的默认值）。

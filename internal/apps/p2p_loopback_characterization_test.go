@@ -204,7 +204,7 @@ func startLoopbackS5S(t *testing.T) (host, port string, relayGone chan struct{})
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				App_s5s_main_withconfig(c, [32]byte{}, newS5STestConfig(),
+				s5sAppMainWithConfig(c, [32]byte{}, newS5STestConfig(),
 					termout.NewProgressStats(), termout.NewProgressStats())
 				gone <- struct{}{}
 			}(conn)

@@ -738,7 +738,7 @@ func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.Progress
 	showProgressView(progressDisplayView{
 		Progress:  asProgressFace(ncconfig.LogWriter),
 		LogWriter: ncconfig.LogWriter,
-		Ready:     func() bool { return ncconfig.runtime.ready },
+		Ready:     func() bool { return ncconfig.runtime.isReady() },
 		ConnCount: func() int32 { return ncconfig.runtime.connectionCount() },
 	}, statsIn, statsOut, done, wg)
 }
@@ -765,7 +765,8 @@ func conflictCheck(ncconfig *AppNetcatConfig) int {
 		ncconfig.Logger.Printf("-ss and (-plain -tls) cannot be used together\n")
 		return 1
 	}
-	// mux 模式与 :mux 的互斥由注册表中 :mux 席位的 Configure 统一裁决。
+	// linkagent 与 link 两形态的互斥由 configureP2PAppMode 的 if/else
+	// 分支结构性裁决（linkagent 优先），注册表时代已随 ADR 0009 退役。
 	return 0
 }
 
@@ -939,7 +940,8 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		}
 	}
 
-	if !ncconfig.runtime.ready {		stats_in.ResetStart()
+	if !ncconfig.runtime.isReady() {
+		stats_in.ResetStart()
 		stats_out.ResetStart()
 		ncconfig.runtime.markReady()
 	}
@@ -1079,7 +1081,7 @@ func parseMultiItems(s string, randomize bool) []string {
 		}
 	}
 	if randomize {
-		rand.Seed(time.Now().UnixNano())
+		// 全局 PRNG 自 Go 1.20 起自动播种，rand.Seed 已废弃且属全局突变
 		rand.Shuffle(len(result), func(i, j int) { result[i], result[j] = result[j], result[i] })
 	}
 	return result

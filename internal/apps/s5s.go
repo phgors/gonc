@@ -95,13 +95,13 @@ func resolveS5SFirstHopLocalAddr(localbind []string) (net.Addr, error) {
 // spawnS5SApp 是 :s5s 的连接分发入口：替身 IO 上启动 SOCKS5/HTTP 服务端
 // （预初始化归 NewSocks5ServerConfig 结构化所有，配置经 runAppConfig 传入）。
 func spawnS5SApp(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
-	App_s5s_main_withconfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5SConfig), statsIn, statsOut)
+	s5sAppMainWithConfig(pipeConn, nconn.KeyingMaterial, ncconfig.runAppConfig.(*AppS5SConfig), statsIn, statsOut)
 }
 
-// App_s5s_main_withconfig 是 :s5s 应用主体：按首字节分流协议（0x05 为
+// s5sAppMainWithConfig 是 :s5s 应用主体：按首字节分流协议（0x05 为
 // SOCKS5，其余为 HTTP）。
 // stats_in, stats_out是为了针对UDP代理时，对UDP的流量进行统计。因为参数1的conn已经纳入统计了
-func App_s5s_main_withconfig(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
+func s5sAppMainWithConfig(conn net.Conn, keyingMaterial [32]byte, config *AppS5SConfig, stats_in, stats_out *termout.ProgressStats) {
 	defer conn.Close()
 
 	conn.SetReadDeadline(time.Now().Add(25 * time.Second))

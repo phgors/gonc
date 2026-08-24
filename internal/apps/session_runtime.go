@@ -11,8 +11,8 @@ import (
 
 // sessionRuntime 一次会话的运行期状态（与构造期配置分离）。
 type sessionRuntime struct {
-	ready               bool  // 首连接就绪旗标（进度显示用）
-	inflightConnections int32 // 在途连接计数（进度显示用）
+	ready               atomic.Bool // 首连接就绪旗标（进度渲染协程读、交付协程写，故原子）
+	inflightConnections int32       // 在途连接计数（进度显示用）
 
 	// stdinCharDevice 覆盖「stdin 是否交互终端」的判定：生产为 nil
 	// （查 os.Stdin），测试注入固定值——交付点不再直查进程全局。
@@ -43,7 +43,12 @@ func (r *sessionRuntime) exitConnection() {
 	atomic.AddInt32(&r.inflightConnections, -1)
 }
 
+// isReady 原子读首连接就绪旗标。
+func (r *sessionRuntime) isReady() bool {
+	return r.ready.Load()
+}
+
 // markReady 标记首连接就绪。
 func (r *sessionRuntime) markReady() {
-	r.ready = true
+	r.ready.Store(true)
 }

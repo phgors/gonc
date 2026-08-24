@@ -288,14 +288,14 @@ func configureProxy(config *AppNetcatConfig, spec string) error {
 			return nil
 		}
 		// 多跳链式代理
-		chainClient, err := ParseProxyChainURL(config.LogWriter, spec)
+		chainClient, err := ParseProxyChainURLWithLocalAddr(config.LogWriter, spec, nil)
 		if err != nil {
 			return fmt.Errorf("error parse proxy chain: %w", err)
 		}
 		config.arg_proxyc_Client = chainClient
 		return nil
 	}
-	xconfig, err := ProxyClientConfigByCommandline(config.LogWriter, "", "", spec)
+	xconfig, err := ProxyClientConfigByCommandline(config.LogWriter, spec)
 	if err != nil {
 		return fmt.Errorf("error init proxy config: %w", err)
 	}

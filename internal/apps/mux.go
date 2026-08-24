@@ -28,19 +28,23 @@ const DefaultVarMuxKeepAliveTimeout = 30
 // link（链路隧道）/ linkagent（链路隧道常驻端）。多路复用引擎定于
 // smux（ADR-0004）。
 type AppMuxConfig struct {
-	Logger            *log.Logger
-	AppMode           string // link / linkagent
-	LinkLocalConf     string // link 形态的 L 配置（本端 s5:// 监听）
-	LinkRemoteConf    string // link 形态的 R 配置（对端监听，none 表示不开）
-	AccessCtrl        *acl.ACL
-	KeepAliveTimeout  int
-	LastListenAddress string // 端口 0 随机端口的记忆（每会话重绑复用）
+	Logger           *log.Logger
+	AppMode          string // link / linkagent
+	LinkLocalConf    string // link 形态的 L 配置（本端 s5:// 监听）
+	LinkRemoteConf   string // link 形态的 R 配置（对端监听，none 表示不开）
+	AccessCtrl       *acl.ACL
+	KeepAliveTimeout int
 }
 
 // MuxSessionConfig 是单条连接上的 :mux 会话：应用配置 + 该连接。
 type MuxSessionConfig struct {
 	AppMuxConfig
 	SessionConn net.Conn
+	// lastListenAddress 是本会话内端口 0 随机端口的记忆：同一条 mux 会话
+	// 期间多次（重）绑定时复用首次分配的端口。随会话生灭、不跨连接——
+	// 历史上放在 AppMuxConfig 曾暗示跨连接记忆，但按值嵌入从未跨连接
+	// 生效也无人消费，如实下沉到会话层。
+	lastListenAddress string
 }
 
 // chanError 是 streamCopy 回传的错误及其方向编号。
@@ -149,7 +153,7 @@ func bidirectionalCopy(local io.ReadWriteCloser, stream io.ReadWriteCloser) {
 // （linkagent/link 形态的预初始化与 L;R 配置解析归 NewP2PConfig
 // 结构化所有，配置经 runAppConfig 传入）。
 func spawnMuxApp(ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, pipeConn *netx.PipeConn, statsIn, statsOut *termout.ProgressStats) {
-	App_mux_main_withconfig(pipeConn, ncconfig.runAppConfig.(*AppMuxConfig))
+	muxAppMainWithConfig(pipeConn, ncconfig.runAppConfig.(*AppMuxConfig))
 }
 
 // buildMuxLinkConfig 组装链路隧道的 :mux link 配置：link 为 L;R 配置串
@@ -218,8 +222,8 @@ func normalizeLinkConf(conf string) (string, error) {
 	return conf, nil
 }
 
-// App_mux_main_withconfig 是 :mux 应用主体：按 AppMode 分发会话处理。
-func App_mux_main_withconfig(conn net.Conn, config *AppMuxConfig) {
+// muxAppMainWithConfig 是 :mux 应用主体：按 AppMode 分发会话处理。
+func muxAppMainWithConfig(conn net.Conn, config *AppMuxConfig) {
 	defer conn.Close()
 
 	cfg := MuxSessionConfig{
@@ -549,7 +553,7 @@ func runLinkSessionWithHandshake(cfg *MuxSessionConfig, lConf string, rConf stri
 	}()
 
 	if lScheme != "none" {
-		ln, err := prepareLocalListener(lHost, &cfg.LastListenAddress)
+		ln, err := prepareLocalListener(lHost, &cfg.lastListenAddress)
 		if err != nil {
 			return fmt.Errorf("local bind failed: %v", err)
 		}
@@ -627,7 +631,7 @@ func handleLinkAgentMode(cfg *MuxSessionConfig) error {
 		ownerID := rParams.Get("owner") // 新请求带来的指纹
 
 		acquiredLn, releasePort, acquireErr := portRegistry.Acquire(rHost, ownerID, func() (net.Listener, error) {
-			return prepareLocalListener(rHost, &cfg.LastListenAddress)
+			return prepareLocalListener(rHost, &cfg.lastListenAddress)
 		}, cfg.Logger)
 		if acquireErr != nil {
 			if errors.Is(acquireErr, errPortPreemptDenied) {
