@@ -223,7 +223,9 @@ func mQTT_SecureExchangeWithSession[T any](ctx context.Context, signal Signaling
 		var zero T
 		var remoteSecurePayload securePayload
 		verIncomp := "possible version incompatibility with the peer"
-		if err = json.Unmarshal([]byte(data), &remoteSecurePayload); err != nil {
+		// 局部遮蔽：本闭包在 broker 回调协程上并发执行，写外层命名返回
+		// err 属跨协程写写竞争（第三轮扫描候选 7-①）
+		if err := json.Unmarshal([]byte(data), &remoteSecurePayload); err != nil {
 			return zero, fmt.Errorf("failed to unmarshal remote secure payload: %w (%s)", err, verIncomp)
 		}
 		plain, err := decryptAES(myKey[:], &remoteSecurePayload)
@@ -231,7 +233,7 @@ func mQTT_SecureExchangeWithSession[T any](ctx context.Context, signal Signaling
 			return zero, fmt.Errorf("failed to decrypt remote payload: %w (%s)", err, verIncomp)
 		}
 		var remotePayload T
-		if err = json.Unmarshal(plain, &remotePayload); err != nil {
+		if err := json.Unmarshal(plain, &remotePayload); err != nil {
 			return zero, fmt.Errorf("failed to unmarshal remote exchange payload: %w (%s)", err, verIncomp)
 		}
 		return remotePayload, nil
@@ -449,7 +451,10 @@ func do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 		return nil, nil, cause
 	}
 
-	myInfoForExchange.Addresses, _, _ = DetectNATAddressInfoContext(ctx, networks, bind, relayConn, logWriter)
+	// 探测错误保留到空清单分支：本地 STUN 全败不应冒充「与对端无共同
+	// 网络」的对端兼容性问题（第三轮扫描候选 7-③）
+	var detectErr error
+	myInfoForExchange.Addresses, _, detectErr = DetectNATAddressInfoContext(ctx, networks, bind, relayConn, logWriter)
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, nil, cause
 	}
@@ -494,11 +499,13 @@ func do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 	}
 
 	if len(myInfoForExchange.Addresses) == 0 || len(remotePayload.Addresses) == 0 {
+		if detectErr != nil && len(myInfoForExchange.Addresses) == 0 {
+			return nil, nil, fmt.Errorf("local NAT detection failed: %w", detectErr)
+		}
 		return nil, nil, fmt.Errorf("no common usable network types with peer")
 	}
 
-	brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
-	p2pLogf(logWriter, "    Peer address exchanged via %s\n", brokerServer)
+	p2pLogf(logWriter, "    Peer address exchanged via %s\n", brokerDisplayName(settings.MQTTBrokerServers, srvIndex))
 
 	addressesPrint(logWriter, remotePayload.Addresses)
 
@@ -2180,8 +2187,8 @@ func MqttWaitSession(ctx context.Context, sessionUid, localIP string, timeout ti
 		return "", nil, err
 	}
 	if srvIndex >= 0 && srvIndex < len(settings.MQTTBrokerServers) {
-		brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
-		logger.Printf("Received event: %s, (via %s)\n", string(recvData), brokerServer)
+		logger.Printf("Received event: %s, (via %s)\n", string(recvData),
+			brokerDisplayName(settings.MQTTBrokerServers, srvIndex))
 	}
 	if !strings.HasPrefix(recvData, "SYN@") {
 		if ownsSignal {
@@ -2370,8 +2377,8 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 	}
 
 	if srvIndex >= 0 && srvIndex < len(settings.MQTTBrokerServers) {
-		brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
-		logger.Printf("Hello operation completed (via %s). tid: %s\n", brokerServer, tid)
+		logger.Printf("Hello operation completed (via %s). tid: %s\n",
+			brokerDisplayName(settings.MQTTBrokerServers, srvIndex), tid)
 	}
 	return tid, signal, nil
 }
@@ -2382,6 +2389,20 @@ func incPort(port, add int) int {
 		return 1024 + (port+add)%65535
 	}
 	return port + add
+}
+
+// brokerDisplayName 取 srvIndex 对应 broker 的可读名——越界或解析失败
+// 返回 "?"（回环 adapter 的 srvIndex 与 settings 清单无对应关系，三处
+// 日志位点统一走此护栏，杜绝裸索引 panic 边）。
+func brokerDisplayName(brokers []string, srvIndex int) string {
+	if srvIndex < 0 || srvIndex >= len(brokers) {
+		return "?"
+	}
+	name, _, err := parseMQTTServerV3(brokers[srvIndex])
+	if err != nil {
+		return "?"
+	}
+	return name
 }
 
 // parseMQTTServerV3 解析 broker 规格：返回 paho 可用的 broker URL 与
