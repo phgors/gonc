@@ -34,6 +34,7 @@ func newSessionConfig(logWriter io.Writer) *AppNetcatConfig {
 		LogWriter:        swriter,
 		Logger:           log.New(swriter, "", 0),
 		ctx:              context.Background(),
+		runtime:          &sessionRuntime{},
 		tlsECCertEnabled: true,
 		stunSrv:          strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","),
 		mqttServers:      strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","),

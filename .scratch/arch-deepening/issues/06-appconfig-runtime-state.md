@@ -1,6 +1,6 @@
 # 06 · AppNetcatConfig 增量步：运行期状态出仓 + stdio 注入
 
-Status: ready-for-agent
+Status: done
 Blocked by: 05
 
 ## 问题
@@ -16,7 +16,7 @@ Blocked by: 05
 
 ## 验收
 
-- [ ] 运行期状态字段出仓（sessionReady/计数器不再长在配置结构上）
-- [ ] 交付点无 os.Stdin 直查，stdio 可注入
-- [ ] 交付点测试落地（net.Pipe 驱动）
-- [ ] go build / go test 全绿
+- [x] 运行期状态字段出仓（sessionRuntime：ready/inflight/stdin 探针；死字段 callback_OnConnectionDestroy 全库无赋值点，随出仓删除）
+- [x] 交付点无 os.Stdin 直查，stdio 可注入（stdinCharDevice 探针，生产查 os.Stdin、测试注入）
+- [x] 交付点测试落地（nc_delivery_test：net.Pipe + ss 套件协商连接，双向互传 + 就绪/计数断言）
+- [x] go build / go test 全绿（327 passed）

@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	//_ "net/http/pprof"
@@ -32,17 +31,15 @@ import (
 // 全部收进此结构，每会话各持一份、并行会话互不渗透）。由结构化构造器
 // （NewP2PConfig 等）组装，经 RunParsed 进入执行管线。
 type AppNetcatConfig struct {
-	ConsoleMode                bool // 以本进程 stdin/stdout 为对端 IO（RunParsed 置位）
-	Logger                     *log.Logger
-	LogWriter                  io.Writer
-	goroutineConnectionCounter int32
+	ConsoleMode bool // 以本进程 stdin/stdout 为对端 IO（RunParsed 置位）
+	Logger      *log.Logger
+	LogWriter   io.Writer
+	runtime     *sessionRuntime // 运行期状态（就绪/计数/stdin 探针，票 06 出仓）
 
-	ctx                          context.Context
-	callback_OnConnectionDestroy func(localAddrStr, remoteAddrStr string)
+	ctx context.Context
 
 	network, host, port, p2pSessionKey string // 目标网络/地址与 P2P 会话密钥
 	connConfig                         *secure.NegotiationConfig
-	sessionReady                       bool
 
 	// 链路隧道应用席位（:mux linkagent / :mux link）：构造器结构化选中
 	// （spawnMuxApp / spawnS5SApp），运行期经 spawnBuiltinApp 以替身 IO 启动。
@@ -718,18 +715,13 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *termout.Progress
 	}()
 }
 
-// showProgress 以本会话配置为状态源渲染进度。
+// showProgress 以本会话运行态为状态源渲染进度。
 func showProgress(ncconfig *AppNetcatConfig, statsIn, statsOut *termout.ProgressStats, done chan bool, wg *sync.WaitGroup) {
 	showProgressView(progressDisplayView{
 		LogWriter: ncconfig.LogWriter,
-		Ready:     func() bool { return ncconfig.sessionReady },
-		ConnCount: func() int32 { return atomicLoadConnectionCount(ncconfig) },
+		Ready:     func() bool { return ncconfig.runtime.ready },
+		ConnCount: func() int32 { return ncconfig.runtime.connectionCount() },
 	}, statsIn, statsOut, done, wg)
-}
-
-// atomicLoadConnectionCount 原子读当前在途连接计数。
-func atomicLoadConnectionCount(ncconfig *AppNetcatConfig) int32 {
-	return atomic.LoadInt32(&ncconfig.goroutineConnectionCounter)
 }
 
 // conflictCheck 逐条裁决旗标互斥（返回 1 即冲突，日志已说明原因）。
@@ -910,8 +902,8 @@ func preinitNegotiationConfig(ncconfig *AppNetcatConfig) (*secure.NegotiationCon
 //
 // 不变量: 返回前连接必须 Close；ctx 取消时看门狗协程负责关闭连接
 func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nconn *secure.NegotiatedConn, stats_in, stats_out *termout.ProgressStats) int {
-	defer atomic.AddInt32(&ncconfig.goroutineConnectionCounter, -1)
-	atomic.AddInt32(&ncconfig.goroutineConnectionCounter, 1)
+	defer ncconfig.runtime.exitConnection()
+	ncconfig.runtime.enterConnection()
 
 	defer nconn.Close()
 	if ncconfig.ctx != nil {
@@ -928,18 +920,9 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		}
 	}
 
-	localAddrStr := nconn.LocalAddr().String()
-	remoteAddrStr := nconn.RemoteAddr().String()
-	defer func() {
-		if ncconfig.callback_OnConnectionDestroy != nil {
-			ncconfig.callback_OnConnectionDestroy(localAddrStr, remoteAddrStr)
-		}
-	}()
-
-	if !ncconfig.sessionReady {
-		stats_in.ResetStart()
+	if !ncconfig.runtime.ready {		stats_in.ResetStart()
 		stats_out.ResetStart()
-		ncconfig.sessionReady = true
+		ncconfig.runtime.markReady()
 	}
 
 	// 默认使用标准输入输出
@@ -984,8 +967,7 @@ func handleNegotiatedConnection(console net.Conn, ncconfig *AppNetcatConfig, nco
 		defer wg.Done()
 		defer close(outExited)
 
-		info, err := os.Stdin.Stat()
-		if err == nil && info.Mode()&os.ModeCharDevice != 0 && !binaryInputMode {
+		if ncconfig.runtime.stdinIsCharDevice() && !binaryInputMode {
 			copyCharDeviceWithProgress(ncconfig, nconn, input, stats_out)
 		} else {
 			copyWithProgress(ncconfig, connWriter, input, blocksize, !nconn.IsUDP, stats_out, 0)

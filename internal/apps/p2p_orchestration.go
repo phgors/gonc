@@ -173,9 +173,9 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		HandleConnection: func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int {
 			return handleNegotiatedConnection(console, ncconfig, nconn, statsIn, statsOut)
 		},
-		SessionReady:     func() bool { return ncconfig.sessionReady },
-		ConnectionCount:  func() int32 { return atomicLoadConnectionCount(ncconfig) },
-		MarkSessionReady: func() { ncconfig.sessionReady = true },
+		SessionReady:     func() bool { return ncconfig.runtime.ready },
+		ConnectionCount:  func() int32 { return ncconfig.runtime.connectionCount() },
+		MarkSessionReady: func() { ncconfig.runtime.markReady() },
 	}
 }
 
