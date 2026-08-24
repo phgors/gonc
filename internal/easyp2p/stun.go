@@ -37,7 +37,8 @@ func NetworksForStun(network string) ([]string, error) {
 
 // STUNResult 是一次 STUN 请求的结果（内部收集单元，也是对外返回类型）。
 type STUNResult struct {
-	Index   int           // 该服务器在清单中的原始序号
+	Index   int           // 该服务器在清单中的原始序号（内部待决账本键，不供外部回表）
+	Server  string        // 探测的 STUN 服务器地址（scheme 已剥离，结果自带标识）
 	Network string        // 探测协议（tcp4/udp6 等）
 	Local   string        // 本地 IP:port
 	Nat     string        // STUN 返回的 NAT 公网 IP:port
@@ -167,6 +168,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			defer wg.Done()
 			startedAt := time.Now()
 			sendResult := func(result STUNResult) {
+				result.Server = stunAddr
 				result.Elapsed = time.Since(startedAt).Truncate(time.Millisecond)
 				resultsChan <- result
 			}
@@ -296,6 +298,7 @@ func GetPublicIPsContext(parentCtx context.Context, network, bind string, timeou
 			for index := range pendingResults {
 				collectedResults = append(collectedResults, &STUNResult{
 					Index:   index,
+					Server:  strings.TrimPrefix(strings.TrimPrefix(stunServers[index], "udp://"), "tcp://"),
 					Network: resultNetwork,
 					Elapsed: timeout.Truncate(time.Millisecond),
 					Err:     ctx.Err(),

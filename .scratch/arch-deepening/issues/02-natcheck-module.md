@@ -1,6 +1,6 @@
 # 02 · NAT 检测独立成模
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## 问题
@@ -17,8 +17,8 @@ Blocked by: 01
 
 ## 验收
 
-- [ ] STUNResult.Server 落地，回表与同源约定消失
-- [ ] 报告结构体表驱动可裸测（不依赖真网络）
-- [ ] addressesPrint 复制版删除
-- [ ] `gonc nat-check` 帮助输出不变（help_groups_test 红线）
-- [ ] go build / go test 全绿
+- [x] STUNResult.Server 落地，回表与同源约定消失
+- [x] 报告结构体表驱动可裸测（renderNatCheckReport 逐行钉死旧输出）
+- [x] addressesPrint 复制版删除（apps 侧呈现归 natcheck.go 渲染器）
+- [x] `gonc nat-check` 帮助输出不变（help_groups_test 红线绿）
+- [x] go build / go test 全绿（317 passed）
