@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func plannerSessionMirroredInput(t *testing.T) (SessionPlanInput, SessionPlanInput) {
+func plannerSessionMirroredInput(t *testing.T) (sessionPlanInput, sessionPlanInput) {
 	t.Helper()
 	localA := []PunchingAddressInfo{
 		{Network: "tcp4", Lan: "10.192.156.114:64568", Nat: "106.39.145.5:43320", NatType: "hard"},
@@ -15,13 +15,13 @@ func plannerSessionMirroredInput(t *testing.T) (SessionPlanInput, SessionPlanInp
 		{Network: "tcp4", Lan: "10.192.156.114:64571", Nat: "106.39.145.5:40070", NatType: "symm"},
 		{Network: "tcp4", Lan: "10.192.156.114:64571", Nat: "223.71.76.129:30144", NatType: "hard"},
 	}
-	a := SessionPlanInput{
+	a := sessionPlanInput{
 		LocalAddresses:                localA,
 		RemoteAddresses:               localB,
 		PeerSupportsLANProbe:          true,
 		PeerSupportsCanonicalLANProbe: true,
 	}
-	b := SessionPlanInput{
+	b := sessionPlanInput{
 		LocalAddresses:                localB,
 		RemoteAddresses:               localA,
 		PeerSupportsLANProbe:          true,
@@ -42,8 +42,8 @@ func assertMirror(t *testing.T, a, b *p2PAddressInfo) {
 // 两端收敛不变量：镜像输入产出镜像的候选序列（同位次候选互为镜像）。
 func TestPlanSessionMirrorsAcrossEndpoints(t *testing.T) {
 	inA, inB := plannerSessionMirroredInput(t)
-	planA := PlanSession(inA)
-	planB := PlanSession(inB)
+	planA := planSession(inA)
+	planB := planSession(inB)
 	if len(planA.Candidates) == 0 || len(planA.Candidates) != len(planB.Candidates) {
 		t.Fatalf("mirrored plans diverge in length: A=%d B=%d", len(planA.Candidates), len(planB.Candidates))
 	}
@@ -53,7 +53,7 @@ func TestPlanSessionMirrorsAcrossEndpoints(t *testing.T) {
 }
 
 func TestPlanSessionReportsNoCommonNetwork(t *testing.T) {
-	plan := PlanSession(SessionPlanInput{
+	plan := planSession(sessionPlanInput{
 		LocalAddresses:  []PunchingAddressInfo{{Network: "tcp4", NatType: "easy", Lan: "1.2.3.4:1", Nat: "1.2.3.4:1"}},
 		RemoteAddresses: []PunchingAddressInfo{{Network: "udp4", NatType: "easy", Lan: "5.6.7.8:2", Nat: "5.6.7.8:2"}},
 	})
@@ -64,7 +64,7 @@ func TestPlanSessionReportsNoCommonNetwork(t *testing.T) {
 
 // 多出口 UDP 过滤：双方都支持且任一端多 IPv4 出口时，tcp4 候选被裁掉。
 func TestPlanSessionFiltersTCP4ForMultiExitUDPPunch(t *testing.T) {
-	plan := PlanSession(SessionPlanInput{
+	plan := planSession(sessionPlanInput{
 		LocalAddresses: []PunchingAddressInfo{
 			{Network: "tcp4", NatType: "easy", Lan: "1.1.1.1:1", Nat: "2.2.2.2:1"},
 			{Network: "udp4", NatType: "easy", Lan: "1.1.1.1:2", Nat: "2.2.2.2:2"},
@@ -104,10 +104,10 @@ func plannerCandidates(n int) []*p2PAddressInfo {
 	return candidates
 }
 
-func failedHistory(n int) []AttemptOutcome {
-	history := make([]AttemptOutcome, 0, n)
+func failedHistory(n int) []attemptOutcome {
+	history := make([]attemptOutcome, 0, n)
 	for i := 0; i < n; i++ {
-		history = append(history, AttemptOutcome{CandidateIndex: i, Err: errors.New("timeout")})
+		history = append(history, attemptOutcome{CandidateIndex: i, Err: errors.New("timeout")})
 	}
 	return history
 }
@@ -117,7 +117,7 @@ func TestPlanNextAttemptAdvancesCandidateAndRound(t *testing.T) {
 	candidates := plannerCandidates(5)
 	history := failedHistory(2)
 
-	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: history})
+	plan := planNextAttempt(attemptPlanInput{Candidates: candidates, History: history})
 	if plan.Stop || plan.CandidateIndex != 2 || plan.Candidate != candidates[2] || plan.Round != 3 {
 		t.Fatalf("plan = %+v, want candidate 2 at round 3", plan)
 	}
@@ -129,9 +129,9 @@ func TestPlanNextAttemptAdvancesCandidateAndRound(t *testing.T) {
 // 不可重试失败：立即停止且整体不可重试。
 func TestPlanNextAttemptStopsOnUnretryableFailure(t *testing.T) {
 	candidates := plannerCandidates(5)
-	history := []AttemptOutcome{{CandidateIndex: 0, Err: wrapUnRetryable(errors.New("round sync failed"))}}
+	history := []attemptOutcome{{CandidateIndex: 0, Err: wrapUnRetryable(errors.New("round sync failed"))}}
 
-	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: history})
+	plan := planNextAttempt(attemptPlanInput{Candidates: candidates, History: history})
 	if !plan.Stop || plan.Retryable {
 		t.Fatalf("plan = %+v, want unretryable stop", plan)
 	}
@@ -142,7 +142,7 @@ func TestPlanNextAttemptStopsAtMaxRounds(t *testing.T) {
 	candidates := plannerCandidates(6)
 	history := failedHistory(5)
 
-	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: history, RelayAvailable: false})
+	plan := planNextAttempt(attemptPlanInput{Candidates: candidates, History: history, RelayAvailable: false})
 	if !plan.Stop || !plan.Retryable {
 		t.Fatalf("plan = %+v, want retryable stop at max rounds", plan)
 	}
@@ -154,7 +154,7 @@ func TestPlanNextAttemptReservesRelayForFinalRound(t *testing.T) {
 	candidates := plannerCandidates(5) // index 4 是 relay
 	history := failedHistory(4)        // 第 5 次尝试，round=5=maxRounds
 
-	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, RelayAvailable: true, History: history})
+	plan := planNextAttempt(attemptPlanInput{Candidates: candidates, RelayAvailable: true, History: history})
 	if plan.Stop {
 		t.Fatalf("plan stopped: %+v, want relay reservation", plan)
 	}
@@ -163,19 +163,14 @@ func TestPlanNextAttemptReservesRelayForFinalRound(t *testing.T) {
 	}
 }
 
-// 成功：非 multipath 立即停（Success），multipath 继续收集。
+// 成功：立即停（Success）。
 func TestPlanNextAttemptSuccessSemantics(t *testing.T) {
 	candidates := plannerCandidates(5)
-	success := []AttemptOutcome{{CandidateIndex: 0}}
+	success := []attemptOutcome{{CandidateIndex: 0}}
 
-	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: success})
+	plan := planNextAttempt(attemptPlanInput{Candidates: candidates, History: success})
 	if !plan.Stop || !plan.Success {
 		t.Fatalf("plan = %+v, want successful stop", plan)
-	}
-
-	plan = PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: success, Multipath: true})
-	if plan.Stop || plan.CandidateIndex != 1 {
-		t.Fatalf("multipath plan = %+v, want continue with candidate 1", plan)
 	}
 }
 
@@ -184,7 +179,7 @@ func TestPlanNextAttemptStopsWhenCandidatesExhausted(t *testing.T) {
 	candidates := plannerCandidates(2)
 	history := failedHistory(2)
 
-	plan := PlanNextAttempt(AttemptPlanInput{Candidates: candidates, History: history})
+	plan := planNextAttempt(attemptPlanInput{Candidates: candidates, History: history})
 	if !plan.Stop || !plan.Retryable {
 		t.Fatalf("plan = %+v, want retryable stop on exhaustion", plan)
 	}
@@ -217,16 +212,16 @@ func TestPlannerRoleMatrixComplementary(t *testing.T) {
 // 同轮同候选：两端在相同长度的历史下，取到的候选互为镜像。
 func TestPlanNextAttemptSameRoundMirroredCandidate(t *testing.T) {
 	inA, inB := plannerSessionMirroredInput(t)
-	planA := PlanSession(inA)
-	planB := PlanSession(inB)
+	planA := planSession(inA)
+	planB := planSession(inB)
 	if len(planA.Candidates) == 0 {
 		t.Fatal("mirrored session plans are empty")
 	}
 
 	for round := 1; round <= len(planA.Candidates); round++ {
 		history := failedHistory(round - 1)
-		da := PlanNextAttempt(AttemptPlanInput{Candidates: planA.Candidates, History: history})
-		db := PlanNextAttempt(AttemptPlanInput{Candidates: planB.Candidates, History: history})
+		da := planNextAttempt(attemptPlanInput{Candidates: planA.Candidates, History: history})
+		db := planNextAttempt(attemptPlanInput{Candidates: planB.Candidates, History: history})
 		if da.Round != db.Round || da.Round != round {
 			t.Fatalf("round %d: decisions diverge (%d vs %d)", round, da.Round, db.Round)
 		}

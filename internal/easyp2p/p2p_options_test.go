@@ -14,10 +14,9 @@ func TestEasyP2PMPOptionsNormalized(t *testing.T) {
 	relay := &RelayPacketConn{}
 	signal := &mqttSignalSession{}
 	options := EasyP2PMPOptions{
-		Bind:             "127.0.0.1:0",
-		MultipathEnabled: true,
-		RelayConn:        relay,
-		Signal:           signal,
+		Bind:      "127.0.0.1:0",
+		RelayConn: relay,
+		Signal:    signal,
 	}
 
 	normalized := options.normalized()
@@ -30,7 +29,7 @@ func TestEasyP2PMPOptionsNormalized(t *testing.T) {
 	if options.LogWriter != nil {
 		t.Fatal("normalization mutated the input value")
 	}
-	if normalized.Bind != options.Bind || !normalized.MultipathEnabled {
+	if normalized.Bind != options.Bind {
 		t.Fatalf("network options changed: %+v", normalized)
 	}
 	if normalized.RelayConn != relay || normalized.Signal != signal {

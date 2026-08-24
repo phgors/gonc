@@ -21,7 +21,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,128 +326,6 @@ func hasCap(caps []string, cap string) bool {
 	return false
 }
 
-// lanProbeCandidate 是被降级为"仅 LAN 探测"的候选及其两端原始顺序
-// （用于确定性挑选）。
-type lanProbeCandidate struct {
-	info        *p2PAddressInfo
-	localOrder  int
-	remoteOrder int
-}
-
-// buildBaseP2PCandidates 把本端与对端地址按同网络协议两两配对成候选并
-// 按双方 NAT 类型剪枝：TCP 且双侧均非 easy 的组合不可打，symm×symm 与
-// 非同网的例外降级为仅 LAN 探测候选（需对端支持且双侧皆私网地址）。
-// 返回常规候选、LAN 探测候选与是否存在共同网络。
-func buildBaseP2PCandidates(localAddresses, remoteAddresses []PunchingAddressInfo, peerSupportsLANProbe bool) (
-	finalResults []*p2PAddressInfo,
-	lanProbeCandidates []lanProbeCandidate,
-	haveCommonNetwork bool,
-) {
-	for localOrder, myNetInfo := range localAddresses {
-		network := myNetInfo.Network
-		myNATType := myNetInfo.NatType
-		myLAN := myNetInfo.Lan
-		myNAT := myNetInfo.Nat
-
-		for remoteOrder, remoteNetInfo := range remoteAddresses {
-			if remoteNetInfo.Network != network {
-				continue
-			}
-			haveCommonNetwork = true
-			remoteNATType := remoteNetInfo.NatType
-			remoteLAN := remoteNetInfo.Lan
-			remoteNAT := remoteNetInfo.Nat
-
-			item := &p2PAddressInfo{
-				Network:       network,
-				LocalLAN:      myLAN,
-				LocalNAT:      myNAT,
-				LocalNATType:  myNATType,
-				RemoteLAN:     remoteLAN,
-				RemoteNAT:     remoteNAT,
-				RemoteNATType: remoteNATType,
-			}
-
-			if getNATTypePriority(myNATType) == 0 || getNATTypePriority(remoteNATType) == 0 {
-				continue
-			}
-
-			sameNAT, similarLAN := compareP2PAddresses(item)
-
-			if myNATType == "symm" && remoteNATType == "symm" {
-				if !sameNAT || !similarLAN {
-					if peerSupportsLANProbe && strings.HasPrefix(network, "tcp") && bothPrivateLAN(myLAN, remoteLAN) {
-						item.LANProbeOnly = true
-						lanProbeCandidates = append(lanProbeCandidates, lanProbeCandidate{
-							info:        item,
-							localOrder:  localOrder,
-							remoteOrder: remoteOrder,
-						})
-					}
-					continue
-				}
-			}
-
-			if strings.HasPrefix(network, "tcp") && (!sameNAT || !similarLAN) {
-				if myNATType != "easy" && remoteNATType != "easy" {
-					if peerSupportsLANProbe && bothPrivateLAN(myLAN, remoteLAN) {
-						item.LANProbeOnly = true
-						lanProbeCandidates = append(lanProbeCandidates, lanProbeCandidate{
-							info:        item,
-							localOrder:  localOrder,
-							remoteOrder: remoteOrder,
-						})
-					}
-					continue
-				}
-			}
-
-			finalResults = append(finalResults, item)
-		}
-	}
-	return finalResults, lanProbeCandidates, haveCommonNetwork
-}
-
-// canonicalLANProbeCandidateKey 生成方向无关的候选键：两端各自计算得到
-// 同一键，取代旧版"按对端顺序"的挑选（需对端能力协商支持）。
-func canonicalLANProbeCandidateKey(info *p2PAddressInfo) string {
-	localEndpoint := info.LocalNATType + "\x00" + info.LocalLAN + "\x00" + info.LocalNAT
-	remoteEndpoint := info.RemoteNATType + "\x00" + info.RemoteLAN + "\x00" + info.RemoteNAT
-	if localEndpoint > remoteEndpoint {
-		localEndpoint, remoteEndpoint = remoteEndpoint, localEndpoint
-	}
-	return info.Network + "\x00" + localEndpoint + "\x00" + remoteEndpoint
-}
-
-// selectLANProbeCandidate 选出唯一的 LAN 探测候选：对端支持规范化挑选时
-// 按 canonical 键取最小，否则回退到按对端优先的顺序挑选。
-func selectLANProbeCandidate(candidates []lanProbeCandidate, peerSupportsCanonical bool) *p2PAddressInfo {
-	if len(candidates) == 0 {
-		return nil
-	}
-	if !peerSupportsCanonical {
-		selected := candidates[0]
-		for _, candidate := range candidates[1:] {
-			if candidate.remoteOrder < selected.remoteOrder ||
-				(candidate.remoteOrder == selected.remoteOrder && candidate.localOrder < selected.localOrder) {
-				selected = candidate
-			}
-		}
-		return selected.info
-	}
-
-	selected := candidates[0].info
-	selectedKey := canonicalLANProbeCandidateKey(selected)
-	for _, candidate := range candidates[1:] {
-		key := canonicalLANProbeCandidateKey(candidate.info)
-		if key < selectedKey {
-			selected = candidate.info
-			selectedKey = key
-		}
-	}
-	return selected
-}
-
 // DetectNATAddressInfoContext 经 STUN 探测各网络的公网出口与 NAT 类型；
 // relayConn 非 nil 时经中继探测，其 FallbackMode 下先直连后中继两轮
 // 探测合并。中继侧结果的 NatType 标记为 "relay" 参与后续规划。
@@ -536,7 +413,7 @@ func DetectNATAddressInfoContext(ctx context.Context, networks []string, bind st
 // 上游: Easy_P2P_MPWithOptions（主循环的地址准备阶段）
 // 下游: DetectNATAddressInfoContext · mQTT_SecureExchangeWithSession →
 //
-//	PlanSession → sortP2PAddressInfos
+//	planSession → sortP2PAddressInfos
 //
 // 不变量: signal 由调用方传入时生命周期归调用方，本函数自建的会话
 //
@@ -652,7 +529,7 @@ func do_autoP2PEx2(ctx context.Context, networks []string, bind, sessionUid stri
 	RemotePublicIPv6Count := countUniquePublicIPs(remotePayload.Addresses, "6")
 	relayAvailable := countRelayIPv4(myInfoForExchange.Addresses) > 0 || countRelayIPv4(remotePayload.Addresses) > 0
 
-	plan := PlanSession(SessionPlanInput{
+	plan := planSession(sessionPlanInput{
 		LocalAddresses:                 myInfoForExchange.Addresses,
 		RemoteAddresses:                remotePayload.Addresses,
 		PeerSupportsLANProbe:           peerSupportsLANProbe,
@@ -760,61 +637,6 @@ func isSameLAN(ip1, ip2 string) bool {
 	return false
 }
 
-// compareP2PAddresses 比较候选两侧：是否同一 NAT 出口（或 NAT IP 同网段）
-// 与两侧 LAN 是否同网段——共同决定 TCP 打洞的可行路径。
-func compareP2PAddresses(info *p2PAddressInfo) (sameNATIP bool, similarLAN bool) {
-	natIP1 := extractIP(info.LocalNAT)
-	natIP2 := extractIP(info.RemoteNAT)
-	sameNATIP = (natIP1 != "" && natIP2 != "" && natIP1 == natIP2)
-	if !sameNATIP {
-		// LAN MODE
-		sameNATIP = isSameLAN(natIP1, natIP2)
-	}
-
-	lanIP1 := extractIP(info.LocalLAN)
-	lanIP2 := extractIP(info.RemoteLAN)
-	similarLAN = isSameLAN(lanIP1, lanIP2)
-	return
-}
-
-// selectRole 决定本端在打洞中的角色（true=客户端主动发包，false=服务端
-// 先等待）。easy/hard/symm 组合按矩阵定向（见下），对称情形以地址哈希
-// 决胜保证两端收敛到互补角色。纯函数：调试用的角色覆盖由规划器
-// planRole 以参数施加，本函数不读环境变量。
-func selectRole(p2pInfo *p2PAddressInfo) bool {
-	//easy  -  easy		go Compare
-	//easy  -  hard		S - C
-	//easy  -  symm		S - C
-
-	//hard  -  easy		C - S
-	//hard  -  hard		go Compare
-	//hard  -  symm		C - S
-
-	//symm  -  easy		C - S
-	//symm  -  hard		S - C
-
-	//relay和哪个NAT类型都不需要讲究谁先主动打，反正relay有公网ip，且假设不应该有防火墙
-	//其他包括relay的	go Compare
-
-	//return true means C, false means S
-
-	if p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType == "hard" {
-		return false
-	} else if p2pInfo.LocalNATType == "hard" && p2pInfo.RemoteNATType == "easy" {
-		return true
-	} else if p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType == "symm" {
-		return false
-	} else if p2pInfo.LocalNATType == "symm" && p2pInfo.RemoteNATType == "easy" {
-		return true
-	} else if p2pInfo.LocalNATType == "hard" && p2pInfo.RemoteNATType == "symm" {
-		return true
-	} else if p2pInfo.LocalNATType == "symm" && p2pInfo.RemoteNATType == "hard" {
-		return false
-	} else {
-		return strings.Compare(calculateMD5(p2pInfo.LocalLAN+p2pInfo.LocalNAT), calculateMD5(p2pInfo.RemoteLAN+p2pInfo.RemoteNAT)) <= 0
-	}
-}
-
 // p2pInfoPrint 打印单条候选的连接详情（本端/对端 LAN 与 NAT 地址）。
 func p2pInfoPrint(logWriter io.Writer, p2pInfo *p2PAddressInfo) {
 	p2pLogf(logWriter, "  - %-14s: %s\n", "Network", p2pInfo.Network)
@@ -876,11 +698,10 @@ func countRelayIPv4(infos []PunchingAddressInfo) int {
 // P2PConnInfo 是一次成功穿透的结果：建立的连接、协商出的共享密钥与
 // 角色、中继使用情况。
 type P2PConnInfo struct {
-	Conns        []net.Conn // 打洞成功的连接（普通形态 1 条，多路径多条）
+	Conns        []net.Conn // 打洞成功的连接
 	SharedKey    [32]byte   // ECDHE 派生的会话共享密钥
 	IsClient     bool       // 本端是否为客户端角色
 	RelayUsed    bool       // 最终连接是否承载在中继上
-	RelayMode    bool       // 是否处于中继回退形态
 	NetworksUsed []string   // 实际使用的网络协议
 	PeerAddress  string     // 对端地址
 }
@@ -888,8 +709,7 @@ type P2PConnInfo struct {
 // EasyP2PMPOptions 是 Easy_P2P_MPWithOptions 的可选依赖与行为开关，
 // 零值合法。
 type EasyP2PMPOptions struct {
-	Bind             string
-	MultipathEnabled bool
+	Bind string
 
 	// RelayConn 是可选的调用方提供的中继传输，归调用方独占持有：easyp2p
 	// 仅以 keepOpen 包装消费（BoundUDPConn.Close 不关底层）、从不关闭它；
@@ -914,7 +734,7 @@ func (options EasyP2PMPOptions) normalized() EasyP2PMPOptions {
 // 机制打洞，成功即收集；尝试历史喂回规划器直至其判定停止。
 //
 // 上游: apps/p2p_orchestration.go · dialP2P（P2P 编排的拨号核心）
-// 下游: NetworksForStun → do_autoP2PEx2 → PlanNextAttempt（规划器）→
+// 下游: NetworksForStun → do_autoP2PEx2 → planNextAttempt（规划器）→
 //
 //	auto_P2P_TCP_NAT_Traversal / auto_P2P_UDP_NAT_Traversal
 //
@@ -924,7 +744,6 @@ func (options EasyP2PMPOptions) normalized() EasyP2PMPOptions {
 func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, options EasyP2PMPOptions) (*P2PConnInfo, error) {
 	options = options.normalized()
 	bind := options.Bind
-	multipathEnabled := options.MultipathEnabled
 	relayConn := options.RelayConn
 	logWriter := options.LogWriter
 	signal := options.Signal
@@ -966,12 +785,11 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 	var mconn []net.Conn
 	var relayMode bool
 	var networksUsed []string
-	var history []AttemptOutcome
-	askPlanner := func() AttemptPlan {
-		return PlanNextAttempt(AttemptPlanInput{
+	var history []attemptOutcome
+	askPlanner := func() attemptPlan {
+		return planNextAttempt(attemptPlanInput{
 			Candidates:     p2pInfos,
 			RelayAvailable: sessCtx.RelayAvailable,
-			Multipath:      multipathEnabled,
 			History:        history,
 			RoleDebug:      os.Getenv("ROLE_DEBUG"),
 		})
@@ -1002,12 +820,12 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 				roleKnown = true
 			}
 			networksUsed = append(networksUsed, p2pInfo.Network)
-			history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex})
+			history = append(history, attemptOutcome{CandidateIndex: decision.CandidateIndex})
 			decision = askPlanner()
 			continue
 		}
 
-		history = append(history, AttemptOutcome{CandidateIndex: decision.CandidateIndex, Err: res.Err})
+		history = append(history, attemptOutcome{CandidateIndex: decision.CandidateIndex, Err: res.Err})
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -1029,10 +847,8 @@ func Easy_P2P_MPWithOptions(ctx context.Context, network, sessionUid string, opt
 			Conns:     mconn,
 			SharedKey: sessCtx.SharedKey,
 			IsClient:  firstIsClient,
-			RelayMode: relayMode,
 			// 中继是否被已建立的连接真正使用：成功尝试经 attemptResult
-			// 自报，不再回查最后一次尝试的候选类型（多路成功时后者会
-			// 误报）。
+			// 自报，不再回查最后一次尝试的候选类型。
 			RelayUsed:    relayMode,
 			NetworksUsed: networksUsed,
 			PeerAddress:  mconn[0].RemoteAddr().String(),
@@ -2517,97 +2333,6 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 	brokerServer, _, _ := parseMQTTServerV3(settings.MQTTBrokerServers[srvIndex])
 	logger.Printf("Hello operation completed (via %s). tid: %s\n", brokerServer, tid)
 	return tid, signal, nil
-}
-
-// getNetworkPriority 网络协议的排序优先级（越大越优先，TCP 优先于 UDP）。
-func getNetworkPriority(network string) int {
-	switch network {
-	case "tcp6":
-		return 4
-	case "tcp4":
-		return 3
-	case "udp6":
-		return 2
-	case "udp4":
-		return 1
-	default:
-		return 0 // 未知网络类型优先级最低
-	}
-}
-
-// getNATTypePriority NAT 类型的排序优先级（easy > hard > symm > relay）。
-func getNATTypePriority(natType string) int {
-	switch natType {
-	case "easy":
-		return 4
-	case "hard":
-		return 3
-	case "symm":
-		return 2
-	case "relay":
-		return 1
-	default:
-		return 0 // 未知 NAT 类型优先级最低
-	}
-}
-
-// sortP2PAddressInfos 返回按优先级排序的候选副本（不动原切片）：先按
-// 网络协议、再按双方 NAT 类型组合分，最后以方向无关的地址序兜底，
-// 确保两端收敛到同一顺序。
-func sortP2PAddressInfos(addrs []*p2PAddressInfo) []*p2PAddressInfo {
-	// 排序副本，避免改动调用方的原切片
-	sortedAddrs := make([]*p2PAddressInfo, len(addrs))
-	copy(sortedAddrs, addrs)
-
-	sort.Slice(sortedAddrs, func(i, j int) bool {
-		a := sortedAddrs[i]
-		b := sortedAddrs[j]
-
-		// nil 指针优先级最低
-		if a == nil {
-			return false
-		}
-		if b == nil {
-			return true
-		}
-
-		// 1. 主要排序：网络类型优先级
-		netPriorityA := getNetworkPriority(a.Network)
-		netPriorityB := getNetworkPriority(b.Network)
-
-		if netPriorityA != netPriorityB {
-			return netPriorityA > netPriorityB // 优先级高的在前
-		}
-
-		// 2. 次要排序：双方 NAT 类型的组合分
-		localNATPriorityA := getNATTypePriority(a.LocalNATType)
-		remoteNATPriorityA := getNATTypePriority(a.RemoteNATType)
-		combinedNATPriorityA := localNATPriorityA + remoteNATPriorityA
-
-		localNATPriorityB := getNATTypePriority(b.LocalNATType)
-		remoteNATPriorityB := getNATTypePriority(b.RemoteNATType)
-		combinedNATPriorityB := localNATPriorityB + remoteNATPriorityB
-
-		if combinedNATPriorityA != combinedNATPriorityB {
-			return combinedNATPriorityA > combinedNATPriorityB // 组合分数高的在前
-		}
-
-		// 3. 确定性 tiebreaker：方向无关的地址排序，两端算出同一顺序
-		addrA1, addrA2 := a.LocalNAT+"|"+a.LocalLAN, a.RemoteNAT+"|"+a.RemoteLAN
-		if addrA1 > addrA2 {
-			addrA1, addrA2 = addrA2, addrA1
-		}
-		addrB1, addrB2 := b.LocalNAT+"|"+b.LocalLAN, b.RemoteNAT+"|"+b.RemoteLAN
-		if addrB1 > addrB2 {
-			addrB1, addrB2 = addrB2, addrB1
-		}
-		if addrA1 != addrB1 {
-			return addrA1 < addrB1
-		}
-		return addrA2 < addrB2
-	})
-
-	return sortedAddrs
 }
 
 // incPort 端口加法，越过 65535 回卷到 1024 起。

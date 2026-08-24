@@ -373,7 +373,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 		relayConn.Close()
 	}
 	statusMode := "P2P"
-	if connInfo.RelayMode {
+	if connInfo.RelayUsed {
 		statusMode = "Relay"
 	}
 
