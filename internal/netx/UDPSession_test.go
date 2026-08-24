@@ -13,13 +13,11 @@ import (
 
 func TestUDP1toN(t *testing.T) {
 	// 1. 预先创建一个共享的 net.UDPConn 并绑定地址
-	localUDPAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:8000")
+	//（端口 0 系统分配——历史上绑定固定 8000，CI 并行有冲突隐患；
+	// 远端地址 5302-5304 为幻影目的地址，从不绑定、无冲突面）
+	sharedUDPConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
-		log.Fatalf("Failed to resolve local UDP addr: %v", err)
-	}
-	sharedUDPConn, err := net.ListenUDP("udp", localUDPAddr)
-	if err != nil {
-		log.Fatalf("Failed to listen on shared UDPConn: %v", err)
+		t.Fatalf("Failed to listen on shared UDPConn: %v", err)
 	}
 	log.Printf("Shared UDPConn listening on %s", sharedUDPConn.LocalAddr().String())
 
@@ -27,7 +25,7 @@ func TestUDP1toN(t *testing.T) {
 	// 2. 使用这个共享的 UDPConn 初始化你的 UDPSessionDialer
 	dialer, err := NewUDPSessionDialer(sharedUDPConn, false, 1500, logToStderr)
 	if err != nil {
-		log.Fatalf("Failed to create custom dialer: %v", err)
+		t.Fatalf("Failed to create custom dialer: %v", err)
 	}
 	defer dialer.Close() // 确保在 main 函数退出时关闭 dialer
 
@@ -71,7 +69,7 @@ func TestUDP1toN(t *testing.T) {
 	remoteAddrReadTest, _ := net.ResolveUDPAddr("udp", "127.0.0.1:5302")
 	connReadTest, err := dialer.dialUDP("udp", remoteAddrReadTest)
 	if err != nil {
-		log.Fatalf("Read Test: Failed to dial: %v", err)
+		t.Fatalf("Read Test: Failed to dial: %v", err)
 	}
 	defer connReadTest.Close()
 
@@ -114,7 +112,7 @@ func TestUDP1toN(t *testing.T) {
 	remoteAddrWriteTest, _ := net.ResolveUDPAddr("udp", "127.0.0.1:5303")
 	connWriteTest, err := dialer.dialUDP("udp", remoteAddrWriteTest)
 	if err != nil {
-		log.Fatalf("Write Test: Failed to dial: %v", err)
+		t.Fatalf("Write Test: Failed to dial: %v", err)
 	}
 	defer connWriteTest.Close()
 
@@ -153,7 +151,7 @@ func TestUDP1toN(t *testing.T) {
 	remoteAddrBothTest, _ := net.ResolveUDPAddr("udp", "127.0.0.1:5304")
 	connBothTest, err := dialer.dialUDP("udp", remoteAddrBothTest)
 	if err != nil {
-		log.Fatalf("Both Test: Failed to dial: %v", err)
+		t.Fatalf("Both Test: Failed to dial: %v", err)
 	}
 	defer connBothTest.Close()
 

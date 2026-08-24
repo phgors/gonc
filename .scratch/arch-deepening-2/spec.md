@@ -1,7 +1,7 @@
 # arch-deepening-2 · 架构深化战役（第二轮）
 
 Status: done
-Completed: 2026-08-25（八票落地：六主票 + F 票补做 + KeepOpen 循环测试，ADR 0012 入册，gofmt 全库归一；393 测试全绿）
+Completed: 2026-08-25（十票落地：六主票 + F 票补做 + KeepOpen 循环测试 + 解包链/配置契约/文档同步 + UDPSession 假 adapter，ADR 0012 入册，gofmt 全库归一；400 测试全绿）
 Created: 2026-08-25（架构复查报告 architecture-review-20260825-010641.html，七候选：A/B/C 采纳 Strong，D/E 采纳 Worth exploring，F/G 否决——F 后经用户推翻于票 07 补做）
 
 ## 目标
