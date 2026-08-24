@@ -472,46 +472,13 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 				config.Logger.Printf("UDP: %s associated", clientActualUDPAddr)
 			}
 
-			// 解析 SOCKS5 UDP 报头
-			if n < 10 {
+			// 解析 SOCKS5 UDP 报头（编解码单一来源：socks5proto.go；
+			// 本侧语义——畸形或分片即静默丢弃）
+			h, err := parseSocks5UDPDatagram(buf[:n])
+			if err != nil || h.Frag != SOCKS5_UDP_FRAG {
 				continue
 			}
-			frag := buf[2]
-			atyp := buf[3]
-			if frag != SOCKS5_UDP_FRAG {
-				continue
-			}
-
-			var targetHost string
-			var targetPort int
-			var dataOffset int
-
-			switch atyp {
-			case ATYP_IPV4:
-				if n < 10 {
-					continue
-				}
-				targetHost = net.IPv4(buf[4], buf[5], buf[6], buf[7]).String()
-				targetPort = int(buf[8])<<8 | int(buf[9])
-				dataOffset = 10
-			case ATYP_DOMAINNAME:
-				domainLen := int(buf[4])
-				if n < 5+domainLen+2 {
-					continue
-				}
-				targetHost = string(buf[5 : 5+domainLen])
-				targetPort = int(buf[5+domainLen])<<8 | int(buf[5+domainLen+1])
-				dataOffset = 5 + domainLen + 2
-			case ATYP_IPV6:
-				if n < 22 {
-					continue
-				}
-				targetHost = net.IP(buf[4 : 4+16]).String()
-				targetPort = int(buf[20])<<8 | int(buf[21])
-				dataOffset = 22
-			default:
-				continue
-			}
+			targetHost, targetPort, dataOffset := h.Host, h.Port, h.DataOff
 
 			if !firstPacketLogged {
 				firstPacketLogged = true
@@ -566,28 +533,11 @@ func handleDirectUDPAssociate(config *Socks5uConfig, clientConn net.Conn, keying
 				continue
 			}
 
-			// 在 frameBuf 中构造 SOCKS5 UDP 响应
-			frameBuf[0] = SOCKS5_UDP_RSV >> 8
-			frameBuf[1] = SOCKS5_UDP_RSV & 0xFF // RSV
-			frameBuf[2] = SOCKS5_UDP_FRAG       // FRAG
-			off := 3
-
-			if ipv4 := udpSrcAddr.IP.To4(); ipv4 != nil {
-				frameBuf[off] = ATYP_IPV4
-				off++
-				off += copy(frameBuf[off:], ipv4)
-			} else if ipv6 := udpSrcAddr.IP.To16(); ipv6 != nil {
-				frameBuf[off] = ATYP_IPV6
-				off++
-				off += copy(frameBuf[off:], ipv6)
-			} else {
+			// 在 frameBuf 中构造 SOCKS5 UDP 响应（报头拼装单一来源：socks5proto.go）
+			off, err := buildSocks5UDPDatagramHeader(frameBuf, 0, udpSrcAddr.IP.String(), udpSrcAddr.Port)
+			if err != nil {
 				continue
 			}
-
-			frameBuf[off] = byte(udpSrcAddr.Port >> 8)
-			frameBuf[off+1] = byte(udpSrcAddr.Port & 0xFF)
-			off += 2
-
 			off += copy(frameBuf[off:], respBuf[:nResp])
 
 			_, err = pktConnLocal.WriteTo(frameBuf[:off], clientActualUDPAddr)

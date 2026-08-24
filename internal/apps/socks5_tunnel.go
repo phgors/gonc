@@ -2,7 +2,7 @@ package apps
 
 import (
 	"context"
-	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -350,16 +350,13 @@ func handleLocalUDPToTunnel(config *Socks5uConfig, localUDPConn net.PacketConn, 
 				config.Logger.Printf("UDP: %s associated", clientActualUDPAddr)
 			})
 
-			// 封装数据包：[Length (2 bytes)] [SOCKS5 UDP Header + Data]
-			if n > 65535 {
-				config.Logger.Printf("UDP packet too large (%d bytes) for 2-byte length prefix. Dropping.", n)
-				continue
-			}
-			binary.BigEndian.PutUint16(frameBuf[0:2], uint16(n))
-
-			// 一次 Write 发送完整帧
-			_, err = tunnelStream.Write(frameBuf[:2+n])
-			if err != nil {
+			// 封装数据包：[Length (2 bytes)] [SOCKS5 UDP Header + Data]（成帧单一来源：
+			// socks5proto.go；超长丢弃继续、IO 错误断流退出）
+			if err := writeSocks5UDPFrame(tunnelStream, frameBuf, n); err != nil {
+				if errors.Is(err, errSocks5UDPFrameOversize) {
+					config.Logger.Printf("UDP packet too large (%d bytes) for 2-byte length prefix. Dropping.", n)
+					continue
+				}
 				config.Logger.Printf("Error writing SOCKS5 UDP frame to tunnel stream: %v", err)
 				return
 			}
@@ -389,41 +386,23 @@ func handleLocalUDPToTunnel(config *Socks5uConfig, localUDPConn net.PacketConn, 
 			// 设置读取超时，以便在 tunnelStream 关闭时能退出循环
 			tunnelStream.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-			// 1. 读取长度前缀
-			_, err := io.ReadFull(tunnelStream, lengthBytes)
+			// 读取一个 [2字节长度前缀][SOCKS5 UDP 数据报] 帧（成帧单一来源：
+			// socks5proto.go；超时续跑、流关闭退出、空帧跳过）
+			packetLength, err := readSocks5UDPFrame(tunnelStream, lengthBytes, packetBuf)
 			if err != nil {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					continue // 超时，继续等待
 				}
-				if err == io.EOF {
+				if isExpectedNetClose(err) {
 					config.Logger.Println("Tunnel stream closed from remote for UDP responses. Exiting.")
 					return // 流关闭
 				}
-				config.Logger.Printf("Error reading length prefix from tunnel stream: %v", err)
-				return // 非 EOF 错误，退出
-			}
-
-			packetLength := binary.BigEndian.Uint16(lengthBytes) // 解析长度
-
-			if packetLength == 0 {
-				config.Logger.Printf("Received zero-length UDP packet from tunnel. Skipping.")
-				continue
-			}
-			if packetLength > uint16(len(packetBuf)) {
-				config.Logger.Printf("Received too large UDP packet from tunnel (%d bytes). Dropping.", packetLength)
-				// 尝试跳过这个无效包，但可能导致同步问题
-				// 更好的做法是直接退出，因为这表明协议错误
-				return
-			}
-
-			// 2. 根据长度读取完整的 SOCKS5 UDP 数据报
-			_, err = io.ReadFull(tunnelStream, packetBuf[:packetLength])
-			if err != nil {
-				if err == io.EOF {
-					config.Logger.Println("Tunnel stream closed from remote while reading UDP packet body. Exiting.")
+				if errors.Is(err, errSocks5UDPFrameEmpty) {
+					config.Logger.Printf("Received zero-length UDP packet from tunnel. Skipping.")
+					continue
 				}
-				config.Logger.Printf("Error reading UDP packet body from tunnel stream: %v", err)
-				return // 错误，退出
+				config.Logger.Printf("Error reading UDP packet from tunnel stream: %v", err)
+				return // 非临时错误，退出
 			}
 
 			// 3. 将 SOCKS5 UDP 数据报发送回 SOCKS5 客户端
@@ -732,8 +711,9 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 			// 设置读取超时，以便在 tunnelStream 关闭时能退出循环
 			tunnelStream.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-			// 1. 读取长度前缀
-			_, err := io.ReadFull(tunnelStream, lengthBytes)
+			// 读取一个 [2字节长度前缀][SOCKS5 UDP 数据报] 帧（成帧单一来源：
+			// socks5proto.go；超时续跑、流关闭退出、空帧跳过）
+			packetLength, err := readSocks5UDPFrame(tunnelStream, lengthBytes, packetBuf)
 			if err != nil {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					continue // 超时，继续等待
@@ -741,81 +721,26 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 				if isExpectedNetClose(err) {
 					return
 				}
-				config.Logger.Printf("Error reading length prefix from tunnel stream for UDP: %v", err)
-				return // 非 EOF 错误，退出此 goroutine
+				if errors.Is(err, errSocks5UDPFrameEmpty) {
+					config.Logger.Printf("Received zero-length UDP packet from tunnel. Skipping.")
+					continue
+				}
+				config.Logger.Printf("Error reading UDP packet from tunnel stream for UDP: %v", err)
+				return // 非临时错误，退出此 goroutine
 			}
 
-			packetLength := int(binary.BigEndian.Uint16(lengthBytes)) // 解析长度
-
-			if packetLength == 0 {
-				config.Logger.Printf("Received zero-length UDP packet from tunnel. Skipping.")
-				continue
-			}
-			if packetLength > len(packetBuf) {
-				config.Logger.Printf("Received too large UDP packet from tunnel (%d bytes). Dropping.", packetLength)
-				return // 协议错误，退出此 goroutine
-			}
-
-			// 2. 根据长度读取完整的 SOCKS5 UDP 数据报
-			_, err = io.ReadFull(tunnelStream, packetBuf[:packetLength])
+			// 解析 SOCKS5 UDP 报头，获取目标地址和端口（编解码单一来源：
+			// socks5proto.go；本侧语义——畸形或分片即丢弃继续）
+			h, err := parseSocks5UDPDatagram(packetBuf[:packetLength])
 			if err != nil {
-				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-					continue // 超时，继续等待
-				}
-				if isExpectedNetClose(err) {
-					return
-				}
-				config.Logger.Printf("Error reading UDP packet body from tunnel stream: %v", err)
-				return // 错误，退出此 goroutine
-			}
-
-			// 3. 解析 SOCKS5 UDP 报头，获取目标地址和端口
-			// (SOCKS5_UDP_RSV, SOCKS5_UDP_FRAG, ATYP, DST.ADDR, DST.PORT, DATA)
-			if packetLength < 10 { // 最小 SOCKS5 UDP 报头大小
-				config.Logger.Printf("Received malformed SOCKS5 UDP packet (too short): %d bytes. Dropping.", packetLength)
+				config.Logger.Printf("Received malformed SOCKS5 UDP packet (%d bytes). Dropping.", packetLength)
 				continue
 			}
-
-			// rsv := packetBuf[0:2]
-			frag := packetBuf[2]
-			atyp := packetBuf[3]
-
-			if frag != SOCKS5_UDP_FRAG {
+			if h.Frag != SOCKS5_UDP_FRAG {
 				config.Logger.Printf("UDP fragmentation not supported by remote. Dropping fragmented packet.")
 				continue
 			}
-
-			var targetHost string
-			var targetPort int
-			dataOffset := 0
-
-			switch atyp {
-			case ATYP_IPV4:
-				if packetLength < 10 {
-					continue
-				}
-				targetHost = net.IPv4(packetBuf[4], packetBuf[5], packetBuf[6], packetBuf[7]).String()
-				targetPort = int(packetBuf[8])<<8 | int(packetBuf[9])
-				dataOffset = 10
-			case ATYP_DOMAINNAME:
-				domainLen := int(packetBuf[4])
-				if packetLength < 5+domainLen+2 {
-					continue
-				}
-				targetHost = string(packetBuf[5 : 5+domainLen])
-				targetPort = int(packetBuf[5+domainLen])<<8 | int(packetBuf[5+domainLen+1])
-				dataOffset = 5 + domainLen + 2
-			case ATYP_IPV6:
-				if packetLength < 22 {
-					continue
-				}
-				targetHost = net.IP(packetBuf[4 : 4+16]).String()
-				targetPort = int(packetBuf[20])<<8 | int(packetBuf[21])
-				dataOffset = 22
-			default:
-				config.Logger.Printf("Unsupported UDP address type in SOCKS5 UDP header from local: %d", atyp)
-				continue
-			}
+			targetHost, targetPort, dataOffset := h.Host, h.Port, h.DataOff
 
 			once.Do(func() {
 				config.Logger.Printf("UDP: %s->%s (first outbound packet of session)", remoteLocalUDPConn.LocalAddr().String(), net.JoinHostPort(targetHost, strconv.Itoa(targetPort)))
@@ -889,42 +814,19 @@ func handleRemoteUDPAssociate(config *Socks5uConfig, tunnelStream net.Conn) {
 			}
 
 			// 在 frameBuf 中直接构建: [长度前缀(2)][SOCKS5 UDP 头][DATA]
-			off := 2 // 预留长度前缀位置
-			frameBuf[off] = SOCKS5_UDP_RSV >> 8
-			frameBuf[off+1] = SOCKS5_UDP_RSV & 0xFF // RSV
-			frameBuf[off+2] = SOCKS5_UDP_FRAG       // FRAG
-			off += 3
-
-			if ipv4 := udpSrcAddr.IP.To4(); ipv4 != nil {
-				frameBuf[off] = ATYP_IPV4
-				off++
-				off += copy(frameBuf[off:], ipv4) // BND.ADDR (4 bytes)
-			} else if ipv6 := udpSrcAddr.IP.To16(); ipv6 != nil {
-				frameBuf[off] = ATYP_IPV6
-				off++
-				off += copy(frameBuf[off:], ipv6) // BND.ADDR (16 bytes)
-			} else {
+			//（报头拼装与成帧均为 socks5proto.go 单一来源）
+			off, err := buildSocks5UDPDatagramHeader(frameBuf, 2, udpSrcAddr.IP.String(), udpSrcAddr.Port)
+			if err != nil {
 				config.Logger.Printf("Cannot determine ATYP for source IP %s. Skipping.", udpSrcAddr.IP)
 				continue
 			}
-
-			frameBuf[off] = byte(udpSrcAddr.Port >> 8)
-			frameBuf[off+1] = byte(udpSrcAddr.Port & 0xFF) // BND.PORT
-			off += 2
-
 			off += copy(frameBuf[off:], respBuf[:nResp])
 
-			// 填入长度前缀 (不含前缀自身的2字节)
-			packetLen := off - 2
-			if packetLen > 65535 {
-				config.Logger.Printf("Response SOCKS5 UDP packet too large (%d bytes). Dropping.", packetLen)
-				continue
-			}
-			binary.BigEndian.PutUint16(frameBuf[0:2], uint16(packetLen))
-
-			// 一次 Write 发送完整帧
-			_, err = tunnelStream.Write(frameBuf[:off])
-			if err != nil {
+			if err := writeSocks5UDPFrame(tunnelStream, frameBuf, off-2); err != nil {
+				if errors.Is(err, errSocks5UDPFrameOversize) {
+					config.Logger.Printf("Response SOCKS5 UDP packet too large (%d bytes). Dropping.", off-2)
+					continue
+				}
 				config.Logger.Printf("Error writing SOCKS5 UDP response frame to tunnel stream: %v", err)
 				return
 			}

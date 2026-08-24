@@ -58,6 +58,151 @@ const (
 	TUNNEL_REQ_UDP = "udp://"
 )
 
+// SOCKS5 UDP 数据报帧错误：空帧（调用方跳过）与超长帧（2 字节前缀装不下）。
+var (
+	errSocks5UDPFrameEmpty    = errors.New("socks5 UDP frame: empty datagram")
+	errSocks5UDPFrameOversize = errors.New("socks5 UDP frame: datagram exceeds 65535 bytes")
+)
+
+// socks5UDPHeader 是解析后的 SOCKS5 UDP 数据报报头。
+type socks5UDPHeader struct {
+	Frag     byte   // 分片号（协议不支持分片；非 0 的处置——客户端告警放行、服务端丢弃——归调用点）
+	Host     string // 主机：IP 已格式化为字符串；域名保留原文
+	Port     int    // 端口
+	DataOff  int    // 数据段在数据报内的起始偏移
+	IsDomain bool   // Host 来自 ATYP_DOMAINNAME（客户端侧据此包装 NameUDPAddr）
+}
+
+// parseSocks5UDPDatagram 解析 SOCKS5 UDP 数据报头
+// （RSV×2, FRAG, ATYP, DST.ADDR, DST.PORT）。
+//
+// 上游: Socks5UDPPacketConn.ReadFrom（客户端）、handleDirectUDPAssociate
+//
+//	与 handleRemoteUDPAssociate（独立服务端/隧道两种形态）
+//
+// 下游: 调用点按自身语义处置（客户端截断进调用方缓冲、服务端静默丢弃）
+// 不变量: 只做纯解析——长度不足或 ATYP 未知即报错，不截断、不丢弃
+func parseSocks5UDPDatagram(packet []byte) (socks5UDPHeader, error) {
+	n := len(packet)
+	if n < 10 { // IPv4 的最小报头长度，同时挡住更短的域名/IPv6 残包
+		return socks5UDPHeader{}, fmt.Errorf("malformed SOCKS5 UDP datagram (too short): %d bytes", n)
+	}
+	h := socks5UDPHeader{Frag: packet[2]}
+	switch atyp := packet[3]; atyp {
+	case ATYP_IPV4:
+		h.Host = net.IPv4(packet[4], packet[5], packet[6], packet[7]).String()
+		h.Port = int(packet[8])<<8 | int(packet[9])
+		h.DataOff = 10
+	case ATYP_DOMAINNAME:
+		domainLen := int(packet[4])
+		if n < 5+domainLen+2 {
+			return socks5UDPHeader{}, fmt.Errorf("malformed domain SOCKS5 UDP datagram (short data)")
+		}
+		h.Host = string(packet[5 : 5+domainLen])
+		h.Port = int(packet[5+domainLen])<<8 | int(packet[5+domainLen+1])
+		h.DataOff = 5 + domainLen + 2
+		h.IsDomain = true
+	case ATYP_IPV6:
+		if n < 22 {
+			return socks5UDPHeader{}, fmt.Errorf("malformed IPv6 SOCKS5 UDP datagram")
+		}
+		h.Host = net.IP(packet[4:20]).String()
+		h.Port = int(packet[20])<<8 | int(packet[21])
+		h.DataOff = 22
+	default:
+		return socks5UDPHeader{}, fmt.Errorf("unsupported ATYP in SOCKS5 UDP datagram: %d", atyp)
+	}
+	return h, nil
+}
+
+// buildSocks5UDPDatagramHeader 在 buf[off:] 处原地写入 SOCKS5 UDP 报头
+// （RSV×2, FRAG=0, ATYP, DST.ADDR, DST.PORT），返回写后的偏移；host 可为
+// IP 字符串或域名（ATYP 判定经 parseHostPortToSocksAddr 单一来源）。
+//
+// 上游: Socks5UDPPacketConn.WriteTo（客户端目标头）、handleDirectUDPAssociate
+//
+//	与 handleRemoteUDPAssociate 的响应头拼装
+//
+// 下游: parseHostPortToSocksAddr
+// 不变量: 只写报头不附带数据段（数据由调用点续接到返回的偏移之后）
+func buildSocks5UDPDatagramHeader(buf []byte, off int, host string, port int) (int, error) {
+	addrBytes, atyp, err := parseHostPortToSocksAddr(host)
+	if err != nil {
+		return off, err
+	}
+	buf[off] = SOCKS5_UDP_RSV >> 8
+	buf[off+1] = SOCKS5_UDP_RSV & 0xFF
+	buf[off+2] = SOCKS5_UDP_FRAG
+	buf[off+3] = atyp
+	off += 4
+	off += copy(buf[off:], addrBytes)
+	buf[off] = byte(port >> 8)
+	buf[off+1] = byte(port & 0xFF)
+	return off + 2, nil
+}
+
+// parseHostPortToSocksAddr 将主机名转换为 SOCKS 地址字节和 ATYP
+// （IP 按 v4/v6 编码，域名带 1 字节长度前缀）。
+func parseHostPortToSocksAddr(host string) ([]byte, byte, error) {
+	ip := net.ParseIP(host)
+	if ipv4 := ip.To4(); ipv4 != nil {
+		return ipv4, ATYP_IPV4, nil
+	}
+	if ipv6 := ip.To16(); ipv6 != nil {
+		return ipv6, ATYP_IPV6, nil
+	}
+
+	// 域名
+	if len(host) > 255 {
+		return nil, 0, fmt.Errorf("domain name too long: %s", host)
+	}
+	addrBytes := make([]byte, 1+len(host))
+	addrBytes[0] = byte(len(host))
+	copy(addrBytes[1:], host)
+	return addrBytes, ATYP_DOMAINNAME, nil
+}
+
+// readSocks5UDPFrame 从 stream 读取一个 [2字节大端长度][SOCKS5 UDP 数据报]
+// 帧，数据报落在 bodyBuf，返回其长度。空帧返回 errSocks5UDPFrameEmpty
+//（调用方跳过即可）；长度超过 bodyBuf 返回 errSocks5UDPFrameOversize
+//（协议失步，调用方应断流）；IO 错误原样上抛（超时/关闭由调用点分类）。
+//
+// 上游: handleLocalUDPToTunnel / handleRemoteUDPAssociate 的隧道读循环
+// 下游: 调用点解析 SOCKS5 UDP 报头或直送客户端
+// 不变量: 成功返回时 bodyBuf[:n] 恰为一帧
+func readSocks5UDPFrame(stream io.Reader, prefix []byte, bodyBuf []byte) (int, error) {
+	if _, err := io.ReadFull(stream, prefix[:2]); err != nil {
+		return 0, err
+	}
+	n := int(binary.BigEndian.Uint16(prefix[:2]))
+	if n == 0 {
+		return 0, errSocks5UDPFrameEmpty
+	}
+	if n > len(bodyBuf) {
+		return 0, errSocks5UDPFrameOversize
+	}
+	if _, err := io.ReadFull(stream, bodyBuf[:n]); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// writeSocks5UDPFrame 把 frameBuf[2:2+n] 处已就位的数据报冠以 2 字节大端
+// 长度前缀后整帧写出。n 超 65535 返回 errSocks5UDPFrameOversize（调用方
+// 丢弃该包继续）；IO 错误原样上抛（调用方断流退出）。
+//
+// 上游: handleLocalUDPToTunnel / handleRemoteUDPAssociate 的隧道写循环
+// 下游: tunnelStream（mux stream）
+// 不变量: 单次 Write 写出完整帧（读侧一次成帧即完整）
+func writeSocks5UDPFrame(stream io.Writer, frameBuf []byte, n int) error {
+	if n > 65535 {
+		return errSocks5UDPFrameOversize
+	}
+	binary.BigEndian.PutUint16(frameBuf[0:2], uint16(n))
+	_, err := stream.Write(frameBuf[:2+n])
+	return err
+}
+
 // Socks5AuthConfig 用于配置 SOCKS5 服务器的行为，包括认证
 type Socks5AuthConfig struct {
 	// AuthenticateUser 是一个函数，用于验证用户名和密码。

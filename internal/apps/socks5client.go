@@ -504,26 +504,6 @@ func (l *socks5listener) Addr() net.Addr {
 	return l.fakeLocalAddr
 }
 
-// parseHostPortToSocksAddr 辅助函数，将主机和端口转换为 SOCKS 地址字节和 ATYP
-func parseHostPortToSocksAddr(host string) ([]byte, byte, error) {
-	ip := net.ParseIP(host)
-	if ipv4 := ip.To4(); ipv4 != nil {
-		return ipv4, ATYP_IPV4, nil
-	}
-	if ipv6 := ip.To16(); ipv6 != nil {
-		return ipv6, ATYP_IPV6, nil
-	}
-
-	// 域名
-	if len(host) > 255 {
-		return nil, 0, fmt.Errorf("domain name too long: %s", host)
-	}
-	addrBytes := make([]byte, 1+len(host))
-	addrBytes[0] = byte(len(host))
-	copy(addrBytes[1:], host)
-	return addrBytes, ATYP_DOMAINNAME, nil
-}
-
 // socks5ReplyCodeToString 将 SOCKS5 响应码转换为可读字符串
 func socks5ReplyCodeToString(code byte) string {
 	switch code {
@@ -587,77 +567,31 @@ func (pc *Socks5UDPPacketConn) ReadFrom(b []byte) (n int, addr net.Addr, err err
 		return 0, nil, err
 	}
 
-	// 2. 解析 SOCKS5 UDP 响应报头以找出真正的源地址
-	if nResp < 10 { // IPv4 的最小报头长度
-		return 0, nil, fmt.Errorf("malformed SOCKS5 UDP response (too short): %d bytes", nResp)
+	// 2. 解析 SOCKS5 UDP 响应报头以找出真正的源地址（编解码单一来源：
+	// socks5proto.go；本侧语义——畸形即报错上抛、超缓冲截断、域名保真）
+	h, err := parseSocks5UDPDatagram(respBuf[:nResp])
+	if err != nil {
+		return 0, nil, err
 	}
-
-	resp_frag := respBuf[2]
-	if resp_frag != 0x00 {
+	if h.Frag != SOCKS5_UDP_FRAG {
 		pc.client.Config.Logger.Printf("Warning: SOCKS5 UDP response fragmented. Fragmentation is not supported.")
 	}
 
-	resp_atyp := respBuf[3]
-	headerOffset := 4
 	var sourceAddr net.Addr
-	var sourcePort int
-
-	switch resp_atyp {
-	case ATYP_IPV4:
-		if nResp < headerOffset+4+2 {
-			return 0, nil, fmt.Errorf("malformed IPv4 SOCKS5 UDP response")
-		}
-		ip := make(net.IP, 4)
-		copy(ip, respBuf[headerOffset:headerOffset+4])
-		headerOffset += 4
-		sourcePort = int(respBuf[headerOffset])<<8 | int(respBuf[headerOffset+1])
-		sourceAddr = &net.UDPAddr{IP: ip, Port: sourcePort}
-		headerOffset += 2
-
-	case ATYP_IPV6:
-		if nResp < headerOffset+16+2 {
-			return 0, nil, fmt.Errorf("malformed IPv6 SOCKS5 UDP response")
-		}
-		ip := make(net.IP, 16)
-		copy(ip, respBuf[headerOffset:headerOffset+16])
-		headerOffset += 16
-		sourcePort = int(respBuf[headerOffset])<<8 | int(respBuf[headerOffset+1])
-		sourceAddr = &net.UDPAddr{IP: ip, Port: sourcePort}
-		headerOffset += 2
-
-	case ATYP_DOMAINNAME:
-		if nResp < headerOffset+1 {
-			return 0, nil, fmt.Errorf("malformed domain SOCKS5 UDP response (no length)")
-		}
-		domainLen := int(respBuf[headerOffset])
-		headerOffset += 1
-		if nResp < headerOffset+domainLen+2 {
-			return 0, nil, fmt.Errorf("malformed domain SOCKS5 UDP response (short data)")
-		}
-		domain := string(respBuf[headerOffset : headerOffset+domainLen])
-		headerOffset += domainLen
-		sourcePort = int(respBuf[headerOffset])<<8 | int(respBuf[headerOffset+1])
-		headerOffset += 2
+	if h.IsDomain {
 		sourceAddr = &netx.NameUDPAddr{
 			Net:     "name",
-			Address: fmt.Sprintf("%s:%d", domain, sourcePort),
+			Address: net.JoinHostPort(h.Host, strconv.Itoa(h.Port)),
 		}
-
-	default:
-		return 0, nil, fmt.Errorf("unsupported ATYP in SOCKS5 UDP response: %d", resp_atyp)
-	}
-
-	// 复制数据部分
-	dataOffset := headerOffset
-	dataLen := nResp - dataOffset
-	if dataLen < 0 {
-		return 0, nil, fmt.Errorf("invalid SOCKS5 UDP response data length")
-	}
-	if dataLen > len(b) {
-		n = copy(b, respBuf[dataOffset:dataOffset+len(b)])
-		//log.Printf("Warning: UDP response truncated. Packet size: %d, Buffer size: %d", dataLen, len(b))
 	} else {
-		n = copy(b, respBuf[dataOffset:nResp])
+		sourceAddr = &net.UDPAddr{IP: net.ParseIP(h.Host), Port: h.Port}
+	}
+
+	// 复制数据部分（超出调用方缓冲即截断——net.PacketConn 语义）
+	if nResp-h.DataOff > len(b) {
+		n = copy(b, respBuf[h.DataOff:h.DataOff+len(b)])
+	} else {
+		n = copy(b, respBuf[h.DataOff:nResp])
 	}
 
 	return n, sourceAddr, nil
@@ -696,22 +630,13 @@ func (pc *Socks5UDPPacketConn) WriteTo(b []byte, addr net.Addr) (n int, err erro
 		port = udpAddr.Port
 	}
 
-	addrBytes, atyp, err := parseHostPortToSocksAddr(host)
+	// 在预分配缓冲区中原地构建 SOCKS5 UDP 请求报文（报头编解码单一来源：
+	// socks5proto.go），随后续接用户数据
+	buf := pc.writeBuf
+	off, err := buildSocks5UDPDatagramHeader(buf, 0, host, port)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse target host for SOCKS5 header: %w", err)
 	}
-
-	// 在预分配缓冲区中原地构建 SOCKS5 UDP 请求报文
-	buf := pc.writeBuf
-	buf[0] = SOCKS5_UDP_RSV >> 8
-	buf[1] = SOCKS5_UDP_RSV & 0xFF // RSV
-	buf[2] = 0x00                  // FRAG
-	buf[3] = atyp                  // ATYP
-	off := 4
-	off += copy(buf[off:], addrBytes)
-	buf[off] = byte(port >> 8)
-	buf[off+1] = byte(port & 0xFF)
-	off += 2
 	off += copy(buf[off:], b)
 
 	_, err = pc.localUDPConn.Write(buf[:off])
