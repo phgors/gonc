@@ -13,6 +13,7 @@ import (
 type sessionRuntime struct {
 	ready               atomic.Bool // 首连接就绪旗标（进度渲染协程读、交付协程写，故原子）
 	inflightConnections int32       // 在途连接计数（进度显示用）
+	admittingPeers      int32       // 接纳中流水线计数（等待侧并行接纳，进度显示用）
 
 	// stdinCharDevice 覆盖「stdin 是否交互终端」的判定：生产为 nil
 	// （查 os.Stdin），测试注入固定值——交付点不再直查进程全局。
@@ -41,6 +42,21 @@ func (r *sessionRuntime) enterConnection() {
 // exitConnection 在途连接 -1（交付点退出）。
 func (r *sessionRuntime) exitConnection() {
 	atomic.AddInt32(&r.inflightConnections, -1)
+}
+
+// admittingCount 原子读接纳中流水线计数。
+func (r *sessionRuntime) admittingCount() int32 {
+	return atomic.LoadInt32(&r.admittingPeers)
+}
+
+// enterAdmission 接纳流水线 +1（等待侧认领对端时）。
+func (r *sessionRuntime) enterAdmission() {
+	atomic.AddInt32(&r.admittingPeers, 1)
+}
+
+// exitAdmission 接纳流水线 -1（流水线收尾时）。
+func (r *sessionRuntime) exitAdmission() {
+	atomic.AddInt32(&r.admittingPeers, -1)
 }
 
 // isReady 原子读首连接就绪旗标。

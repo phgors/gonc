@@ -137,6 +137,11 @@ type P2PSessionOptions struct {
 	SessionReady     func() bool
 	ConnectionCount  func() int32
 	MarkSessionReady func()
+	// 接纳进度回调（等待侧并行接纳的运行态视图）：EnterAdmission/
+	// ExitAdmission 由流水线首尾调用，AdmittingCount 供进度渲染。
+	EnterAdmission func()
+	ExitAdmission  func()
+	AdmittingCount func() int32
 }
 
 // reportStatus 经 sink 上报状态（sink 为 nil 时丢弃）。
@@ -153,6 +158,7 @@ func (o *P2PSessionOptions) progressView() progressDisplayView {
 		LogWriter: o.LogWriter,
 		Ready:     o.SessionReady,
 		ConnCount: o.ConnectionCount,
+		Accepting: o.AdmittingCount,
 	}
 }
 
@@ -185,6 +191,9 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		SessionReady:     func() bool { return ncconfig.runtime.isReady() },
 		ConnectionCount:  func() int32 { return ncconfig.runtime.connectionCount() },
 		MarkSessionReady: func() { ncconfig.runtime.markReady() },
+		EnterAdmission:   func() { ncconfig.runtime.enterAdmission() },
+		ExitAdmission:    func() { ncconfig.runtime.exitAdmission() },
+		AdmittingCount:   func() int32 { return ncconfig.runtime.admittingCount() },
 	}
 }
 
@@ -283,10 +292,21 @@ func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, 
 		SingleAdmission: !opts.KeepOpen,
 		NewSignal:       opts.NewSignal,
 		PeerDial: func(ctx context.Context, tid string, signal easyp2p.SignalingSession) {
+			if opts.EnterAdmission != nil {
+				opts.EnterAdmission()
+			}
+			defer func() {
+				if opts.ExitAdmission != nil {
+					opts.ExitAdmission()
+				}
+			}()
+			// 每对端一行生命周期：前缀 tid 短形（地址交换前的可读锚点），
+			// 建连后由尾段的 "Connected to: <addr>" 接续（tid → 地址切换）。
+			opts.Logger.Printf("Admitting peer %s…\n", easyp2p.ShortTid(tid))
 			nconn, err := dialP2PFromSalt(ctx, opts, tid, true, signal, newP2PReportSessionID())
 			if err != nil {
 				if opts.Ctx.Err() == nil {
-					opts.Logger.Printf("P2P failed: %v\n", err)
+					opts.Logger.Printf("Peer %s admission failed: %v\n", easyp2p.ShortTid(tid), err)
 				}
 				if !opts.KeepOpen {
 					resultCh <- waitAdmission{err: err}

@@ -611,6 +611,8 @@ type progressDisplayView struct {
 	LogWriter io.Writer          // 终态行（普通 \n 日志；与 Progress 同底层，互斥保序）
 	Ready     func() bool
 	ConnCount func() int32
+	// Accepting 等待侧接纳中流水线计数（nil = 非等待侧形态，不渲染该段）。
+	Accepting func() int32
 }
 
 // asProgressFace 从 writer 提取进度面：SwitchableWriter 直接满足，
@@ -641,15 +643,31 @@ func showProgressView(v progressDisplayView, statsIn, statsOut *termout.Progress
 					m := (elapsed % 3600) / 60
 					s := elapsed % 60
 					connCount := v.ConnCount()
+					// 活动段：多连接计数与（等待侧）接纳中计数，有其一即渲染；
+					// 双零（无连接且非接纳中）与旧行为一致——不输出。
+					admitting := int32(0)
+					if v.Accepting != nil {
+						admitting = v.Accepting()
+					}
+					active := ""
 					if connCount > 1 {
+						active = fmt.Sprintf(" | %d", connCount)
+					}
+					if admitting > 0 {
+						active += fmt.Sprintf(" | admitting %d", admitting)
+					}
+					if connCount == 0 && admitting == 0 {
+						continue
+					}
+					if active != "" {
 						v.Progress.Progressf(
-							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %d | %02d:%02d:%02d",
+							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s%s | %02d:%02d:%02d",
 							termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),
 							termout.FormatBytes(out.TotalBytes), out.TotalBytes, termout.FormatBytes(int64(out.SpeedBps)),
-							connCount,
+							active,
 							h, m, s,
 						)
-					} else if connCount == 1 {
+					} else {
 						v.Progress.Progressf(
 							"IN: %s (%d bytes), %s/s | OUT: %s (%d bytes), %s/s | %02d:%02d:%02d",
 							termout.FormatBytes(in.TotalBytes), in.TotalBytes, termout.FormatBytes(int64(in.SpeedBps)),

@@ -215,13 +215,13 @@ func waitDialCount(t *testing.T, rec *acRecorder, want int) {
 
 // 编译期钉住：日志短形只取 salt 前 6 字符（进度前缀同源）。
 func TestShortTid(t *testing.T) {
-	if got := shortTid("0123456789;cs=tls"); got != "012345" {
-		t.Fatalf("shortTid = %q, want %q", got, "012345")
+	if got := ShortTid("0123456789;cs=tls"); got != "012345" {
+		t.Fatalf("ShortTid = %q, want %q", got, "012345")
 	}
-	if got := shortTid("abc"); got != "abc" {
-		t.Fatalf("shortTid 短串应原样: %q", got)
+	if got := ShortTid("abc"); got != "abc" {
+		t.Fatalf("ShortTid 短串应原样: %q", got)
 	}
-	if !strings.HasPrefix("0123456789", shortTid("0123456789;cs=tls")) {
-		t.Fatal("shortTid 必须是 tid 的前缀（可读性锚点）")
+	if !strings.HasPrefix("0123456789", ShortTid("0123456789;cs=tls")) {
+		t.Fatal("ShortTid 必须是 tid 的前缀（可读性锚点）")
 	}
 }

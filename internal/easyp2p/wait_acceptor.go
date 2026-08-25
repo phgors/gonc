@@ -226,7 +226,7 @@ func (a *WaitAcceptor) claim(tid string) claimVerdict {
 		return claimDuplicate
 	}
 	if a.inFlight >= a.cfg.MaxInFlight {
-		a.logger.Printf("Admission denied for tid %s…: %d peers in flight\n", shortTid(tid), a.inFlight)
+		a.logger.Printf("Admission denied for tid %s…: %d peers in flight\n", ShortTid(tid), a.inFlight)
 		return claimDenied
 	}
 	a.seen[tid] = time.Now()
@@ -245,7 +245,7 @@ func (a *WaitAcceptor) release(tid string) {
 func (a *WaitAcceptor) pipeline(signal SignalingSession, tid string, srvIndex int) {
 	defer a.release(tid)
 	if err := a.publishACK(signal, tid, srvIndex); err != nil {
-		a.logger.Printf("Publish ACK for tid %s… failed: %v\n", shortTid(tid), err)
+		a.logger.Printf("Publish ACK for tid %s… failed: %v\n", ShortTid(tid), err)
 		return
 	}
 	a.cfg.PeerDial(a.ctx, tid, signal)
@@ -257,8 +257,8 @@ func (a *WaitAcceptor) publishACK(signal SignalingSession, tid string, srvIndex 
 	return err
 }
 
-// shortTid 取 tid 可读短形（salt 前 6 字符）供日志与进度前缀使用。
-func shortTid(tid string) string {
+// ShortTid 取 tid 可读短形（salt 前 6 字符）供日志与进度前缀使用。
+func ShortTid(tid string) string {
 	if len(tid) <= 6 {
 		return tid
 	}
