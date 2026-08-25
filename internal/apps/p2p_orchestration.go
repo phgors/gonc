@@ -110,22 +110,25 @@ type P2PSessionOptions struct {
 	SessionKey     string
 	LocalBind      string
 	LocalBindIP    string
-	WaitRendezvous bool // mqtt-wait 会合形态
-	SendHello      bool // mqtt-hello 会合形态
+	WaitRendezvous bool // mqtt-wait 会合形态（等待侧，经接纳器）
+	SendHello      bool // mqtt-hello 会合形态（呼叫侧）
 	HelloPayload   easyp2p.HelloPayload
 	PlainTransport bool
 	ShadowStream   bool
 	KeepOpen       bool
 	ShowProgress   bool
+	// MaxAdmissions 等待侧同时接纳的对端数上限（<=0 取接纳器默认 16）；
+	// 超限的接入请求被丢弃，排队语义由呼叫端会合超时与重试承载。
+	MaxAdmissions int
 	RelayConfig    *ProxyClientConfig // 中继回退的 SOCKS5 配置
 	FallbackRelay  bool
 	NegotiationCfg *secure.NegotiationConfig
 	StatusSink     P2PStatusSink
 	Logger         *log.Logger
 	LogWriter      io.Writer
-	// NewSignal 每次拨号尝试供给一个信令会话（会合段与穿透段共用，
-	// 随尝试关闭）；nil 时走生产行为——会合入口自建真 MQTT 会话、
-	// 穿透段主循环自建。测试注入回环 adapter 即可进程内驱动全链。
+	// NewSignal 信令源供给（测试注入回环 adapter 即可进程内驱动全链）：
+	// 呼叫侧每次拨号尝试供给一个会话（随尝试关闭）；等待侧供接纳器初次
+	// 建立与断线重建。nil 时各自走生产行为自建真 MQTT 会话。
 	NewSignal func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error)
 
 	// HandleConnection 把协商连接交付宿主应用层（内置应用/stdio）。
@@ -199,12 +202,17 @@ func startP2PProgress(opts *P2PSessionOptions, statsIn, statsOut *termout.Progre
 	}
 }
 
-// runP2PSession 建立并维护常规 P2P 会话：keep-open 常驻形态失败后 10 秒
-// 重试；会合形态下连接以 goroutine 交付，断开后自动回到拨号循环。
+// runP2PSession 建立并维护常规 P2P 会话。等待侧（会合等待形态）整体走
+// 接纳器（并行接纳，常驻性与并发度正交——裁决见 docs/adr/0013）；呼叫侧
+// keep-open 常驻形态失败后 10 秒重试；单发形态一次拨号即返。
 func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	statsIn := termout.NewProgressStats()
 	statsOut := termout.NewProgressStats()
 	defer startP2PProgress(opts, statsIn, statsOut)()
+
+	if opts.WaitRendezvous {
+		return runWaitAcceptorSession(console, opts, statsIn, statsOut)
+	}
 
 	if opts.KeepOpen {
 		for {
@@ -232,23 +240,9 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 				continue
 			}
 
-			if opts.WaitRendezvous {
-				go func(c *secure.NegotiatedConn) {
-					addr := c.RemoteAddr().String()
-					opts.HandleConnection(console, c, statsIn, statsOut)
-					opts.Logger.Printf("Disconnected from: %s\n", addr)
-				}(nconn)
-			} else {
-				addr := nconn.RemoteAddr().String()
-				opts.HandleConnection(console, nconn, statsIn, statsOut)
-				opts.Logger.Printf("Disconnected from: %s\n", addr)
-			}
-			select {
-			case <-opts.Ctx.Done():
-				opts.Logger.Printf("P2P stopped\n")
-				return 0
-			case <-time.After(2 * time.Second):
-			}
+			addr := nconn.RemoteAddr().String()
+			opts.HandleConnection(console, nconn, statsIn, statsOut)
+			opts.Logger.Printf("Disconnected from: %s\n", addr)
 		}
 	} else {
 		nconn, err := dialP2P(opts)
@@ -260,10 +254,79 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	}
 }
 
-// ─── 拨号链路：会合等待 → 中继准备 → NAT 穿透 → 安全协商 ───
+// ─── 等待侧：接纳器编排 ───
 
-// ensureSignalingReady 会合形态的信令准备（mqtt-wait 等待 / mqtt-hello 打招呼），
-// 返回对端 salt（用于派生单对 topic）与信令会话。
+// waitAdmission 单发形态（裸 --wait）经通道回传的一条接纳结果。
+type waitAdmission struct {
+	nconn *secure.NegotiatedConn
+	err   error
+}
+
+// runWaitAcceptorSession 等待侧会话：常驻接纳器并行接纳多个对端（每个
+// 已认领的 SYN 一条独立流水线）；KeepOpen 区分常驻与单发——常驻形态
+// （linkagent）跑至 ctx 取消、每连接以本会话的 goroutine 服务，单发形态
+// （裸 --wait）首个接纳后停止接纳、由调用方同步服务即返。
+//
+// 上游: runP2PSession（WaitRendezvous 分派）
+// 下游: easyp2p.StartWaitAcceptor → dialP2PFromSalt → HandleConnection
+// 不变量: 超限/失败的接入由呼叫端会合超时与重试兜底，本侧不排队
+func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, statsOut *termout.ProgressStats) int {
+	opts.reportStatus("", "wait", opts.Network, "", "")
+	resultCh := make(chan waitAdmission, 1)
+	acc, err := easyp2p.StartWaitAcceptor(opts.Ctx, easyp2p.WaitAcceptorConfig{
+		SessionUID:      opts.SessionKey,
+		LocalIP:         opts.LocalBindIP,
+		LogWriter:       opts.LogWriter,
+		MaxInFlight:     opts.MaxAdmissions,
+		SingleAdmission: !opts.KeepOpen,
+		NewSignal:       opts.NewSignal,
+		PeerDial: func(ctx context.Context, tid string, signal easyp2p.SignalingSession) {
+			nconn, err := dialP2PFromSalt(ctx, opts, tid, true, signal, newP2PReportSessionID())
+			if err != nil {
+				if opts.Ctx.Err() == nil {
+					opts.Logger.Printf("P2P failed: %v\n", err)
+				}
+				if !opts.KeepOpen {
+					resultCh <- waitAdmission{err: err}
+				}
+				return
+			}
+			if opts.KeepOpen {
+				addr := nconn.RemoteAddr().String()
+				opts.HandleConnection(console, nconn, statsIn, statsOut)
+				opts.Logger.Printf("Disconnected from: %s\n", addr)
+				return
+			}
+			resultCh <- waitAdmission{nconn: nconn}
+		},
+	})
+	if err != nil {
+		opts.Logger.Printf("P2P failed: %v\n", err)
+		return 1
+	}
+	defer acc.Close()
+
+	if opts.KeepOpen {
+		<-opts.Ctx.Done()
+		opts.Logger.Printf("P2P stopped\n")
+		return 0
+	}
+	select {
+	case r := <-resultCh:
+		if r.err != nil {
+			return 1
+		}
+		return opts.HandleConnection(console, r.nconn, statsIn, statsOut)
+	case <-opts.Ctx.Done():
+		opts.Logger.Printf("P2P stopped\n")
+		return 0
+	}
+}
+
+// ─── 呼叫侧拨号链路：会合打招呼 → 中继准备 → NAT 穿透 → 安全协商 ───
+
+// ensureSignalingReady 呼叫侧的会合准备（mqtt-hello 打招呼），返回本轮
+// salt（用于派生单对 topic）与信令会话；等待侧不经此（走接纳器）。
 func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (string, easyp2p.SignalingSession, error) {
 	var err error
 	var salt string
@@ -275,14 +338,6 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 		signal, err = opts.NewSignal(opts.Ctx, opts.LogWriter)
 		if err != nil {
 			return "", nil, fmt.Errorf("signal source: %w", err)
-		}
-	}
-
-	if opts.WaitRendezvous {
-		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-		salt, signal, err = easyp2p.MqttWaitSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, 30*time.Minute, opts.LogWriter, signal)
-		if err != nil {
-			return "", nil, fmt.Errorf("mqtt-wait: %v", err)
 		}
 	}
 
@@ -302,17 +357,12 @@ func reportP2PDialError(opts *P2PSessionOptions, reportSessionID string, err err
 	return err
 }
 
-// dialP2P 完成一次完整的 P2P 拨号：信令会合 → 密码套件决策 → 中继准备 →
-// 地址交换与 NAT 穿透 → 安全协商。
+// dialP2P 完成呼叫侧的一次完整拨号：会合打招呼（hello）→ dialP2PFromSalt。
+// 等待侧不经此（接纳器的流水线直接调 dialP2PFromSalt）。
 //
-// 上游: runP2PSession
-// 下游: easyp2p.MqttWaitSession/MQTTHelloSession → Easy_P2P_MPWithOptions →
-//
-//	p2pSecureNegotiation → secure.DoNegotiationContext
-//
-// 不变量: 成功返回的连接已叠加密码层、挂好断开上报；失败或穿透成功后
-//
-//	未选用的中继连接必须关闭
+// 上游: runP2PSession（呼叫侧 keep-open/单发）
+// 下游: easyp2p.MQTTHelloSession → dialP2PFromSalt
+// 不变量: 本轮信令会话随拨号结束关闭
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
 	// 使用对端 push 过来的 salt 构建仅与对端单独共享的 topic，
@@ -325,7 +375,23 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	if mqttSignalSession != nil {
 		defer mqttSignalSession.Close()
 	}
+	return dialP2PFromSalt(opts.Ctx, opts, topicSalt, opts.SendHello, mqttSignalSession, reportSessionID)
+}
 
+// dialP2PFromSalt 在已知 salt 与信令会话上完成拨号尾段：密码套件决策 →
+// 中继准备 → 地址交换与 NAT 穿透 → 安全协商。呼叫侧（hello，salt 为自发
+// 值）与等待侧（接纳器认领的 tid，salt 携带对端 hello 载荷）共用。
+//
+// 上游: dialP2P（呼叫侧）· runWaitAcceptorSession 的 PeerDial（等待侧）
+// 下游: easyp2p.Easy_P2P_MPWithOptions → p2pSecureNegotiation →
+//
+//	secure.DoNegotiationContext
+//
+// 不变量: signal 归调用方所有（呼叫侧随拨号关闭/等待侧为接纳器共享会话），
+//
+//	本函数不关闭；成功返回的连接已叠加密码层、挂好断开上报；失败或穿透
+//	成功后未选用的中继连接必须关闭
+func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt string, saltCarriesPayload bool, signal easyp2p.SignalingSession, reportSessionID string) (*secure.NegotiatedConn, error) {
 	cipherSuite := ""
 	if opts.PlainTransport {
 		cipherSuite = "plain"
@@ -334,10 +400,9 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	} else {
 		cipherSuite = "tls"
 	}
-	var helloPayload easyp2p.HelloPayload
-	if opts.WaitRendezvous && !opts.SendHello {
-		helloPayload = easyp2p.HelloPayloadFromString(topicSalt)
-
+	if saltCarriesPayload {
+		// 等待侧：tid 兼作对端 hello 载荷（控制段携带 cs 意图）。
+		helloPayload := easyp2p.HelloPayloadFromString(topicSalt)
 		if cs, ok := helloPayload.GetControlValue("cs"); ok {
 			switch cs {
 			case "ss", "tls", "plain":
@@ -369,9 +434,9 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	p2pOptions.Bind = opts.LocalBind
 	p2pOptions.RelayConn = relayConn
 	p2pOptions.LogWriter = opts.LogWriter
-	p2pOptions.Signal = mqttSignalSession
+	p2pOptions.Signal = signal
 	connInfo, err := easyp2p.Easy_P2P_MPWithOptions(
-		opts.Ctx,
+		ctx,
 		opts.Network,
 		opts.SessionKey+topicSalt,
 		p2pOptions,

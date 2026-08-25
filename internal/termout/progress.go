@@ -2,16 +2,23 @@ package termout
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
+// ProgressStats 会话级聚合流量统计：Update 走原子累加（数据面热路径、
+// 多连接并发写）；ResetStart/Stats/StartTime 读写非原子时间与基线字段，
+// 以 mu 互斥——并行接纳下 ResetStart（首连接就绪）会与渲染协程的 Stats
+// 并发，若无锁即数据竞争。
 type ProgressStats struct {
 	totalBytes int64
 	lastBytes  int64
 	startTime  time.Time
 	lastTime   time.Time
 	lastSpeed  float64
+
+	mu sync.Mutex
 }
 
 type StatResult struct {
@@ -28,6 +35,8 @@ func NewProgressStats() *ProgressStats {
 }
 
 func (p *ProgressStats) ResetStart() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	now := time.Now()
 	p.startTime = now
 	p.lastTime = now
@@ -39,6 +48,8 @@ func (p *ProgressStats) Update(n int64) {
 }
 
 func (p *ProgressStats) Stats(now time.Time, final bool) StatResult {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	// 3. 安全读取当前的总字节数
 	// 即使 Update 正在并发写入，这里也能读到完整的最新值
 	currentTotal := atomic.LoadInt64(&p.totalBytes)
@@ -72,6 +83,8 @@ func (p *ProgressStats) Stats(now time.Time, final bool) StatResult {
 }
 
 func (p *ProgressStats) StartTime() time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.startTime
 }
 

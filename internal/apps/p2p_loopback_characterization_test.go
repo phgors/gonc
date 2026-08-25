@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,10 +195,11 @@ func startLoopbackS5S(t *testing.T) (host, port string, relayGone chan struct{})
 }
 
 // TestDialP2PFullChainOverLoopbackSignal 会合 seam 贯通后的全链特征化：
-// dialP2P 经回环 hub 跑通 会合（SYN@/ACK@/salt/cs）→ 穿透（规划器问答 +
-// TCP 执行器）→ 安全协商（hello 载荷携带的 cs=ss 意图）→ 双向字节互传；
-// 双端各配一个进程内 SOCKS5 中继，直穿成功后未用中继必须被清理
-// （服务端会话结束信号钉死）。
+// 等待侧接纳器（SYN@ 认领 → ACK@ → dialP2PFromSalt）与呼叫侧 dialP2P
+// （MQTTHelloSession → dialP2PFromSalt）在回环 hub 上跑通 穿透（规划器
+// 问答 + TCP 执行器）→ 安全协商（hello 载荷携带的 cs=ss 意图）→ 双向
+// 字节互传；双端各配一个进程内 SOCKS5 中继，直穿成功后未用中继必须被
+// 清理（服务端会话结束信号钉死）。
 func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
@@ -237,8 +237,7 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 			NewSignal:      newSignal,
 		}
 	}
-	optsA := baseOpts()
-	optsA.WaitRendezvous = true
+	optsA := baseOpts() // 等待侧：salt（tid）携带对端 hello 载荷
 	optsB := baseOpts()
 	optsB.SendHello = true
 	optsB.ShadowStream = true // 与其广播的 cs=ss 保持同一决策（constructors 的对齐契约）
@@ -248,13 +247,29 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 		conn *secure.NegotiatedConn
 		err  error
 	}
-	chA, chB := make(chan outcome, 1), make(chan outcome, 1)
-	go func() { c, e := dialP2P(optsA); chA <- outcome{c, e} }()
+	// 等待侧：接纳器常驻，每认领一个 SYN 派生一条 dialP2PFromSalt 流水线。
+	chA := make(chan outcome, 1)
+	acc, err := easyp2p.StartWaitAcceptor(ctx, easyp2p.WaitAcceptorConfig{
+		SessionUID:  optsA.SessionKey,
+		LogWriter:   io.Discard,
+		MaxInFlight: 2,
+		NewSignal:   newSignal,
+		PeerDial: func(ctx context.Context, tid string, signal easyp2p.SignalingSession) {
+			conn, err := dialP2PFromSalt(ctx, optsA, tid, true, signal, newP2PReportSessionID())
+			chA <- outcome{conn, err}
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartWaitAcceptor: %v", err)
+	}
+	t.Cleanup(acc.Close)
+
+	chB := make(chan outcome, 1)
 	go func() { c, e := dialP2P(optsB); chB <- outcome{c, e} }()
 
 	resA, resB := <-chA, <-chB
 	if resA.err != nil {
-		t.Fatalf("wait-side dialP2P: %v", resA.err)
+		t.Fatalf("wait-side pipeline: %v", resA.err)
 	}
 	if resB.err != nil {
 		t.Fatalf("hello-side dialP2P: %v", resB.err)
@@ -301,11 +316,11 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	}
 }
 
-// TestRunP2PSessionKeepOpenLoop KeepOpen 常驻循环级测试（票 04 工厂形态
-// 保的场景）：等待端 runP2PSession 循环 dialP2P，第一条会话断开后 2 秒
-// 重入会合等待，第二条会话照常建立——信令源工厂按尝试供给、逐次关闭，
-// 会合段（SYN@/ACK@/salt）在回环 hub 上完整重演两轮。
-func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
+// TestRunP2PSessionWaitAcceptorResident 等待侧常驻会话级测试：runP2PSession
+// （WaitRendezvous）走接纳器，第一条会话断开后第二条**立即**接入成功——
+// 不再有旧串行循环的 2 秒冷却与重拨窗口（行为升级的正面断言）；会合段
+// （SYN@/ACK@/salt）在回环 hub 上完整重演，信令源为接纳器独占的长会话。
+func TestRunP2PSessionWaitAcceptorResident(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
 	settings := easyp2p.DefaultSessionSettings()
@@ -319,9 +334,7 @@ func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
 		return hub.NewSession(ctx, io.Discard)
 	}
 
-	// 等待端（KeepOpen 常驻）：每次拨号消耗一个信令会话；交付回调做
-	// 「读一条→回显」并把消息上报测试。
-	var signalConsumed int32
+	// 等待端（常驻接纳）：交付回调做「读一条→回显」并把消息上报测试。
 	echoed := make(chan string, 4)
 	optsA := &P2PSessionOptions{
 		Ctx:            baseCtx,
@@ -332,10 +345,7 @@ func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
 		NegotiationCfg: secure.NewNegotiationConfig(),
 		Logger:         log.New(io.Discard, "", 0),
 		LogWriter:      io.Discard,
-		NewSignal: func(ctx context.Context, w io.Writer) (easyp2p.SignalingSession, error) {
-			atomic.AddInt32(&signalConsumed, 1)
-			return newSignal(ctx, w)
-		},
+		NewSignal:      newSignal,
 		HandleConnection: func(_ net.Conn, nconn *secure.NegotiatedConn, _, _ *termout.ProgressStats) int {
 			nconn.SetDeadline(time.Now().Add(30 * time.Second))
 			buf := make([]byte, 64)
@@ -355,8 +365,7 @@ func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
 	sessionDone := make(chan int, 1)
 	go func() { sessionDone <- runP2PSession(nil, optsA) }()
 
-	// 发起端：两次独立拨号（各自新 salt），第二条须在等待端 2 秒重入
-	// 会合之后再发起——早到的 SYN 在等待端尚未重订阅时会丢。
+	// 发起端：两次独立拨号（各自新 salt）。
 	optsB := &P2PSessionOptions{
 		Ctx:            baseCtx,
 		Network:        "tcp",
@@ -400,11 +409,8 @@ func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("等待端未收到第一条消息")
 	}
-	// dialAndEcho 的 defer 已关闭发起端连接；等待端交付协程随之退出，
-	// 循环 2 秒后重入会合等待。
-	time.Sleep(3 * time.Second)
 
-	// 第二条会话：会合重演、建连、互传。
+	// 第二条会话：断开后立即发起——接纳器常驻，无冷却窗口即须接入。
 	dialAndEcho("second-session")
 	select {
 	case msg := <-echoed:
@@ -412,10 +418,10 @@ func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
 			t.Fatalf("等待端收到 %q", msg)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("等待端未收到第二条消息（会合未重入？）")
+		t.Fatal("等待端未收到第二条消息（接纳器未常驻？）")
 	}
 
-	// 收尾：停掉常驻循环，断言返回码与会话消耗数。
+	// 收尾：停掉常驻会话，断言返回码。
 	cancelA()
 	select {
 	case code := <-sessionDone:
@@ -423,9 +429,6 @@ func TestRunP2PSessionKeepOpenLoop(t *testing.T) {
 			t.Fatalf("runP2PSession 返回 %d, want 0", code)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("常驻循环未随 ctx 取消退出")
-	}
-	if n := atomic.LoadInt32(&signalConsumed); n < 2 {
-		t.Fatalf("信令源工厂仅消耗 %d 次（KeepOpen 重试安全的前提是按尝试供给），want ≥2", n)
+		t.Fatal("常驻会话未随 ctx 取消退出")
 	}
 }
