@@ -50,7 +50,7 @@ func settleLogging(config *AppNetcatConfig) {
 }
 
 // splitLocalBind 拆出本地绑定的 IP 部分（原 determineNetworkAndAddress 的
-// localbind 决策）。
+// localbind 决策；nat-check 路径专用——P2P 路径走 parseLocalBindIP）。
 func splitLocalBind(config *AppNetcatConfig) error {
 	if config.localbind == "" {
 		return nil
@@ -61,6 +61,25 @@ func splitLocalBind(config *AppNetcatConfig) error {
 	}
 	config.localbindIP = localbindIP
 	return nil
+}
+
+// parseLocalBindIP 解析 P2P 路径的本地出口绑定：只接受纯 ip（多宿主机选
+// 网卡）；固定端口形态（ip:port）在并行接纳下必然撞车（并发流水线共享
+// 同一本地绑定），直接拒绝（ADR 0013）。解析成功后把 localbind 改写成
+// "ip:0" 源地址形态——网卡固定、端口交给内核逐流水线错开。
+func parseLocalBindIP(config *AppNetcatConfig) error {
+	switch {
+	case config.localbind == "":
+		return nil
+	case net.ParseIP(config.localbind) != nil:
+		config.localbindIP = config.localbind
+		config.localbind = net.JoinHostPort(config.localbind, "0")
+		return nil
+	}
+	if _, _, err := net.SplitHostPort(config.localbind); err == nil {
+		return fmt.Errorf("invalid --local %q: 固定端口在并行接纳下不受支持（并发拨号会撞同一本地绑定），只接受纯 ip", config.localbind)
+	}
+	return fmt.Errorf("invalid local bind address: %q", config.localbind)
 }
 
 // finalizeSession 构造收尾：默认 SNI、协商配置快照与会话设置装载。
@@ -319,7 +338,8 @@ type P2POptions struct {
 	// URL）。nil 沿用库默认清单；非 nil 按给定清单解析——空串即显式空清单
 	// （与旧旗标"显式置空仍传递"的语义一致）。
 	STUNServers, MQTTBrokers *string
-	// LocalBind 本地出口绑定 ip:port。
+	// LocalBind 本地出口绑定的纯 ip（多宿主机选网卡；固定端口形态在
+	// 并行接纳下不受支持，构造期拒绝）。
 	LocalBind string
 	// Plain 不启用默认加密；TLS 显式启用（默认已启用）；
 	// ShadowStream 轻量低特征加密；KCP / UDP 传输加速与 UDP 承载。
@@ -333,6 +353,9 @@ type P2POptions struct {
 	// LinkAgent 链路隧道的常驻端形态。两者同置时 LinkAgent 优先。
 	Link      string
 	LinkAgent bool
+	// LinkagentConcurrency linkagent 同时接纳的对端数上限（<=0 取默认
+	// 16）；超限的接入请求被丢弃，排队由呼叫端会合超时与重试承载。
+	LinkagentConcurrency int
 	// ReportURL P2P 状态上报 API；ShowQRCode 终端打印会话密钥二维码；
 	// Progress 显示传输进度；Quiet 减少日志输出。
 	ReportURL  string
@@ -366,6 +389,7 @@ func NewP2PConfig(logWriter io.Writer, o P2POptions) (*AppNetcatConfig, error) {
 		config.mqttServers = *o.MQTTBrokers
 	}
 	config.localbind = o.LocalBind
+	config.linkagentConcurrency = o.LinkagentConcurrency
 	config.plainTransport = o.Plain
 	config.tlsEnabled = o.TLS
 	config.shadowStream = o.ShadowStream
@@ -445,7 +469,7 @@ func deriveP2PSession(config *AppNetcatConfig) error {
 	if config.kcpEnabled {
 		config.udpProtocol = true
 	}
-	if err := splitLocalBind(config); err != nil {
+	if err := parseLocalBindIP(config); err != nil {
 		return err
 	}
 	config.listenMode = false

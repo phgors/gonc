@@ -556,6 +556,31 @@ func TestNewP2PConfigDerivations(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "local ip-only becomes zero-port source bind",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", LocalBind: "192.168.1.10"},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.localbindIP != "192.168.1.10" {
+					t.Fatalf("localbindIP = %q", c.localbindIP)
+				}
+				if c.localbind != "192.168.1.10:0" {
+					t.Fatalf("localbind = %q, want ip:0 源地址形态（端口交内核逐流水线错开）", c.localbind)
+				}
+			},
+		},
+		{
+			name: "linkagent concurrency carried",
+			opts: P2POptions{SessionKey: "Str0ngK3yA", LinkAgent: true, LinkagentConcurrency: 7},
+			check: func(t *testing.T, c *AppNetcatConfig) {
+				if c.linkagentConcurrency != 7 {
+					t.Fatalf("linkagentConcurrency = %d, want 7", c.linkagentConcurrency)
+				}
+				so := newP2PSessionOptions(c)
+				if so.MaxAdmissions != 7 {
+					t.Fatalf("MaxAdmissions = %d, want 7（旗标到接纳器的接线）", so.MaxAdmissions)
+				}
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -583,6 +608,8 @@ func TestNewP2PConfigErrors(t *testing.T) {
 		{"ss conflicts with plain", P2POptions{SessionKey: "Str0ngK3yA", ShadowStream: true, Plain: true}},
 		{"relay chain not supported", P2POptions{SessionKey: "Str0ngK3yA", UDP: true, Relay: "socks5://1.1.1.1:1080,https://2.2.2.2:8080"}},
 		{"invalid link config", P2POptions{SessionKey: "Str0ngK3yA", Link: "a;b;c"}},
+		{"local fixed port rejected", P2POptions{SessionKey: "Str0ngK3yA", LocalBind: "192.168.1.10:12345"}},
+		{"local hostname rejected", P2POptions{SessionKey: "Str0ngK3yA", LocalBind: "not-an-ip"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

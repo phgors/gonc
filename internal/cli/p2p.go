@@ -17,7 +17,8 @@ type p2pOptions struct {
 	relayFallback string // 中继回退：穿透失败后才经此 SOCKS5 转发
 	stun          string // STUN 服务器列表
 	broker        string // MQTT broker（信令）服务器列表
-	local         string // 本地出口绑定 ip:port
+	local         string // 本地出口绑定的纯 ip（多宿主机选网卡；固定端口不受支持）
+	linkagentConc int    // linkagent 同时接纳的对端数上限
 	plain         bool   // 不启用默认加密
 	tls           bool   // 显式启用 TLS（UDP 下为 DTLS）
 	ss            bool   // shadow stream：轻量低特征加密传输
@@ -49,8 +50,10 @@ func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	fs.SetAnnotation("stun", "group", []string{"rendezvous"})
 	fs.StringVar(&o.broker, "broker", strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","), "MQTT broker（信令）服务器列表")
 	fs.SetAnnotation("broker", "group", []string{"rendezvous"})
-	fs.StringVar(&o.local, "local", "", "本地出口绑定 ip:port")
+	fs.StringVar(&o.local, "local", "", "本地出口绑定的纯 ip（多宿主机选网卡；并行接纳下固定端口不受支持）")
 	fs.SetAnnotation("local", "group", []string{"rendezvous"})
+	fs.IntVar(&o.linkagentConc, "linkagent-concurrency", 16, "linkagent 同时接纳的对端数上限（超限的接入由对端自动重试）")
+	fs.SetAnnotation("linkagent-concurrency", "group", []string{"rendezvous"})
 
 	fs.BoolVar(&o.plain, "plain", false, "不启用默认加密（默认 P2P 会话自动叠加 TLS 与密钥）")
 	fs.SetAnnotation("plain", "group", []string{"crypto"})
@@ -112,26 +115,27 @@ session-key 支持：
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts := apps.P2POptions{
-				SessionKey:    args[0],
-				Wait:          o.wait,
-				Hello:         o.hello,
-				Relay:         o.relay,
-				RelayFallback: o.relayFallback,
-				LocalBind:     o.local,
-				Plain:         o.plain,
-				TLS:           o.tls,
-				ShadowStream:  o.ss,
-				KCP:           o.kcp,
-				UDP:           o.udp,
-				IPv4:          o.ipv4,
-				IPv6:          o.ipv6,
-				ACLFile:       o.acl,
-				Link:          o.link,
-				LinkAgent:     o.linkagent,
-				ReportURL:     o.reportURL,
-				ShowQRCode:    o.qr,
-				Progress:      o.progress,
-				Quiet:         o.quiet,
+				SessionKey:           args[0],
+				Wait:                 o.wait,
+				Hello:                o.hello,
+				Relay:                o.relay,
+				RelayFallback:        o.relayFallback,
+				LocalBind:            o.local,
+				Plain:                o.plain,
+				TLS:                  o.tls,
+				ShadowStream:         o.ss,
+				KCP:                  o.kcp,
+				UDP:                  o.udp,
+				IPv4:                 o.ipv4,
+				IPv6:                 o.ipv6,
+				ACLFile:              o.acl,
+				Link:                 o.link,
+				LinkAgent:            o.linkagent,
+				LinkagentConcurrency: o.linkagentConc,
+				ReportURL:            o.reportURL,
+				ShowQRCode:           o.qr,
+				Progress:             o.progress,
+				Quiet:                o.quiet,
 			}
 			// 服务器清单只在用户显式给出时传递（含显式置空），
 			// 未给即用库默认清单。

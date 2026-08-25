@@ -34,7 +34,8 @@ gonc p2p @psk.txt --relay-fallback socks5://1.2.3.4:1080   # 穿透失败走中�
 | `--relay-fallback <url>` | 中继回退：穿透失败后才经此 SOCKS5 转发 |
 | `--stun <list>` | STUN 服务器列表，逗号分隔、`@文件` 或 URL（每行一个） |
 | `--broker <list>` | MQTT broker（信令）服务器列表 |
-| `--local ip:port` | 本地出口绑定 |
+| `--local <ip>` | 本地出口绑定的纯 ip（多宿主机选网卡；并行接纳下固定端口不受支持） |
+| `--linkagent-concurrency <n>` | linkagent 同时接纳的对端数上限，默认 16（超限的接入由对端自动重试） |
 
 ## 旗标：加密与传输
 

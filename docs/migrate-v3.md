@@ -29,7 +29,7 @@ P2P 会话默认仍自动叠加 TLS（UDP 场景 KCP+DTLS），无需旗标。
 | --- | --- |
 | `-stunsrv <list>` | `--stun <list>` |
 | `-mqttsrv <list>` | `--broker <list>` |
-| `-local ip:port` | `--local ip:port` |
+| `-local ip:port` | `--local <ip>`（只接受纯 ip——并行接纳下固定端口不受支持） |
 | `-plain` / `-tls` / `-ss` / `-kcp` / `-u` | `--plain` / `--tls` / `--ss` / `--kcp` / `--udp` |
 | `-acl <file>` | `--acl <file>` |
 | `-4` / `-6` | `--ipv4` / `--ipv6` |

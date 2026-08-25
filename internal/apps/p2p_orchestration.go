@@ -171,7 +171,9 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		ShadowStream:   ncconfig.shadowStream,
 		KeepOpen:       ncconfig.keepOpen,
 		ShowProgress:   ncconfig.progressEnabled,
-		RelayConfig:    ncconfig.arg_proxyc_Config,
+		// MaxAdmissions 等待侧接纳并发上限（--linkagent-concurrency）。
+		MaxAdmissions: ncconfig.linkagentConcurrency,
+		RelayConfig:   ncconfig.arg_proxyc_Config,
 		FallbackRelay:  ncconfig.fallbackRelayMode,
 		NegotiationCfg: ncconfig.connConfig,
 		StatusSink:     newP2PReportSink(ncconfig.p2pReportURL, ncconfig.Logger),

@@ -51,37 +51,38 @@ type AppNetcatConfig struct {
 
 	accessControl *acl.ACL
 
-	proxyAddr         string
-	proxyAddr2        string
-	tlsEnabled        bool
-	tlsServerMode     bool
-	tlsECCertEnabled  bool
-	tlsSNI            string
-	presharedKey      string
-	showQRCode        bool
-	shadowStream      bool
-	listenMode        bool
-	udpProtocol       bool
-	kcpEnabled        bool
-	localbind         string
-	localbindIP       string
-	progressEnabled   bool
-	keepOpen          bool
-	stunSrv           string
-	stunServers       []string // 服务器清单解析产物（每会话）
-	mqttServers       string
-	mqttBrokerServers []string // 服务器清单解析产物（每会话）
-	autoP2P           string
-	useMQTTWait       bool
-	useMQTTHello      bool
-	MQTTHelloPayload  easyp2p.HelloPayload
-	useIPv4           bool
-	useIPv6           bool
-	appMuxLinkAgent   bool
-	runAppLink        string
-	fileACL           string
-	plainTransport    bool
-	p2pReportURL      string
+	proxyAddr            string
+	proxyAddr2           string
+	tlsEnabled           bool
+	tlsServerMode        bool
+	tlsECCertEnabled     bool
+	tlsSNI               string
+	presharedKey         string
+	showQRCode           bool
+	shadowStream         bool
+	listenMode           bool
+	udpProtocol          bool
+	kcpEnabled           bool
+	localbind            string
+	localbindIP          string
+	linkagentConcurrency int // 等待侧同时接纳的对端数上限（<=0 用默认 16）
+	progressEnabled      bool
+	keepOpen             bool
+	stunSrv              string
+	stunServers          []string // 服务器清单解析产物（每会话）
+	mqttServers          string
+	mqttBrokerServers    []string // 服务器清单解析产物（每会话）
+	autoP2P              string
+	useMQTTWait          bool
+	useMQTTHello         bool
+	MQTTHelloPayload     easyp2p.HelloPayload
+	useIPv4              bool
+	useIPv6              bool
+	appMuxLinkAgent      bool
+	runAppLink           string
+	fileACL              string
+	plainTransport       bool
+	p2pReportURL         string
 	// natCheckMode 功能模块形态（NAT 检测）：非连接会话，RunParsed 直派
 	// runNATChecker——历史版本曾用 []string+switch 的字符串注册表，单模块
 	// 下属假想面，已退役。
