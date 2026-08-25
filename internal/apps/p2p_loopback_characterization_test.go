@@ -7,6 +7,7 @@ package apps
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -430,5 +431,121 @@ func TestRunP2PSessionWaitAcceptorResident(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("常驻会话未随 ctx 取消退出")
+	}
+}
+
+// TestRunP2PSessionParallelAdmissionStress 并发接纳压测（ADR 0013 场景）：
+// 8 台"设备"同窗并发发起（其中 2 台不带控制段——旧 L 形态兼容面），常驻
+// 等待端全部并行接纳、各自独立建连并完成「写一行→回显」——不断言精确
+// 耗时（防 flaky），只断言全部建立且互不阻塞。
+func TestRunP2PSessionParallelAdmissionStress(t *testing.T) {
+	stunTCP, stunUDP := startFakeSTUNResponder(t)
+
+	settings := easyp2p.DefaultSessionSettings()
+	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
+	baseCtx, baseCancel := context.WithTimeout(
+		easyp2p.WithSessionSettings(context.Background(), settings), 120*time.Second)
+	defer baseCancel()
+
+	hub := easyp2p.NewLoopbackSignalHub()
+	newSignal := func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error) {
+		return hub.NewSession(ctx, io.Discard)
+	}
+
+	echoed := make(chan string, 16)
+	optsA := &P2PSessionOptions{
+		Ctx:            baseCtx,
+		Network:        "tcp",
+		SessionKey:     "parallel-stress-key",
+		WaitRendezvous: true,
+		KeepOpen:       true,
+		// 等待侧默认套件 ss：与不带控制段的旧形态对端（不广播 cs）对齐。
+		ShadowStream:   true,
+		NegotiationCfg: secure.NewNegotiationConfig(),
+		Logger:         log.New(io.Discard, "", 0),
+		LogWriter:      io.Discard,
+		NewSignal:      newSignal,
+		HandleConnection: func(_ net.Conn, nconn *secure.NegotiatedConn, _, _ *termout.ProgressStats) int {
+			nconn.SetDeadline(time.Now().Add(60 * time.Second))
+			buf := make([]byte, 64)
+			n, err := nconn.Read(buf)
+			if err != nil {
+				return 0
+			}
+			if _, werr := nconn.Write(buf[:n]); werr == nil {
+				echoed <- string(buf[:n])
+			}
+			return 0
+		},
+	}
+	sessionDone := make(chan int, 1)
+	go func() { sessionDone <- runP2PSession(nil, optsA) }()
+	t.Cleanup(func() {
+		select {
+		case <-sessionDone:
+		case <-time.After(10 * time.Second):
+		}
+	})
+
+	// 8 台设备同窗并发：前 6 台广播 cs=ss，后 2 台不带控制段（旧形态，
+	// 等待侧回落自身默认套件）。
+	const total = 8
+	dialErr := make(chan error, total)
+	for i := 0; i < total; i++ {
+		i := i
+		go func() {
+			opts := &P2PSessionOptions{
+				Ctx:            baseCtx,
+				Network:        "tcp",
+				SessionKey:     "parallel-stress-key",
+				SendHello:      true,
+				NegotiationCfg: secure.NewNegotiationConfig(),
+				Logger:         log.New(io.Discard, "", 0),
+				LogWriter:      io.Discard,
+				NewSignal:      newSignal,
+			}
+			payload := fmt.Sprintf("stress-peer-%d", i)
+			if i < total-2 {
+				// 新形态：广播 cs=ss。
+				opts.ShadowStream = true
+				opts.HelloPayload = easyp2p.HelloPayload{Control: []string{"cs=ss"}}
+			} else {
+				// 旧形态：不带控制段，两侧靠默认套件对齐（ss）。
+				opts.ShadowStream = true
+			}
+			nconn, err := dialP2P(opts)
+			if err != nil {
+				dialErr <- fmt.Errorf("peer %d dial: %w", i, err)
+				return
+			}
+			defer nconn.Close()
+			nconn.SetDeadline(time.Now().Add(30 * time.Second))
+			if _, err := nconn.Write([]byte(payload)); err != nil {
+				dialErr <- fmt.Errorf("peer %d write: %w", i, err)
+				return
+			}
+			buf := make([]byte, len(payload))
+			if _, err := io.ReadFull(nconn, buf); err != nil {
+				dialErr <- fmt.Errorf("peer %d read echo: %w", i, err)
+				return
+			}
+			if string(buf) != payload {
+				dialErr <- fmt.Errorf("peer %d echo mismatch: %q", i, buf)
+			}
+		}()
+	}
+
+	// 全部 8 条消息都在时限内回显，且无任何拨号侧错误。
+	got := make(map[string]bool)
+	deadline := time.After(90 * time.Second)
+	for len(got) < total {
+		select {
+		case msg := <-echoed:
+			got[msg] = true
+		case err := <-dialErr:
+			t.Fatal(err)
+		case <-deadline:
+			t.Fatalf("仅 %d/%d 台设备完成接入互传（并行接纳被阻塞？）", len(got), total)
+		}
 	}
 }

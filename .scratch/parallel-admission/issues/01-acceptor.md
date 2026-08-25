@@ -1,6 +1,6 @@
 # 01 easyp2p 常驻接纳器 MqttWaitAcceptor
 
-Status: ready-for-agent
+Status: done
 Blocked by: （无）
 
 ## 任务

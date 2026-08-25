@@ -1,6 +1,6 @@
 # 02 编排改写与串行等待退役
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## 任务

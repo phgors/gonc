@@ -1,6 +1,6 @@
 # 03 旗标与 --local 禁固定端口
 
-Status: ready-for-agent
+Status: done
 Blocked by: （无，可先行；旗标默认值不改变行为）
 
 ## 任务

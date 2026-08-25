@@ -1,6 +1,6 @@
 # 04 每对端一行进度
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02
 
 ## 任务

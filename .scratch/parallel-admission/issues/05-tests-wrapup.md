@@ -1,6 +1,6 @@
 # 05 测试与收尾
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01,02,03,04
 
 ## 任务

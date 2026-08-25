@@ -11,7 +11,7 @@
 | `cmd/gonc` | 唯一 main 入口（薄壳，仅调 `cli.Execute`） | `main.go` |
 | `internal/cli` | cobra 子命令树（`p2p` / `socks5 server\|client` / `nat-check`）；旗标直接绑进 apps 结构化构造器，只做绑定与调用 | `cli.go`、`p2p.go`、`socks5.go`、`nat_check.go` |
 | `internal/apps` | 应用层：结构化构造器（配置组装与派生决策）、主执行管线、P2P 编排（会合/中继/密码决策/安全协商）、内置应用分发（`:mux`/`:s5s`，ADR-0009 直函数分发）与 SOCKS5 全家（协议层含 UDP 数据报编解码与长度前缀成帧、客户端、隧道数据面、独立服务端、BIND 监听池、端口仲裁） | `constructors.go`、`nc.go`、`session_runtime.go`、`p2p_orchestration.go`、`mux.go`、`socks5proto.go`、`socks5client.go`、`socks5_tunnel.go`、`proxyserver.go`、`proxyclient.go`、`socks5bind.go`、`portarbiter.go`、`routeprobe.go`、`natcheck.go`、`s5s.go` |
-| `internal/easyp2p` | 打洞核心：信令 seam（真 MQTT + 内存回环双 adapter）、STUN/NAT 探测、候选规划器（（候选、回合、角色）三元组的单一决胜来源）、TCP/UDP 穿透执行器、同网路由与私网探测 | `p2p.go`、`signaling.go`、`mqtt_signal.go`、`stun.go`、`p2p_planner.go`、`p2p_strategy.go`、`lan_probe.go` |
+| `internal/easyp2p` | 打洞核心：信令 seam（真 MQTT + 内存回环双 adapter）、常驻接纳器（等待侧并行接纳，ADR-0013）、STUN/NAT 探测、候选规划器（（候选、回合、角色）三元组的单一决胜来源）、TCP/UDP 穿透执行器、同网路由与私网探测 | `p2p.go`、`signaling.go`、`wait_acceptor.go`、`mqtt_signal.go`、`stun.go`、`p2p_planner.go`、`p2p_strategy.go`、`lan_probe.go` |
 | `internal/netx` | 传输底座：一洞多会话（UDPSession 族）、绑定 UDP（BoundUDPConn，含重建自救）、多端口竞速连接（RaceConn）、长度帧层（FramedConn，优雅半关闭）、conn 包装族（PipeConn/DummyAddr 等）、ctx 感知 IO、跨平台 socket 选项 | `UDPSession.go`、`UDPConn.go`、`race_conn.go`、`framedconn.go`、`wrapconn.go` |
 | `internal/secure` | 安全协商：按配置把裸连接升级为 TLS/DTLS/ss/dss 加密连接（UDP 可叠 KCP）并派生密钥材料；证书生成与 PSK 派生；套件决策矩阵单一来源（NegotiationIntent，ADR-0010） | `negotiation.go`、`intent.go`、`conn.go`、`cert.go`、`utils.go` |
 | `internal/acl` | 访问控制：deny/allow 规则解析与出入站裁决、出站选址（本地优先×远端候选，路由探测经 RouteProbe 注入、生产探针在 apps/routeprobe.go——acl 自身零网络 IO） | `acl.go` |
@@ -52,9 +52,14 @@ sequenceDiagram
 
     U->>CLI: gonc p2p key --link 1080
     CLI->>ORC: RunParsed → RunP2PSession（模式分派）
-    opt 会合形态（--wait / --hello）
-        ORC->>SIG: SYN@salt / ACK@salt（MqttWait/HelloSession）
+    alt 呼叫侧（--hello / --link，keep-open 循环）
+        ORC->>SIG: SYN@salt 等待 ACK@salt（MQTTHelloSession）
         SIG-->>ORC: 对端 salt（派生单对 topic）
+        ORC->>ORC: dialP2PFromSalt（尾段共用）
+    else 等待侧（--wait / --linkagent，接纳器常驻，ADR-0013）
+        ORC->>SIG: 常驻订阅 wait 主题（WaitAcceptor）
+        SIG-->>ORC: SYN 按 tid 三态认领（占额/幂等/超限丢弃）
+        ORC->>ORC: 每对端一条「ACK → dialP2PFromSalt」流水线（并行）
     end
     ORC->>ORC: 密码套件决策（plain/ss/tls）
     opt 中继（--relay / --relay-fallback）
