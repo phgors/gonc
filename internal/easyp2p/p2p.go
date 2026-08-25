@@ -2355,11 +2355,14 @@ func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayl
 	msgSYN := "SYN@" + tid
 	msgACK := "ACK@" + tid
 
+	// 只认自己的 ACK：wait 主题由同密钥的全部对端共用，并行接纳场景下
+	// 常有他人 ACK（含接纳器幂等重发的）在主题上回响——精确匹配 tid 把
+	// 串扰降为可忽略（旧 R 回显同一 tid，兼容不变）。
 	filterACK := func(data string) (bool, error) {
 		if !strings.HasPrefix(data, "ACK@") {
 			return false, nil
 		}
-		return true, nil
+		return data == msgACK, nil
 	}
 
 	recvData, srvIndex, err := mQTT_SecureExchangeWithSession(ctx, signal, eXMODE_mutual, msgSYN, topicSalt, sessionUid, timeout, filterACK)

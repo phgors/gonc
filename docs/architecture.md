@@ -72,7 +72,7 @@ sequenceDiagram
     ORC->>NEG: p2pSecureNegotiation（套件叠加为 NegotiatedConn）
     NEG-->>ORC: 加密连接 + 密钥材料 + 断开上报钩子
     ORC->>ORC: HandleConnection → handleNegotiatedConnection
-    opt 链路隧道（--link / --linkagent）
+    alt 链路隧道（--link / --linkagent）
         ORC->>ORC: spawnBuiltinApp(:mux) 接管 IO（自建 smux 会话）
     else 普通会话
         ORC->>ORC: stdio 双向桥接
