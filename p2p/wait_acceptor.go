@@ -32,8 +32,8 @@ const (
 	waitAcceptorSeenPruneLen = 4096
 )
 
-// WaitAcceptorConfig 接纳器的全部输入。
-type WaitAcceptorConfig struct {
+// waitAcceptorConfig 接纳器的全部输入。
+type waitAcceptorConfig struct {
 	SessionUID string // 会话密钥（wait 主题与信令加密的派生原料）
 	Salt       string // 会合主题派生的 salt 输入（空串取 DefaultSalt，与呼叫侧一致才会合）
 	LocalIP    string // 连 MQTT broker 的源地址（ip-only，可空）
@@ -52,15 +52,15 @@ type WaitAcceptorConfig struct {
 	PeerDial func(ctx context.Context, tid string, signal SignalingSession)
 }
 
-// WaitAcceptor 常驻接纳器：accept 循环 + 认领簿 + 派生流水线。
+// waitAcceptor 常驻接纳器：accept 循环 + 认领簿 + 派生流水线。
 //
-// 上游: apps/p2p_orchestration.go · runWaitAcceptorSession（等待侧编排）
+// 上游: Listen（监听门面，等待侧唯一入口）
 // 下游: mQTT_SecureExchangeWithSession / mqttSecurePublishWithSession
 // 不变量: 同一 tid 至多一条流水线存活；重复 SYN 只幂等重发 ACK；
 //
 //	信令会话由接纳器独占持有，Close 前保持打开
-type WaitAcceptor struct {
-	cfg    WaitAcceptorConfig
+type waitAcceptor struct {
+	cfg    waitAcceptorConfig
 	logger *log.Logger
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -75,8 +75,8 @@ type WaitAcceptor struct {
 	inFlight int                  // 在飞流水线计数（<= MaxInFlight）
 }
 
-// StartWaitAcceptor 构造并启动接纳器：建首份信令会话后 accept 循环入飞。
-func StartWaitAcceptor(ctx context.Context, cfg WaitAcceptorConfig) (*WaitAcceptor, error) {
+// startWaitAcceptor 构造并启动接纳器：建首份信令会话后 accept 循环入飞。
+func startWaitAcceptor(ctx context.Context, cfg waitAcceptorConfig) (*waitAcceptor, error) {
 	if cfg.MaxInFlight <= 0 {
 		cfg.MaxInFlight = 16
 	}
@@ -88,7 +88,7 @@ func StartWaitAcceptor(ctx context.Context, cfg WaitAcceptorConfig) (*WaitAccept
 		cfg.Salt = DefaultSalt
 	}
 	actx, cancel := context.WithCancel(ctx)
-	a := &WaitAcceptor{
+	a := &waitAcceptor{
 		cfg:    cfg,
 		logger: termout.NewLog(logWriter, "[MQTT] "),
 		ctx:    actx,
@@ -116,13 +116,13 @@ func StartWaitAcceptor(ctx context.Context, cfg WaitAcceptorConfig) (*WaitAccept
 
 // Close 停止接纳并等 accept 循环退出；在飞流水线经 ctx 取消随行终止，
 // 信令会话随即关闭（接纳器独占持有）。
-func (a *WaitAcceptor) Close() {
+func (a *waitAcceptor) Close() {
 	a.cancel()
 	<-a.done
 }
 
 // newSignalSession 经工厂（注入）或生产自建取一份信令会话。
-func (a *WaitAcceptor) newSignalSession() (SignalingSession, error) {
+func (a *waitAcceptor) newSignalSession() (SignalingSession, error) {
 	if a.cfg.NewSignal != nil {
 		return a.cfg.NewSignal(a.ctx, a.cfg.LogWriter)
 	}
@@ -133,7 +133,7 @@ func (a *WaitAcceptor) newSignalSession() (SignalingSession, error) {
 // acceptLoop 常驻等待 SYN：每轮 exchange 收一条 → 认领判定 → 派生流水线
 // → 立即重入等待。轮间空档由信令内核的单槽 pending 兜底，丢弃的 SYN 由
 // 呼叫端 2 秒节奏重发兜底。会话失败（超时除外）即关闭重建。
-func (a *WaitAcceptor) acceptLoop(signal SignalingSession) {
+func (a *waitAcceptor) acceptLoop(signal SignalingSession) {
 	defer func() {
 		// 信令会话必须等全部在飞流水线退出后再关：流水线的打洞/协商
 		// 仍在共享会话上交换地址（Close 的 ctx 取消路径同样经此汇合）。
@@ -215,7 +215,7 @@ const (
 // claim 认领判定（互斥内完成）：重复 tid 判 duplicate；超限判 denied 且
 // 不入去重缓存（空位后呼叫端同 tid 重发须能补上）；新 tid 记 seen、占一
 // 个在飞额度。
-func (a *WaitAcceptor) claim(tid string) claimVerdict {
+func (a *waitAcceptor) claim(tid string) claimVerdict {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.seen) >= waitAcceptorSeenPruneLen {
@@ -239,14 +239,14 @@ func (a *WaitAcceptor) claim(tid string) claimVerdict {
 }
 
 // release 流水线收尾：释放额度（tid 留在 seen 里直至 TTL，拦截晚到副本）。
-func (a *WaitAcceptor) release(tid string) {
+func (a *waitAcceptor) release(tid string) {
 	a.mu.Lock()
 	a.inFlight--
 	a.mu.Unlock()
 }
 
 // pipeline 单个对端的接纳流水线：回 ACK → 交调用方 PeerDial。
-func (a *WaitAcceptor) pipeline(signal SignalingSession, tid string, srvIndex int) {
+func (a *waitAcceptor) pipeline(signal SignalingSession, tid string, srvIndex int) {
 	defer a.release(tid)
 	if err := a.publishACK(signal, tid, srvIndex); err != nil {
 		a.logger.Printf("Publish ACK for tid %s… failed: %v\n", ShortTid(tid), err)
@@ -256,7 +256,7 @@ func (a *WaitAcceptor) pipeline(signal SignalingSession, tid string, srvIndex in
 }
 
 // publishACK 在 wait 主题回 ACK@tid（定向到收到 SYN 的 broker）。
-func (a *WaitAcceptor) publishACK(signal SignalingSession, tid string, srvIndex int) error {
+func (a *waitAcceptor) publishACK(signal SignalingSession, tid string, srvIndex int) error {
 	_, err := mqttSecurePublishWithSession(a.ctx, signal, "ACK@"+tid, a.topicSalt, a.cfg.SessionUID, 15*time.Second, srvIndex)
 	return err
 }

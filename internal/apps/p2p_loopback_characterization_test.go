@@ -15,9 +15,9 @@ import (
 	"time"
 
 	pionstun "github.com/pion/stun/v3"
+	"github.com/threatexpert/gonc/v3/internal/termout"
 	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // startFakeSTUNResponder 在 127.0.0.1 上起一对（TCP/UDP）假 STUN 应答器，
@@ -239,6 +239,9 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 		}
 	}
 	optsA := baseOpts() // 等待侧：salt（tid）携带对端 hello 载荷
+	optsA.WaitRendezvous = true
+	optsA.KeepOpen = true
+	optsA.MaxAdmissions = 2
 	optsB := baseOpts()
 	optsB.SendHello = true
 	optsB.ShadowStream = true // 与其广播的 cs=ss 保持同一决策（constructors 的对齐契约）
@@ -248,22 +251,24 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 		conn *secure.NegotiatedConn
 		err  error
 	}
-	// 等待侧：接纳器常驻，每认领一个 SYN 派生一条 dialP2PFromSalt 流水线。
+	// 等待侧：经 p2p.Listen 门面接纳（06 号票后等待侧唯一形态；本用例
+	// 只取首个接入对端）。
 	chA := make(chan outcome, 1)
-	acc, err := p2p.StartWaitAcceptor(ctx, p2p.WaitAcceptorConfig{
-		SessionUID:  optsA.SessionKey,
-		LogWriter:   io.Discard,
-		MaxInFlight: 2,
-		NewSignal:   newSignal,
-		PeerDial: func(ctx context.Context, tid string, signal p2p.SignalingSession) {
-			conn, err := dialP2PFromSalt(ctx, optsA, tid, true, signal, newP2PReportSessionID())
-			chA <- outcome{conn, err}
-		},
-	})
+	p2pOptsA := buildFacadeOptions(optsA)
+	p2pOptsA.MaxInFlight = optsA.MaxAdmissions
+	ln, err := p2p.Listen(ctx, p2pOptsA)
 	if err != nil {
-		t.Fatalf("StartWaitAcceptor: %v", err)
+		t.Fatalf("p2p.Listen: %v", err)
 	}
-	t.Cleanup(acc.Close)
+	t.Cleanup(ln.Close)
+	go func() {
+		conn, aerr := ln.Accept()
+		if aerr != nil {
+			chA <- outcome{err: aerr}
+			return
+		}
+		chA <- outcome{conn: conn.Negotiated()}
+	}()
 
 	chB := make(chan outcome, 1)
 	go func() { c, e := dialP2P(optsB); chB <- outcome{c, e} }()

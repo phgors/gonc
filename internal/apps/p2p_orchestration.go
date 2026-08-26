@@ -266,80 +266,130 @@ func runP2PSession(console net.Conn, opts *P2PSessionOptions) int {
 	}
 }
 
-// ─── 等待侧：接纳器编排 ───
+// ─── 等待侧：监听门面编排 ───
 
-// waitAdmission 单发形态（裸 --wait）经通道回传的一条接纳结果。
-type waitAdmission struct {
-	nconn *secure.NegotiatedConn
-	err   error
-}
-
-// runWaitAcceptorSession 等待侧会话：常驻接纳器并行接纳多个对端（每个
-// 已认领的 SYN 一条独立流水线）；KeepOpen 区分常驻与单发——常驻形态
-// （linkagent）跑至 ctx 取消、每连接以本会话的 goroutine 服务，单发形态
-// （裸 --wait）首个接纳后停止接纳、由调用方同步服务即返。
+// runWaitAcceptorSession 等待侧会话：经 p2p.Listen 门面常驻接纳多个对端
+// （每个已认领的接入一条独立流水线，四事件回调接进度与状态上报）；
+// KeepOpen 区分常驻与单发——常驻形态（linkagent）循环 Accept 至 ctx 取
+// 消、每连接以本会话的 goroutine 服务，单发形态（裸 --wait）Accept 一次
+// 后宿主 Close、由调用方同步服务即返（库不做自动关闭的隐式魔法）。
 //
 // 上游: runP2PSession（WaitRendezvous 分派）
-// 下游: p2p.StartWaitAcceptor → dialP2PFromSalt → HandleConnection
-// 不变量: 超限/失败的接入由呼叫端会合超时与重试兜底，本侧不排队
+// 下游: p2p.Listen/Accept → conn.Negotiated/Info（元数据接线）
+// 不变量: 超限/失败的接入由呼叫端会合超时与重试兜底，本侧不排队；
+//
+//	进度行呈现（Admitting/Connected/Disconnected、| admitting N）与
+//	门面化之前等价
 func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, statsOut *termout.ProgressStats) int {
 	opts.reportStatus("", "wait", opts.Network, "", "")
-	resultCh := make(chan waitAdmission, 1)
-	acc, err := p2p.StartWaitAcceptor(opts.Ctx, p2p.WaitAcceptorConfig{
-		SessionUID:      opts.SessionKey,
-		LocalIP:         opts.LocalBindIP,
-		LogWriter:       opts.LogWriter,
-		MaxInFlight:     opts.MaxAdmissions,
-		SingleAdmission: !opts.KeepOpen,
-		NewSignal:       opts.NewSignal,
-		PeerDial: func(ctx context.Context, tid string, signal p2p.SignalingSession) {
-			if opts.EnterAdmission != nil {
-				opts.EnterAdmission()
+
+	// 每对端的上报会话 id：OnAdmit 建账、OnPeerConnected 消费（tid 锚点）。
+	var reportMu sync.Mutex
+	reportIDs := make(map[string]string)
+	reportID := func(tid string) string {
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		return reportIDs[tid]
+	}
+
+	p2pOpts := buildFacadeOptions(opts)
+	// 并发接纳上限（--linkagent-concurrency，<=0 由库默认 16 兜底）。
+	p2pOpts.MaxInFlight = opts.MaxAdmissions
+	acceptedCh := make(chan *p2p.Conn, 1)
+	failCh := make(chan struct{}, 1)
+	p2pOpts.OnAdmit = func(tid string) {
+		if opts.EnterAdmission != nil {
+			opts.EnterAdmission()
+		}
+		// 每对端一行生命周期：前缀 tid 短形（地址交换前的可读锚点），
+		// 建连后由 "Connected to: <addr>" 接续（tid → 地址切换）。
+		opts.Logger.Printf("Admitting peer %s…\n", p2p.ShortTid(tid))
+		reportMu.Lock()
+		reportIDs[tid] = newP2PReportSessionID()
+		reportMu.Unlock()
+		opts.reportStatus(reportID(tid), "connecting", opts.Network, "", "")
+	}
+	p2pOpts.OnPeerConnected = func(conn *p2p.Conn) {
+		reportPeerConnected(opts, reportID(conn.Tid()), conn.Info(), conn.Negotiated())
+	}
+	p2pOpts.OnAdmitDone = func(tid string, err error) {
+		if err == nil {
+			// 成功路径：上报会话 id 已被 OnPeerConnected 消费，就此清账
+			//（常驻形态长跑不得累积）。
+			reportMu.Lock()
+			delete(reportIDs, tid)
+			reportMu.Unlock()
+			return
+		}
+		if opts.Ctx.Err() == nil {
+			opts.Logger.Printf("Peer %s admission failed: %v\n", p2p.ShortTid(tid), err)
+		}
+		opts.reportStatus(reportID(tid), fmt.Sprintf("error:%v", err), opts.Network, "", "")
+		if opts.ExitAdmission != nil {
+			opts.ExitAdmission()
+		}
+		reportMu.Lock()
+		delete(reportIDs, tid)
+		reportMu.Unlock()
+		if !opts.KeepOpen {
+			// 单发失败信号：接收方可能已退出（首个失败/成功已被消费），
+			// 阻塞发送会卡死接纳流水线进而卡死 Close——ctx 兜底放弃。
+			select {
+			case failCh <- struct{}{}:
+			case <-opts.Ctx.Done():
 			}
-			defer func() {
-				if opts.ExitAdmission != nil {
-					opts.ExitAdmission()
-				}
-			}()
-			// 每对端一行生命周期：前缀 tid 短形（地址交换前的可读锚点），
-			// 建连后由尾段的 "Connected to: <addr>" 接续（tid → 地址切换）。
-			opts.Logger.Printf("Admitting peer %s…\n", p2p.ShortTid(tid))
-			nconn, err := dialP2PFromSalt(ctx, opts, tid, true, signal, newP2PReportSessionID())
-			if err != nil {
-				if opts.Ctx.Err() == nil {
-					opts.Logger.Printf("Peer %s admission failed: %v\n", p2p.ShortTid(tid), err)
-				}
-				if !opts.KeepOpen {
-					resultCh <- waitAdmission{err: err}
-				}
-				return
-			}
-			if opts.KeepOpen {
-				addr := nconn.RemoteAddr().String()
-				opts.HandleConnection(console, nconn, statsIn, statsOut)
-				opts.Logger.Printf("Disconnected from: %s\n", addr)
-				return
-			}
-			resultCh <- waitAdmission{nconn: nconn}
-		},
-	})
+		}
+	}
+
+	ln, err := p2p.Listen(opts.Ctx, p2pOpts)
 	if err != nil {
 		opts.Logger.Printf("P2P failed: %v\n", err)
 		return 1
 	}
-	defer acc.Close()
+	defer ln.Close()
 
 	if opts.KeepOpen {
-		<-opts.Ctx.Done()
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				break // ctx 取消：常驻形态收摊
+			}
+			go func(conn *p2p.Conn) {
+				nconn := conn.Negotiated()
+				addr := conn.Info().Conns[0].RemoteAddr().String()
+				opts.HandleConnection(console, nconn, statsIn, statsOut)
+				opts.Logger.Printf("Disconnected from: %s\n", addr)
+				if opts.ExitAdmission != nil {
+					opts.ExitAdmission()
+				}
+			}(conn)
+		}
 		opts.Logger.Printf("P2P stopped\n")
 		return 0
 	}
-	select {
-	case r := <-resultCh:
-		if r.err != nil {
-			return 1
+
+	// 单发：Accept 一次即 Close，宿主同步服务；接纳失败（无连接可交付）
+	// 以旧形态同语义返回失败。
+	go func() {
+		conn, _ := ln.Accept()
+		if conn != nil {
+			// 接收方可能已退出（失败/取消先赢）：ctx 兜底关闭，防泄漏。
+			select {
+			case acceptedCh <- conn:
+			case <-opts.Ctx.Done():
+				conn.Close()
+			}
 		}
-		return opts.HandleConnection(console, r.nconn, statsIn, statsOut)
+	}()
+	select {
+	case conn := <-acceptedCh:
+		ln.Close()
+		if opts.ExitAdmission != nil {
+			opts.ExitAdmission()
+		}
+		return opts.HandleConnection(console, conn.Negotiated(), statsIn, statsOut)
+	case <-failCh:
+		return 1
 	case <-opts.Ctx.Done():
 		opts.Logger.Printf("P2P stopped\n")
 		return 0
@@ -410,14 +460,11 @@ func legacyDialErrorText(err error) error {
 	return err
 }
 
-// dialP2PViaFacade 会合形态的呼叫侧拨号：组装 p2p.Options（密钥/salt/
-// 套件/协商快照/中继适配器）经 p2p.Dial 完成，随后按既有形态补齐状态
-// 上报与日志（tid → 地址切换的进度锚点由连接元数据接续）。
-//
-// 上游: dialP2P（SendHello 分派）
-// 下游: p2p.Dial → conn.Negotiated/Info（元数据接线）
-// 不变量: 返回前协商完毕；断开上报挂 OnClose；未用中继由库清理
-func dialP2PViaFacade(opts *P2PSessionOptions, reportSessionID string) (*secure.NegotiatedConn, error) {
+// buildFacadeOptions 从编排选项组装门面 Options（密钥/salt/套件/协商
+// 快照/信令源；等待侧另接并发上限与事件回调，呼叫侧由 dialP2PViaFacade
+// 自取）。中继回退：SOCKS5 配置可用才注入适配器（与旧管线的空配置等
+// 无中继判定一致）；--relay-fallback 语义透传。
+func buildFacadeOptions(opts *P2PSessionOptions) p2p.Options {
 	cipherSuite := "tls"
 	if opts.PlainTransport {
 		cipherSuite = "plain"
@@ -436,24 +483,18 @@ func dialP2PViaFacade(opts *P2PSessionOptions, reportSessionID string) (*secure.
 		LogWriter:      opts.LogWriter,
 		NewSignal:      opts.NewSignal,
 	}
-	// 中继回退：SOCKS5 配置可用才注入适配器（与旧管线的空配置等无中继
-	// 判定一致）；--relay-fallback 语义透传。
 	if opts.RelayConfig != nil && opts.RelayConfig.Prot != "" && opts.RelayConfig.ServerHost != "" {
 		p2pOpts.RelayDialer = &socks5RelayDialer{cfg: opts.RelayConfig}
 		p2pOpts.RelayFallback = opts.FallbackRelay
 	}
+	return p2pOpts
+}
 
-	// 会合（hello 打招呼）阶段先报 wait，拨号主段报 connecting——与旧
-	// 管线（ensureSignalingReady → dialP2PFromSalt）的上报序列一致。
-	opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-	opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
-	conn, err := p2p.Dial(opts.Ctx, p2pOpts)
-	if err != nil {
-		return nil, reportP2PDialError(opts, reportSessionID, legacyDialErrorText(err))
-	}
-
-	info := conn.Info()
-	nconn := conn.Negotiated()
+// reportPeerConnected 一条连接协商完毕的收尾上报与进度行：negotiating/
+// connected 状态、"Connected to:"/"UDP ready for:" 日志与断开上报挂
+// OnClose——呼叫侧（dialP2PViaFacade）与等待侧（OnPeerConnected）共用，
+// tid → 地址切换的进度锚点由连接元数据接续。
+func reportPeerConnected(opts *P2PSessionOptions, reportSessionID string, info *p2p.P2PConnInfo, nconn *secure.NegotiatedConn) {
 	statusMode := "P2P"
 	if info.RelayUsed {
 		statusMode = "Relay"
@@ -479,14 +520,40 @@ func dialP2PViaFacade(opts *P2PSessionOptions, reportSessionID string) (*secure.
 	nconn.AddOnClose(func() {
 		opts.reportStatus(reportSessionID, "disconnected", statusNetwork, statusMode, info.PeerAddress)
 	})
+}
+
+// dialP2PViaFacade 会合形态的呼叫侧拨号：组装 p2p.Options（密钥/salt/
+// 套件/协商快照/中继适配器）经 p2p.Dial 完成，随后按既有形态补齐状态
+// 上报与日志（tid → 地址切换的进度锚点由连接元数据接续）。
+//
+// 上游: dialP2P（SendHello 分派）
+// 下游: p2p.Dial → conn.Negotiated/Info（元数据接线）
+// 不变量: 返回前协商完毕；断开上报挂 OnClose；未用中继由库清理
+func dialP2PViaFacade(opts *P2PSessionOptions, reportSessionID string) (*secure.NegotiatedConn, error) {
+	p2pOpts := buildFacadeOptions(opts)
+
+	// 会合（hello 打招呼）阶段先报 wait，拨号主段报 connecting——与旧
+	// 管线（ensureSignalingReady → dialP2PFromSalt）的上报序列一致。
+	opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
+	opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
+	conn, err := p2p.Dial(opts.Ctx, p2pOpts)
+	if err != nil {
+		return nil, reportP2PDialError(opts, reportSessionID, legacyDialErrorText(err))
+	}
+
+	info := conn.Info()
+	nconn := conn.Negotiated()
+	reportPeerConnected(opts, reportSessionID, info, nconn)
 	return nconn, nil
 }
 
 // dialP2PFromSalt 在已知 salt 与信令会话上完成拨号尾段：密码套件决策 →
-// 中继准备 → 地址交换与 NAT 穿透 → 安全协商。呼叫侧（hello，salt 为自发
-// 值）与等待侧（接纳器认领的 tid，salt 携带对端 hello 载荷）共用。
+// 中继准备 → 地址交换与 NAT 穿透 → 安全协商。06 号票后仅剩旧对称直拨
+// 形态（非 hello 呼叫侧，salt 恒空串、不带载荷）经此——会合与等待两侧
+// 均已改走 p2p.Dial/p2p.Listen 门面，本函数与 p2pSecureNegotiation 随该
+// 形式的最终退役一并消亡。
 //
-// 上游: dialP2P（呼叫侧）· runWaitAcceptorSession 的 PeerDial（等待侧）
+// 上游: dialP2P（旧对称直拨分支）
 // 下游: p2p.Easy_P2P_MPWithOptions → p2pSecureNegotiation →
 //
 //	secure.DoNegotiationContext

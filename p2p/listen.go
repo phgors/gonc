@@ -19,7 +19,7 @@ type Listener struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	acceptor *WaitAcceptor
+	acceptor *waitAcceptor
 	conns    chan *Conn
 }
 
@@ -39,7 +39,7 @@ func Listen(ctx context.Context, opts Options) (*Listener, error) {
 		conns:  make(chan *Conn),
 	}
 
-	l.acceptor, err = StartWaitAcceptor(lctx, WaitAcceptorConfig{
+	l.acceptor, err = startWaitAcceptor(lctx, waitAcceptorConfig{
 		SessionUID:  opts.SessionKey,
 		Salt:        opts.Salt,
 		LocalIP:     opts.LocalIP,
@@ -79,7 +79,7 @@ func (l *Listener) Close() {
 // admitPeer 单个对端的接纳流水线尾段：建连（打洞 + 协商）→ 包成 Conn
 // （tid 元数据随连接下沉）→ 交付 Accept。
 //
-// 上游: WaitAcceptor 的 PeerDial（接纳器流水线）
+// 上游: waitAcceptor 的 PeerDial（接纳器流水线）
 // 下游: establish · conns 通道（交付 Accept）
 // 不变量: signal 为接纳器共享会话、本函数不关闭；宿主不 Accept 时在
 //

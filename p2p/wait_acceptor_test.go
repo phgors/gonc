@@ -40,10 +40,10 @@ func (r *acRecorder) count() int {
 
 func (r *acRecorder) releaseOne() { r.unblk <- struct{}{} }
 
-func startTestAcceptor(t *testing.T, hub *LoopbackSignalHub, maxInFlight int, rec *acRecorder) *WaitAcceptor {
+func startTestAcceptor(t *testing.T, hub *LoopbackSignalHub, maxInFlight int, rec *acRecorder) *waitAcceptor {
 	t.Helper()
 	ctx := context.Background()
-	a, err := StartWaitAcceptor(ctx, WaitAcceptorConfig{
+	a, err := startWaitAcceptor(ctx, waitAcceptorConfig{
 		SessionUID:  "acceptor-characterization",
 		LogWriter:   io.Discard,
 		MaxInFlight: maxInFlight,
@@ -53,7 +53,7 @@ func startTestAcceptor(t *testing.T, hub *LoopbackSignalHub, maxInFlight int, re
 		PeerDial: rec.dial,
 	})
 	if err != nil {
-		t.Fatalf("StartWaitAcceptor: %v", err)
+		t.Fatalf("startWaitAcceptor: %v", err)
 	}
 	t.Cleanup(a.Close)
 	return a
@@ -174,7 +174,7 @@ func TestWaitAcceptorSingleAdmission(t *testing.T) {
 	hub := NewLoopbackSignalHub()
 	ctx := context.Background()
 	rec := &acRecorder{}
-	a, err := StartWaitAcceptor(ctx, WaitAcceptorConfig{
+	a, err := startWaitAcceptor(ctx, waitAcceptorConfig{
 		SessionUID:      "acceptor-characterization",
 		LogWriter:       io.Discard,
 		MaxInFlight:     2,
@@ -185,7 +185,7 @@ func TestWaitAcceptorSingleAdmission(t *testing.T) {
 		PeerDial: rec.dial,
 	})
 	if err != nil {
-		t.Fatalf("StartWaitAcceptor: %v", err)
+		t.Fatalf("startWaitAcceptor: %v", err)
 	}
 	t.Cleanup(a.Close)
 

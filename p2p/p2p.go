@@ -2250,7 +2250,7 @@ func HelloPayloadFromString(topicSalt string) HelloPayload {
 
 // MQTTHelloSession 会合发起形态：生成随机 salt 附带 hello 载荷，在 wait
 // 主题发布 SYN@salt 并等待 ACK@salt；返回 salt 与保持打开的信令会话。
-// （会合等待侧的对应物是常驻接纳器 WaitAcceptor，不再有单发等待函数。）
+// （会合等待侧的对应物是常驻接纳器（waitAcceptor，经 Listen 门面），不再有单发等待函数。）
 //
 // signal 是信令 seam 的注入点：nil 时自建真 MQTT 会话，失败即关、成功随
 // MQTT 会话，失败即关、成功随返回值移交调用方；非 nil 时归调用方所有，
