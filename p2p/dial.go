@@ -44,11 +44,11 @@ func Dial(ctx context.Context, opts Options) (*Conn, error) {
 	// 自建形态的所有权由会合函数移交到本函数，不得泄漏。
 	defer session.Close()
 
-	nconn, err := establish(ctx, opts, tid, true, session)
+	nconn, info, err := establish(ctx, opts, tid, true, session)
 	if err != nil {
 		return nil, fmt.Errorf("p2p dial: %w", err)
 	}
-	conn := &Conn{Conn: nconn, tid: cleanTid(tid)}
+	conn := &Conn{Conn: nconn, tid: cleanTid(tid), nconn: nconn, info: info}
 	if opts.OnPeerConnected != nil {
 		opts.OnPeerConnected(conn)
 	}

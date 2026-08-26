@@ -91,14 +91,14 @@ func (l *Listener) admitPeer(ctx context.Context, tid string, signal SignalingSe
 	if opts.OnAdmit != nil {
 		opts.OnAdmit(clean)
 	}
-	nconn, err := establish(ctx, opts, tid, true, signal)
+	nconn, info, err := establish(ctx, opts, tid, true, signal)
 	if err != nil {
 		if opts.OnAdmitDone != nil {
 			opts.OnAdmitDone(clean, err)
 		}
 		return
 	}
-	conn := &Conn{Conn: nconn, tid: clean}
+	conn := &Conn{Conn: nconn, tid: clean, nconn: nconn, info: info}
 	if opts.OnPeerConnected != nil {
 		opts.OnPeerConnected(conn)
 	}

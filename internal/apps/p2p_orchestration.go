@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,9 +20,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threatexpert/gonc/v3/internal/termout"
 	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // ─── 状态上报 sink ───
@@ -119,7 +120,7 @@ type P2PSessionOptions struct {
 	ShowProgress   bool
 	// MaxAdmissions 等待侧同时接纳的对端数上限（<=0 取接纳器默认 16）；
 	// 超限的接入请求被丢弃，排队语义由呼叫端会合超时与重试承载。
-	MaxAdmissions int
+	MaxAdmissions  int
 	RelayConfig    *ProxyClientConfig // 中继回退的 SOCKS5 配置
 	FallbackRelay  bool
 	NegotiationCfg *secure.NegotiationConfig
@@ -178,8 +179,8 @@ func newP2PSessionOptions(ncconfig *AppNetcatConfig) *P2PSessionOptions {
 		KeepOpen:       ncconfig.keepOpen,
 		ShowProgress:   ncconfig.progressEnabled,
 		// MaxAdmissions 等待侧接纳并发上限（--linkagent-concurrency）。
-		MaxAdmissions: ncconfig.linkagentConcurrency,
-		RelayConfig:   ncconfig.arg_proxyc_Config,
+		MaxAdmissions:  ncconfig.linkagentConcurrency,
+		RelayConfig:    ncconfig.arg_proxyc_Config,
 		FallbackRelay:  ncconfig.fallbackRelayMode,
 		NegotiationCfg: ncconfig.connConfig,
 		StatusSink:     newP2PReportSink(ncconfig.p2pReportURL, ncconfig.Logger),
@@ -347,30 +348,18 @@ func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, 
 
 // ─── 呼叫侧拨号链路：会合打招呼 → 中继准备 → NAT 穿透 → 安全协商 ───
 
-// ensureSignalingReady 呼叫侧的会合准备（mqtt-hello 打招呼），返回本轮
-// salt（用于派生单对 topic）与信令会话；等待侧不经此（走接纳器）。
-func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (string, p2p.SignalingSession, error) {
-	var err error
-	var salt string
-	var signal p2p.SignalingSession
-
-	// 注入的信令源（如回环 hub adapter）：供给本次拨号尝试全程使用，
-	// 会合入口与穿透主循环共用（nil 注入 = 生产行为自建真 MQTT）。
-	if opts.NewSignal != nil {
-		signal, err = opts.NewSignal(opts.Ctx, opts.LogWriter)
-		if err != nil {
-			return "", nil, fmt.Errorf("signal source: %w", err)
-		}
+// ensureSignalingReady 旧对称直拨形态的信令准备：取注入的信令源供
+// 地址交换全程使用（nil 注入 = 生产行为由执行器自建真 MQTT）。会合
+// 形态不经此（dialP2PViaFacade 经门面完成）。
+func ensureSignalingReady(opts *P2PSessionOptions) (p2p.SignalingSession, error) {
+	if opts.NewSignal == nil {
+		return nil, nil
 	}
-
-	if opts.SendHello {
-		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-		salt, signal, err = p2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, p2p.DefaultSalt, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter, signal)
-		if err != nil {
-			return "", nil, fmt.Errorf("mqtt-hello: %v", err)
-		}
+	signal, err := opts.NewSignal(opts.Ctx, opts.LogWriter)
+	if err != nil {
+		return nil, fmt.Errorf("signal source: %w", err)
 	}
-	return salt, signal, nil
+	return signal, nil
 }
 
 // reportP2PDialError 上报拨号失败并原样透传错误。
@@ -379,25 +368,118 @@ func reportP2PDialError(opts *P2PSessionOptions, reportSessionID string, err err
 	return err
 }
 
-// dialP2P 完成呼叫侧的一次完整拨号：会合打招呼（hello）→ dialP2PFromSalt。
-// 等待侧不经此（接纳器的流水线直接调 dialP2PFromSalt）。
+// dialP2P 完成呼叫侧的一次完整拨号。会合形态（--hello，SendHello）经
+// p2p.Dial 门面完成——apps 不再触碰打洞/会合内部件，SOCKS5 中继经
+// 适配器（socks5RelayDialer）注入库的中继缝；非会合的旧对称直拨形态
+// （双方不经 hello 直接地址交换）无门面对应物，沿用既有内部链路。
+// 等待侧不经此（接纳器的流水线直接调 dialP2PFromSalt，06 号票切换）。
 //
 // 上游: runP2PSession（呼叫侧 keep-open/单发）
-// 下游: p2p.MQTTHelloSession → dialP2PFromSalt
-// 不变量: 本轮信令会话随拨号结束关闭
+// 下游: dialP2PViaFacade（会合形态）· ensureSignalingReady → dialP2PFromSalt（旧对称形态）
+// 不变量: 本轮信令会话随拨号结束关闭；用户可见输出（进度行/状态上报/
+//
+//	连接语义）与门面化之前一致
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
+	if opts.SendHello {
+		return dialP2PViaFacade(opts, reportSessionID)
+	}
 	// 使用对端 push 过来的 salt 构建仅与对端单独共享的 topic，
 	// 避免地址交换时多个端点在同一名义主题下相互错乱。
-
-	topicSalt, mqttSignalSession, err := ensureSignalingReady(opts, reportSessionID)
+	mqttSignalSession, err := ensureSignalingReady(opts)
 	if err != nil {
 		return nil, reportP2PDialError(opts, reportSessionID, err)
 	}
 	if mqttSignalSession != nil {
 		defer mqttSignalSession.Close()
 	}
-	return dialP2PFromSalt(opts.Ctx, opts, topicSalt, opts.SendHello, mqttSignalSession, reportSessionID)
+	return dialP2PFromSalt(opts.Ctx, opts, "", false, mqttSignalSession, reportSessionID)
+}
+
+// legacyDialErrorText 把门面拨号错误还原为旧管线词汇（会合段失败旧文案
+// "mqtt-hello: %v"、其余去门面前缀原样透传）——用户可见输出不随门面化
+// 变化。门面错误文案演进时此处是唯一对齐点。
+func legacyDialErrorText(err error) error {
+	msg := err.Error()
+	if rest, ok := strings.CutPrefix(msg, "p2p dial: rendezvous: "); ok {
+		return fmt.Errorf("mqtt-hello: %v", rest)
+	}
+	if rest, ok := strings.CutPrefix(msg, "p2p dial: "); ok {
+		return errors.New(rest)
+	}
+	return err
+}
+
+// dialP2PViaFacade 会合形态的呼叫侧拨号：组装 p2p.Options（密钥/salt/
+// 套件/协商快照/中继适配器）经 p2p.Dial 完成，随后按既有形态补齐状态
+// 上报与日志（tid → 地址切换的进度锚点由连接元数据接续）。
+//
+// 上游: dialP2P（SendHello 分派）
+// 下游: p2p.Dial → conn.Negotiated/Info（元数据接线）
+// 不变量: 返回前协商完毕；断开上报挂 OnClose；未用中继由库清理
+func dialP2PViaFacade(opts *P2PSessionOptions, reportSessionID string) (*secure.NegotiatedConn, error) {
+	cipherSuite := "tls"
+	if opts.PlainTransport {
+		cipherSuite = "plain"
+	} else if opts.ShadowStream {
+		cipherSuite = "ss"
+	}
+
+	p2pOpts := p2p.Options{
+		Network:        opts.Network,
+		SessionKey:     opts.SessionKey,
+		Salt:           p2p.DefaultSalt,
+		LocalBind:      opts.LocalBind,
+		LocalIP:        opts.LocalBindIP,
+		CipherSuite:    cipherSuite,
+		NegotiationCfg: opts.NegotiationCfg,
+		LogWriter:      opts.LogWriter,
+		NewSignal:      opts.NewSignal,
+	}
+	// 中继回退：SOCKS5 配置可用才注入适配器（与旧管线的空配置等无中继
+	// 判定一致）；--relay-fallback 语义透传。
+	if opts.RelayConfig != nil && opts.RelayConfig.Prot != "" && opts.RelayConfig.ServerHost != "" {
+		p2pOpts.RelayDialer = &socks5RelayDialer{cfg: opts.RelayConfig}
+		p2pOpts.RelayFallback = opts.FallbackRelay
+	}
+
+	// 会合（hello 打招呼）阶段先报 wait，拨号主段报 connecting——与旧
+	// 管线（ensureSignalingReady → dialP2PFromSalt）的上报序列一致。
+	opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
+	opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
+	conn, err := p2p.Dial(opts.Ctx, p2pOpts)
+	if err != nil {
+		return nil, reportP2PDialError(opts, reportSessionID, legacyDialErrorText(err))
+	}
+
+	info := conn.Info()
+	nconn := conn.Negotiated()
+	statusMode := "P2P"
+	if info.RelayUsed {
+		statusMode = "Relay"
+	}
+	statusNetwork := strings.Join(info.NetworksUsed, "+")
+	opts.reportStatus(reportSessionID, "negotiating", statusNetwork, statusMode, info.PeerAddress)
+
+	rawconn := info.Conns[0]
+	if nconn.IsUDP {
+		proxyRemoteAddr := ""
+		if ep := socks5UDPAssociateEndpoint(rawconn); ep != nil {
+			proxyRemoteAddr = ep.String()
+		}
+		if proxyRemoteAddr != "" {
+			opts.Logger.Printf("UDP ready for: %s -> %s -> %s\n", rawconn.LocalAddr().String(), proxyRemoteAddr, rawconn.RemoteAddr().String())
+		} else {
+			opts.Logger.Printf("UDP ready for: %s -> %s\n", rawconn.LocalAddr().String(), rawconn.RemoteAddr().String())
+		}
+	} else {
+		opts.Logger.Printf("Connected to: %s\n", rawconn.RemoteAddr().String())
+	}
+	opts.reportStatus(reportSessionID, "connected", statusNetwork, statusMode, info.PeerAddress)
+	nconn.AddOnClose(func() {
+		opts.reportStatus(reportSessionID, "disconnected", statusNetwork, statusMode, info.PeerAddress)
+	})
+	return nconn, nil
 }
 
 // dialP2PFromSalt 在已知 salt 与信令会话上完成拨号尾段：密码套件决策 →

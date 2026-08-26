@@ -135,7 +135,9 @@ func errUnsupportedCipherSuite(suite string) error {
 // 供进度展示与日志关联使用，无需额外通道。
 type Conn struct {
 	net.Conn
-	tid string
+	tid   string
+	nconn *secure.NegotiatedConn
+	info  *P2PConnInfo
 }
 
 // Tid 对端标识（会合阶段生成的随机 salt，剥离 hello 载荷控制段后的纯
@@ -144,6 +146,14 @@ func (c *Conn) Tid() string { return c.tid }
 
 // ShortTid 取 tid 可读短形（前 6 字符）供日志与进度前缀使用。
 func (c *Conn) ShortTid() string { return ShortTid(c.tid) }
+
+// Negotiated 取协商层连接（IsUDP/AddOnClose 等宿主接线面）；与内嵌的
+// net.Conn 同体。
+func (c *Conn) Negotiated() *secure.NegotiatedConn { return c.nconn }
+
+// Info 取建连元数据（对端地址、是否中继承载、实际网络协议与协商前
+// 连接），供宿主的日志关联与状态上报。
+func (c *Conn) Info() *P2PConnInfo { return c.info }
 
 // cleanTid 从会合 tid（随机 salt + hello 载荷串）剥离载荷段，取纯随机
 // 标识：截断到首个 ";"（控制段）或 "|"（应用段）之前——随机串本身由
@@ -171,7 +181,7 @@ const dialRendezvousTimeout = 15 * time.Second
 // 不变量: signal 归调用方所有（拨号侧随拨号关闭/等待侧为接纳器共享会话），
 //
 //	本函数不关闭；成功返回的连接已叠加密码层
-func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesPayload bool, signal SignalingSession) (*secure.NegotiatedConn, error) {
+func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesPayload bool, signal SignalingSession) (*secure.NegotiatedConn, *P2PConnInfo, error) {
 	cipherSuite := opts.CipherSuite
 	if saltCarriesPayload {
 		// 等待侧/拨号侧共用：tid 兼作 hello 载荷（控制段携带 cs 意图）。
@@ -181,7 +191,7 @@ func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesP
 			case "ss", "tls", "plain":
 				cipherSuite = cs
 			default:
-				return nil, errUnsupportedCipherSuite(cs)
+				return nil, nil, errUnsupportedCipherSuite(cs)
 			}
 		}
 	}
@@ -192,7 +202,7 @@ func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesP
 	if opts.RelayDialer != nil {
 		pc, derr := opts.RelayDialer.DialPacketConn(ctx)
 		if derr != nil {
-			return nil, fmt.Errorf("p2p: relay dial: %w", derr)
+			return nil, nil, fmt.Errorf("p2p: relay dial: %w", derr)
 		}
 		relayConn = &RelayPacketConn{PacketConn: pc, FallbackMode: opts.RelayFallback}
 	}
@@ -207,12 +217,16 @@ func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesP
 		if relayConn != nil {
 			relayConn.Close()
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if !connInfo.RelayUsed && relayConn != nil {
 		relayConn.Close()
 	}
-	return negotiate(ctx, opts, connInfo, cipherSuite)
+	nconn, err := negotiate(ctx, opts, connInfo, cipherSuite)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nconn, connInfo, nil
 }
 
 // negotiate 按决策好的密码套件在穿透连接上叠加安全协商层：套件意图在此
