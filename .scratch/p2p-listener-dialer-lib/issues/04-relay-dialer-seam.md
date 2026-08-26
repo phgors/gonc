@@ -4,8 +4,8 @@
 
 **Blocked by:** 02 — 门面 tracer 弹（与 03 并行）.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `RelayDialer` 接口定义在库内，库代码不出现 SOCKS5 概念
-- [ ] 假中继（内存实现）注入后穿透失败回退路径可用并有测试
-- [ ] SOCKS5 中继客户端留在 gonc 侧，经适配器注入
+- [x] `RelayDialer` 接口定义在库内，库代码不出现 SOCKS5 概念
+- [x] 假中继（内存实现）注入后穿透失败回退路径可用并有测试
+- [x] SOCKS5 中继客户端留在 gonc 侧，经适配器注入

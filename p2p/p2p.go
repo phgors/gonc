@@ -311,7 +311,8 @@ type exchangeAddressPayload struct {
 	Caps []string `json:"caps,omitempty"`
 }
 
-// RelayPacketConn 把 SOCKS5 中继的 UDP 会话包装成 PacketConn 参与打洞。
+// RelayPacketConn 把中继通道（PacketConn）连同回退形态位参与打洞的
+// 包装；由 RelayDialer 拨出、调用方注入。
 type RelayPacketConn struct {
 	net.PacketConn
 	// FallbackMode 置位表示该中继仅在穿透失败后的回退场景启用。

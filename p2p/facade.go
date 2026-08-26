@@ -74,6 +74,13 @@ type Options struct {
 	// 测试注入回环 hub 的 NewSession 即可进程内驱动全链。两侧各自按需
 	// 调用（等待侧接纳器初次与断线重建，拨号侧每次拨号一次）。
 	NewSignal func(ctx context.Context, logWriter io.Writer) (SignalingSession, error)
+	// RelayDialer 中继拨号器（中继缝）：nil 表示无中继可用；非 nil 时
+	// 每次建连拨一条中继通道，穿透失败经中继回退。见 relay_dialer.go。
+	RelayDialer RelayDialer
+	// RelayFallback 中继仅回退形态：先直连探测后中继探测两轮合并，
+	// 直穿可用则不用中继（未用即关）；置 false 时探测全程走中继。
+	// 仅 RelayDialer 非 nil 时有意义。
+	RelayFallback bool
 
 	// OnListenReady 监听就绪（接纳器建好会合信令会话、进入常驻等待）。
 	// 仅 Listen 触发；nil 不触发。
@@ -179,13 +186,31 @@ func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesP
 		}
 	}
 
+	// 中继缝：拨一条中继通道交执行器消费；未承载最终连接时未用即关
+	// （用则随连接生命周期，由协商层收拢关闭）。
+	var relayConn *RelayPacketConn
+	if opts.RelayDialer != nil {
+		pc, derr := opts.RelayDialer.DialPacketConn(ctx)
+		if derr != nil {
+			return nil, fmt.Errorf("p2p: relay dial: %w", derr)
+		}
+		relayConn = &RelayPacketConn{PacketConn: pc, FallbackMode: opts.RelayFallback}
+	}
+
 	connInfo, err := Easy_P2P_MPWithOptions(ctx, opts.Network, opts.SessionKey+topicSalt, EasyP2PMPOptions{
 		Bind:      opts.LocalBind,
 		LogWriter: opts.LogWriter,
 		Signal:    signal,
+		RelayConn: relayConn,
 	})
 	if err != nil {
+		if relayConn != nil {
+			relayConn.Close()
+		}
 		return nil, err
+	}
+	if !connInfo.RelayUsed && relayConn != nil {
+		relayConn.Close()
 	}
 	return negotiate(ctx, opts, connInfo, cipherSuite)
 }
