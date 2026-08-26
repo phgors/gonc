@@ -15,7 +15,7 @@ import (
 	"time"
 
 	pionstun "github.com/pion/stun/v3"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
@@ -93,13 +93,13 @@ func startFakeSTUNResponder(t *testing.T) (tcpAddr, udpAddr string) {
 func TestP2PSessionOverLoopbackSignal(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
-	settings := easyp2p.DefaultSessionSettings()
+	settings := p2p.DefaultSessionSettings()
 	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
 	ctx, cancel := context.WithTimeout(
-		easyp2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
+		p2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
 	defer cancel()
 
-	hub := easyp2p.NewLoopbackSignalHub()
+	hub := p2p.NewLoopbackSignalHub()
 	sigA, err := hub.NewSession(ctx, io.Discard)
 	if err != nil {
 		t.Fatalf("loopback session A: %v", err)
@@ -112,13 +112,13 @@ func TestP2PSessionOverLoopbackSignal(t *testing.T) {
 	defer sigB.Close()
 
 	const sessionUID = "loopback-characterization"
-	dial := func(signal easyp2p.SignalingSession) (*easyp2p.P2PConnInfo, error) {
-		return easyp2p.Easy_P2P_MPWithOptions(ctx, "tcp", sessionUID,
-			easyp2p.EasyP2PMPOptions{Signal: signal, LogWriter: io.Discard})
+	dial := func(signal p2p.SignalingSession) (*p2p.P2PConnInfo, error) {
+		return p2p.Easy_P2P_MPWithOptions(ctx, "tcp", sessionUID,
+			p2p.EasyP2PMPOptions{Signal: signal, LogWriter: io.Discard})
 	}
 
 	type outcome struct {
-		info *easyp2p.P2PConnInfo
+		info *p2p.P2PConnInfo
 		err  error
 	}
 	chA, chB := make(chan outcome, 1), make(chan outcome, 1)
@@ -204,10 +204,10 @@ func startLoopbackS5S(t *testing.T) (host, port string, relayGone chan struct{})
 func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
-	settings := easyp2p.DefaultSessionSettings()
+	settings := p2p.DefaultSessionSettings()
 	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
 	ctx, cancel := context.WithTimeout(
-		easyp2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
+		p2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
 	defer cancel()
 
 	relayHost, relayPort, relayGone := startLoopbackS5S(t)
@@ -219,8 +219,8 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 		Logger:     log.New(io.Discard, "", 0),
 	}
 
-	hub := easyp2p.NewLoopbackSignalHub()
-	newSignal := func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error) {
+	hub := p2p.NewLoopbackSignalHub()
+	newSignal := func(ctx context.Context, logWriter io.Writer) (p2p.SignalingSession, error) {
 		return hub.NewSession(ctx, io.Discard)
 	}
 	baseOpts := func() *P2PSessionOptions {
@@ -242,7 +242,7 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	optsB := baseOpts()
 	optsB.SendHello = true
 	optsB.ShadowStream = true // 与其广播的 cs=ss 保持同一决策（constructors 的对齐契约）
-	optsB.HelloPayload = easyp2p.HelloPayload{Control: []string{"cs=ss"}}
+	optsB.HelloPayload = p2p.HelloPayload{Control: []string{"cs=ss"}}
 
 	type outcome struct {
 		conn *secure.NegotiatedConn
@@ -250,12 +250,12 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 	}
 	// 等待侧：接纳器常驻，每认领一个 SYN 派生一条 dialP2PFromSalt 流水线。
 	chA := make(chan outcome, 1)
-	acc, err := easyp2p.StartWaitAcceptor(ctx, easyp2p.WaitAcceptorConfig{
+	acc, err := p2p.StartWaitAcceptor(ctx, p2p.WaitAcceptorConfig{
 		SessionUID:  optsA.SessionKey,
 		LogWriter:   io.Discard,
 		MaxInFlight: 2,
 		NewSignal:   newSignal,
-		PeerDial: func(ctx context.Context, tid string, signal easyp2p.SignalingSession) {
+		PeerDial: func(ctx context.Context, tid string, signal p2p.SignalingSession) {
 			conn, err := dialP2PFromSalt(ctx, optsA, tid, true, signal, newP2PReportSessionID())
 			chA <- outcome{conn, err}
 		},
@@ -324,14 +324,14 @@ func TestDialP2PFullChainOverLoopbackSignal(t *testing.T) {
 func TestRunP2PSessionWaitAcceptorResident(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
-	settings := easyp2p.DefaultSessionSettings()
+	settings := p2p.DefaultSessionSettings()
 	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
 	baseCtx, baseCancel := context.WithTimeout(
-		easyp2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
+		p2p.WithSessionSettings(context.Background(), settings), 90*time.Second)
 	defer baseCancel()
 
-	hub := easyp2p.NewLoopbackSignalHub()
-	newSignal := func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error) {
+	hub := p2p.NewLoopbackSignalHub()
+	newSignal := func(ctx context.Context, logWriter io.Writer) (p2p.SignalingSession, error) {
 		return hub.NewSession(ctx, io.Discard)
 	}
 
@@ -373,7 +373,7 @@ func TestRunP2PSessionWaitAcceptorResident(t *testing.T) {
 		SessionKey:     "keepopen-loop-key",
 		SendHello:      true,
 		ShadowStream:   true,
-		HelloPayload:   easyp2p.HelloPayload{Control: []string{"cs=ss"}},
+		HelloPayload:   p2p.HelloPayload{Control: []string{"cs=ss"}},
 		NegotiationCfg: secure.NewNegotiationConfig(),
 		Logger:         log.New(io.Discard, "", 0),
 		LogWriter:      io.Discard,
@@ -441,14 +441,14 @@ func TestRunP2PSessionWaitAcceptorResident(t *testing.T) {
 func TestRunP2PSessionParallelAdmissionStress(t *testing.T) {
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 
-	settings := easyp2p.DefaultSessionSettings()
+	settings := p2p.DefaultSessionSettings()
 	settings.STUNServers = []string{"tcp://" + stunTCP, "udp://" + stunUDP}
 	baseCtx, baseCancel := context.WithTimeout(
-		easyp2p.WithSessionSettings(context.Background(), settings), 120*time.Second)
+		p2p.WithSessionSettings(context.Background(), settings), 120*time.Second)
 	defer baseCancel()
 
-	hub := easyp2p.NewLoopbackSignalHub()
-	newSignal := func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error) {
+	hub := p2p.NewLoopbackSignalHub()
+	newSignal := func(ctx context.Context, logWriter io.Writer) (p2p.SignalingSession, error) {
 		return hub.NewSession(ctx, io.Discard)
 	}
 
@@ -508,7 +508,7 @@ func TestRunP2PSessionParallelAdmissionStress(t *testing.T) {
 			if i < total-2 {
 				// 新形态：广播 cs=ss。
 				opts.ShadowStream = true
-				opts.HelloPayload = easyp2p.HelloPayload{Control: []string{"cs=ss"}}
+				opts.HelloPayload = p2p.HelloPayload{Control: []string{"cs=ss"}}
 			} else {
 				// 旧形态：不带控制段，两侧靠默认套件对齐（ss）。
 				opts.ShadowStream = true

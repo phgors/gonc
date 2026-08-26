@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
@@ -111,7 +111,7 @@ func negotiateAsPeer(t *testing.T, conn net.Conn) *secure.NegotiatedConn {
 // pickPort 取一个空闲端口（与生产 runListenMode 的 GetFreePort 同源）。
 func pickPort(t *testing.T) string {
 	t.Helper()
-	p, err := easyp2p.GetFreePort()
+	p, err := p2p.GetFreePort()
 	if err != nil {
 		t.Fatalf("GetFreePort: %v", err)
 	}

@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 import (
 	"bytes"
@@ -718,7 +718,7 @@ type P2PConnInfo struct {
 type EasyP2PMPOptions struct {
 	Bind string
 
-	// RelayConn 是可选的调用方提供的中继传输，归调用方独占持有：easyp2p
+	// RelayConn 是可选的调用方提供的中继传输，归调用方独占持有：p2p
 	// 仅以 keepOpen 包装消费（BoundUDPConn.Close 不关底层）、从不关闭它；
 	// 调用方按返回的 RelayUsed 决定关闭时点（未用即关，用则随会话生命周期）。
 	RelayConn *RelayPacketConn

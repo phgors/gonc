@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 import (
 	"errors"

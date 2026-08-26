@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 // 信令的内存回环 adapter：同一进程内的多个会话经一个 LoopbackSignalHub 互相
 // 投递，无真实 broker。它让回合同步、能力协商、交换失败/超时/取消路径获得

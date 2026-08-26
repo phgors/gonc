@@ -1,6 +1,6 @@
 package apps
 
-// NAT 检测（nat-check）模块：独立子命令的领域实现。探测编排归 easyp2p
+// NAT 检测（nat-check）模块：独立子命令的领域实现。探测编排归 p2p
 // （DetectNATAddressInfoContext），本模块拥有网络形态推导、报告结构体
 // 与汇总呈现——结果自带服务器标识（STUNResult.Server），不再以 Index
 // 回表调用方清单。
@@ -12,7 +12,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 )
 
 // natCheckReport 一次 NAT 检测的报告：原始探测结果与出口地址清单 +
@@ -20,8 +20,8 @@ import (
 type natCheckReport struct {
 	Servers   int // 配置的 STUN 服务器总数（含协议不匹配被跳过者）
 	Elapsed   time.Duration
-	Results   []*easyp2p.STUNResult
-	Addresses []easyp2p.PunchingAddressInfo
+	Results   []*p2p.STUNResult
+	Addresses []p2p.PunchingAddressInfo
 	Err       error
 }
 
@@ -33,7 +33,7 @@ func (rep *natCheckReport) ok() bool {
 // detectNatCheckReport 执行全部出口的 STUN 探测并汇总报告。
 func detectNatCheckReport(ctx context.Context, networks []string, bind string, servers int) *natCheckReport {
 	start := time.Now()
-	addresses, results, err := easyp2p.DetectNATAddressInfoContext(ctx, networks, bind, nil, io.Discard)
+	addresses, results, err := p2p.DetectNATAddressInfoContext(ctx, networks, bind, nil, io.Discard)
 	return &natCheckReport{
 		Servers:   servers,
 		Elapsed:   time.Since(start).Truncate(time.Millisecond),
@@ -86,7 +86,7 @@ func runNATChecker(console net.Conn, ncconfig *AppNetcatConfig) int {
 	} else if ncconfig.useIPv6 {
 		network += "6"
 	}
-	networksToTryStun, err := easyp2p.NetworksForStun(network)
+	networksToTryStun, err := p2p.NetworksForStun(network)
 	if err != nil {
 		ncconfig.Logger.Printf("failed: %v\n", err)
 		return 1

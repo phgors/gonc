@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 // 信令 seam：库内全部信令消费方（地址交换、回合同步、mqtt-wait 会合）经
 // SignalingSession 窄接口访问信令；真实 MQTT 与确定性内存回环各有一个

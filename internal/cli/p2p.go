@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/threatexpert/gonc/v3/internal/apps"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 )
 
 // p2pOptions 收集 p2p 子命令的旗标值。
@@ -46,9 +46,9 @@ func newP2PFlagSet(o *p2pOptions) *pflag.FlagSet {
 	fs.SetAnnotation("relay", "group", []string{"rendezvous"})
 	fs.StringVar(&o.relayFallback, "relay-fallback", "", "中继回退（原 -x2）：穿透失败后才经此 SOCKS5 转发")
 	fs.SetAnnotation("relay-fallback", "group", []string{"rendezvous"})
-	fs.StringVar(&o.stun, "stun", strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","), "STUN 服务器列表，逗号分隔、'@文件' 或 URL（每行一个）")
+	fs.StringVar(&o.stun, "stun", strings.Join(p2p.DefaultSessionSettings().STUNServers, ","), "STUN 服务器列表，逗号分隔、'@文件' 或 URL（每行一个）")
 	fs.SetAnnotation("stun", "group", []string{"rendezvous"})
-	fs.StringVar(&o.broker, "broker", strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","), "MQTT broker（信令）服务器列表")
+	fs.StringVar(&o.broker, "broker", strings.Join(p2p.DefaultSessionSettings().MQTTBrokerServers, ","), "MQTT broker（信令）服务器列表")
 	fs.SetAnnotation("broker", "group", []string{"rendezvous"})
 	fs.StringVar(&o.local, "local", "", "本地出口绑定的纯 ip（多宿主机选网卡；并行接纳下固定端口不受支持）")
 	fs.SetAnnotation("local", "group", []string{"rendezvous"})

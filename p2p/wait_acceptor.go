@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 // 接纳器（acceptor）：会合等待侧的常驻组件。取代旧串行等待
 // （MqttWaitSession 一次调用消费一个 SYN）：长生命周期信令会话上常驻

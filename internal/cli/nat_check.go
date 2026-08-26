@@ -7,12 +7,12 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/threatexpert/gonc/v3/internal/apps"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 )
 
 // natCheckOptions 收集 nat-check 子命令的旗标值。
 type natCheckOptions struct {
-	stun  string // STUN 服务器列表，默认取 easyp2p 内置清单
+	stun  string // STUN 服务器列表，默认取 p2p 内置清单
 	udp   bool   // 仅探测 UDP 出口（默认探测全部）
 	ipv4  bool   // 仅 IPv4
 	ipv6  bool   // 仅 IPv6
@@ -23,7 +23,7 @@ type natCheckOptions struct {
 func newNatCheckFlagSet(o *natCheckOptions) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("nat-check", pflag.ContinueOnError)
 
-	fs.StringVar(&o.stun, "stun", strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","), "STUN 服务器列表，逗号分隔、'@文件' 或 URL")
+	fs.StringVar(&o.stun, "stun", strings.Join(p2p.DefaultSessionSettings().STUNServers, ","), "STUN 服务器列表，逗号分隔、'@文件' 或 URL")
 	fs.SetAnnotation("stun", "group", []string{"probe"})
 	fs.BoolVar(&o.udp, "udp", false, "探测 UDP 出口（默认探测全部）")
 	fs.SetAnnotation("udp", "group", []string{"probe"})

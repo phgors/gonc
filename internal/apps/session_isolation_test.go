@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
@@ -44,8 +44,8 @@ func TestParallelSessionSettingsIsolation(t *testing.T) {
 		}
 	}
 
-	settingsA := easyp2p.SessionSettingsFromContext(configs[0].ctx)
-	settingsB := easyp2p.SessionSettingsFromContext(configs[1].ctx)
+	settingsA := p2p.SessionSettingsFromContext(configs[0].ctx)
+	settingsB := p2p.SessionSettingsFromContext(configs[1].ctx)
 
 	if len(settingsA.STUNServers) != 1 || settingsA.STUNServers[0] != "stun.a.example" {
 		t.Fatalf("session A STUN list = %v, want [stun.a.example]", settingsA.STUNServers)
@@ -60,7 +60,7 @@ func TestParallelSessionSettingsIsolation(t *testing.T) {
 		t.Fatalf("session B broker list = %v, want [mqtt.b.example]", settingsB.MQTTBrokerServers)
 	}
 	// 会话设置继承库默认旋钮：部分构造不得把默认值零化。
-	defaults := easyp2p.DefaultSessionSettings()
+	defaults := p2p.DefaultSessionSettings()
 	if settingsA.TopicExchange != defaults.TopicExchange ||
 		settingsA.PunchingShortTTL != defaults.PunchingShortTTL ||
 		settingsA.PunchingRandomPortCount != defaults.PunchingRandomPortCount {
@@ -78,7 +78,7 @@ func TestP2PConfigCarriesExplicitSettingsThroughContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP2PConfig: %v", err)
 	}
-	settings := easyp2p.SessionSettingsFromContext(config.ctx)
+	settings := p2p.SessionSettingsFromContext(config.ctx)
 	if len(settings.STUNServers) != 1 || settings.STUNServers[0] != "stun.c.example" {
 		t.Fatalf("settings STUN list = %v, want [stun.c.example]", settings.STUNServers)
 	}

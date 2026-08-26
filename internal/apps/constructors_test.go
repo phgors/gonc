@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 )
 
 // strPtr 便于在表驱动用例里给出非 nil 的清单指针。
@@ -30,7 +30,7 @@ func stunSet(servers []string) map[string]bool {
 }
 
 func TestNewNatCheckConfigDerivations(t *testing.T) {
-	defaultStun := stunSet(easyp2p.DefaultSessionSettings().STUNServers)
+	defaultStun := stunSet(p2p.DefaultSessionSettings().STUNServers)
 	tests := []struct {
 		name  string
 		opts  NatCheckOptions
@@ -169,7 +169,7 @@ func TestNewNatCheckConfigCarriesSettingsInContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNatCheckConfig: %v", err)
 	}
-	settings := easyp2p.SessionSettingsFromContext(config.ctx)
+	settings := p2p.SessionSettingsFromContext(config.ctx)
 	if !reflect.DeepEqual(stunSet(settings.STUNServers), map[string]bool{"stun.a.example": true}) {
 		t.Fatalf("settings STUN list = %v, want [stun.a.example]", settings.STUNServers)
 	}
@@ -631,14 +631,14 @@ func TestNewP2PConfigCarriesSettingsInContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewP2PConfig: %v", err)
 	}
-	settings := easyp2p.SessionSettingsFromContext(config.ctx)
+	settings := p2p.SessionSettingsFromContext(config.ctx)
 	if !reflect.DeepEqual(stunSet(settings.STUNServers), map[string]bool{"stun.a.example": true}) {
 		t.Fatalf("settings STUN list = %v", settings.STUNServers)
 	}
 	if !reflect.DeepEqual(stunSet(settings.MQTTBrokerServers), map[string]bool{"mqtt.a.example": true}) {
 		t.Fatalf("settings broker list = %v", settings.MQTTBrokerServers)
 	}
-	defaults := easyp2p.DefaultSessionSettings()
+	defaults := p2p.DefaultSessionSettings()
 	if settings.TopicExchange != defaults.TopicExchange {
 		t.Fatal("session settings lost library defaults")
 	}

@@ -21,7 +21,7 @@ import (
 
 	"github.com/mdp/qrterminal/v3"
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/netx"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
@@ -75,7 +75,7 @@ type AppNetcatConfig struct {
 	autoP2P              string
 	useMQTTWait          bool
 	useMQTTHello         bool
-	MQTTHelloPayload     easyp2p.HelloPayload
+	MQTTHelloPayload     p2p.HelloPayload
 	useIPv4              bool
 	useIPv6              bool
 	appMuxLinkAgent      bool
@@ -231,8 +231,8 @@ func firstInit(ncconfig *AppNetcatConfig) error {
 
 // p2pSettings 把每会话的服务器列表打包为 P2P 库的会话设置；
 // 其余旋钮继承库默认值，避免部分构造把默认值零化。
-func (ncconfig *AppNetcatConfig) p2pSettings() *easyp2p.SessionSettings {
-	settings := easyp2p.DefaultSessionSettings()
+func (ncconfig *AppNetcatConfig) p2pSettings() *p2p.SessionSettings {
+	settings := p2p.DefaultSessionSettings()
 	settings.MQTTBrokerServers = ncconfig.mqttBrokerServers
 	settings.STUNServers = ncconfig.stunServers
 	return settings
@@ -301,7 +301,7 @@ func configureSecurity(ncconfig *AppNetcatConfig) error {
 func runListenMode(console net.Conn, ncconfig *AppNetcatConfig, network, host, port string) int {
 	if !hasProxyConfig(ncconfig) {
 		if port == "0" {
-			portInt, err := easyp2p.GetFreePort()
+			portInt, err := p2p.GetFreePort()
 			if err != nil {
 				ncconfig.Logger.Printf("Get Free Port: %v\n", err)
 				return 1

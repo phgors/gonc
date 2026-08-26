@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 // 接纳器（acceptor）的进程内特征化测试：信令走回环 hub，呼叫端用
 // MQTTHelloSession 原样驱动（SYN@/ACK@ 协议零改动是本改造的不变量）。

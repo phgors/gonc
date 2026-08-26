@@ -4,9 +4,9 @@
 
 **Blocked by:** 01 — p2p 基座迁移.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `p2p.Listen`/`p2p.Dial`/`Listener.Accept`/`p2p.Conn`（含 tid 等元数据）可用
-- [ ] 黑盒回环测试：Listen 侧 Accept、Dial 侧拨通、双向读写回显（不打进库内部）
-- [ ] `Accept`/`Dial` 返回前完成安全协商，连接可直接读写
-- [ ] 常驻等待语义（长订阅、按 tid 认领、并发流水线）在新门面下保持
+- [x] `p2p.Listen`/`p2p.Dial`/`Listener.Accept`/`p2p.Conn`（含 tid 等元数据）可用
+- [x] 黑盒回环测试：Listen 侧 Accept、Dial 侧拨通、双向读写回显（不打进库内部）
+- [x] `Accept`/`Dial` 返回前完成安全协商，连接可直接读写
+- [x] 常驻等待语义（长订阅、按 tid 认领、并发流水线）在新门面下保持

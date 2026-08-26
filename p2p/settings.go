@@ -1,4 +1,4 @@
-package easyp2p
+package p2p
 
 // 每会话设置：取代原跨包可变全局量（STUN/MQTT 服务器列表、信令主题前缀、
 // 穿透探测旋钮）。设置随 context 进入 P2P 库，未携带处回落默认值；

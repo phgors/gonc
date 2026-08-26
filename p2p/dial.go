@@ -1,0 +1,50 @@
+package p2p
+
+// 拨号（dial）门面：呼叫侧一步拿到协商完毕的连接——会合打招呼（SYN@/
+// ACK@ 交换取 salt）→ 建连尾段（establish：套件决策 → 穿透 → 协商）。
+// 宿主不需要知道会合、打洞与协商的存在。
+
+import (
+	"context"
+	"fmt"
+)
+
+// Dial 发起一次 P2P 会话拨号：ctx 携带取消与超时；cfg 的会话密钥必须与
+// 等待侧一致。套件意向经会合载荷控制段（cs=<suite>）送达等待侧，两侧
+// 协商同一套件。返回的连接已协商完毕，tid 为本次会话的对端标识。
+func Dial(ctx context.Context, cfg Config) (*Conn, error) {
+	cfg, err := cfg.normalized()
+	if err != nil {
+		return nil, err
+	}
+
+	// 注入的信令源供给本次拨号全程（会合入口与穿透主循环共用）；
+	// nil 时由会合函数自建真 MQTT 会话并随返回值移交所有权。
+	var signal SignalingSession
+	ownsSignal := false
+	if cfg.NewSignal != nil {
+		signal, err = cfg.NewSignal(ctx, cfg.LogWriter)
+		if err != nil {
+			return nil, fmt.Errorf("p2p dial: signal source: %w", err)
+		}
+		ownsSignal = true
+	}
+
+	helloPayload := HelloPayload{Control: []string{"cs=" + cfg.CipherSuite}}
+	tid, session, err := MQTTHelloSession(ctx, cfg.SessionKey, cfg.LocalIP, helloPayload, dialRendezvousTimeout, cfg.LogWriter, signal)
+	if err != nil {
+		if ownsSignal {
+			signal.Close()
+		}
+		return nil, fmt.Errorf("p2p dial: rendezvous: %w", err)
+	}
+	// 会合返回的会话（注入同体或自建新会话）随拨号结束关闭——
+	// 自建形态的所有权由会合函数移交到本函数，不得泄漏。
+	defer session.Close()
+
+	nconn, err := establish(ctx, cfg, tid, true, session)
+	if err != nil {
+		return nil, fmt.Errorf("p2p dial: %w", err)
+	}
+	return &Conn{Conn: nconn, tid: cleanTid(tid)}, nil
+}

@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
@@ -112,7 +112,7 @@ type P2PSessionOptions struct {
 	LocalBindIP    string
 	WaitRendezvous bool // mqtt-wait 会合形态（等待侧，经接纳器）
 	SendHello      bool // mqtt-hello 会合形态（呼叫侧）
-	HelloPayload   easyp2p.HelloPayload
+	HelloPayload   p2p.HelloPayload
 	PlainTransport bool
 	ShadowStream   bool
 	KeepOpen       bool
@@ -129,7 +129,7 @@ type P2PSessionOptions struct {
 	// NewSignal 信令源供给（测试注入回环 adapter 即可进程内驱动全链）：
 	// 呼叫侧每次拨号尝试供给一个会话（随尝试关闭）；等待侧供接纳器初次
 	// 建立与断线重建。nil 时各自走生产行为自建真 MQTT 会话。
-	NewSignal func(ctx context.Context, logWriter io.Writer) (easyp2p.SignalingSession, error)
+	NewSignal func(ctx context.Context, logWriter io.Writer) (p2p.SignalingSession, error)
 
 	// HandleConnection 把协商连接交付宿主应用层（内置应用/stdio）。
 	HandleConnection func(console net.Conn, nconn *secure.NegotiatedConn, statsIn, statsOut *termout.ProgressStats) int
@@ -279,19 +279,19 @@ type waitAdmission struct {
 // （裸 --wait）首个接纳后停止接纳、由调用方同步服务即返。
 //
 // 上游: runP2PSession（WaitRendezvous 分派）
-// 下游: easyp2p.StartWaitAcceptor → dialP2PFromSalt → HandleConnection
+// 下游: p2p.StartWaitAcceptor → dialP2PFromSalt → HandleConnection
 // 不变量: 超限/失败的接入由呼叫端会合超时与重试兜底，本侧不排队
 func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, statsOut *termout.ProgressStats) int {
 	opts.reportStatus("", "wait", opts.Network, "", "")
 	resultCh := make(chan waitAdmission, 1)
-	acc, err := easyp2p.StartWaitAcceptor(opts.Ctx, easyp2p.WaitAcceptorConfig{
+	acc, err := p2p.StartWaitAcceptor(opts.Ctx, p2p.WaitAcceptorConfig{
 		SessionUID:      opts.SessionKey,
 		LocalIP:         opts.LocalBindIP,
 		LogWriter:       opts.LogWriter,
 		MaxInFlight:     opts.MaxAdmissions,
 		SingleAdmission: !opts.KeepOpen,
 		NewSignal:       opts.NewSignal,
-		PeerDial: func(ctx context.Context, tid string, signal easyp2p.SignalingSession) {
+		PeerDial: func(ctx context.Context, tid string, signal p2p.SignalingSession) {
 			if opts.EnterAdmission != nil {
 				opts.EnterAdmission()
 			}
@@ -302,11 +302,11 @@ func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, 
 			}()
 			// 每对端一行生命周期：前缀 tid 短形（地址交换前的可读锚点），
 			// 建连后由尾段的 "Connected to: <addr>" 接续（tid → 地址切换）。
-			opts.Logger.Printf("Admitting peer %s…\n", easyp2p.ShortTid(tid))
+			opts.Logger.Printf("Admitting peer %s…\n", p2p.ShortTid(tid))
 			nconn, err := dialP2PFromSalt(ctx, opts, tid, true, signal, newP2PReportSessionID())
 			if err != nil {
 				if opts.Ctx.Err() == nil {
-					opts.Logger.Printf("Peer %s admission failed: %v\n", easyp2p.ShortTid(tid), err)
+					opts.Logger.Printf("Peer %s admission failed: %v\n", p2p.ShortTid(tid), err)
 				}
 				if !opts.KeepOpen {
 					resultCh <- waitAdmission{err: err}
@@ -349,10 +349,10 @@ func runWaitAcceptorSession(console net.Conn, opts *P2PSessionOptions, statsIn, 
 
 // ensureSignalingReady 呼叫侧的会合准备（mqtt-hello 打招呼），返回本轮
 // salt（用于派生单对 topic）与信令会话；等待侧不经此（走接纳器）。
-func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (string, easyp2p.SignalingSession, error) {
+func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (string, p2p.SignalingSession, error) {
 	var err error
 	var salt string
-	var signal easyp2p.SignalingSession
+	var signal p2p.SignalingSession
 
 	// 注入的信令源（如回环 hub adapter）：供给本次拨号尝试全程使用，
 	// 会合入口与穿透主循环共用（nil 注入 = 生产行为自建真 MQTT）。
@@ -365,7 +365,7 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 
 	if opts.SendHello {
 		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-		salt, signal, err = easyp2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter, signal)
+		salt, signal, err = p2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter, signal)
 		if err != nil {
 			return "", nil, fmt.Errorf("mqtt-hello: %v", err)
 		}
@@ -383,7 +383,7 @@ func reportP2PDialError(opts *P2PSessionOptions, reportSessionID string, err err
 // 等待侧不经此（接纳器的流水线直接调 dialP2PFromSalt）。
 //
 // 上游: runP2PSession（呼叫侧 keep-open/单发）
-// 下游: easyp2p.MQTTHelloSession → dialP2PFromSalt
+// 下游: p2p.MQTTHelloSession → dialP2PFromSalt
 // 不变量: 本轮信令会话随拨号结束关闭
 func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 	reportSessionID := newP2PReportSessionID()
@@ -405,7 +405,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 // 值）与等待侧（接纳器认领的 tid，salt 携带对端 hello 载荷）共用。
 //
 // 上游: dialP2P（呼叫侧）· runWaitAcceptorSession 的 PeerDial（等待侧）
-// 下游: easyp2p.Easy_P2P_MPWithOptions → p2pSecureNegotiation →
+// 下游: p2p.Easy_P2P_MPWithOptions → p2pSecureNegotiation →
 //
 //	secure.DoNegotiationContext
 //
@@ -413,7 +413,7 @@ func dialP2P(opts *P2PSessionOptions) (*secure.NegotiatedConn, error) {
 //
 //	本函数不关闭；成功返回的连接已叠加密码层、挂好断开上报；失败或穿透
 //	成功后未选用的中继连接必须关闭
-func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt string, saltCarriesPayload bool, signal easyp2p.SignalingSession, reportSessionID string) (*secure.NegotiatedConn, error) {
+func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt string, saltCarriesPayload bool, signal p2p.SignalingSession, reportSessionID string) (*secure.NegotiatedConn, error) {
 	cipherSuite := ""
 	if opts.PlainTransport {
 		cipherSuite = "plain"
@@ -424,7 +424,7 @@ func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt str
 	}
 	if saltCarriesPayload {
 		// 等待侧：tid 兼作对端 hello 载荷（控制段携带 cs 意图）。
-		helloPayload := easyp2p.HelloPayloadFromString(topicSalt)
+		helloPayload := p2p.HelloPayloadFromString(topicSalt)
 		if cs, ok := helloPayload.GetControlValue("cs"); ok {
 			switch cs {
 			case "ss", "tls", "plain":
@@ -437,13 +437,13 @@ func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt str
 
 	// ─── 经信令交换地址后的 NAT 穿透（STUN/中继回退）───
 	opts.reportStatus(reportSessionID, "connecting", opts.Network, "", "")
-	var relayConn *easyp2p.RelayPacketConn
+	var relayConn *p2p.RelayPacketConn
 	socks5UDPClient, err := CreateSocks5UDPClient(opts.RelayConfig)
 	if err != nil {
 		opts.reportStatus(reportSessionID, fmt.Sprintf("error: socks5: %v", err), opts.Network, "", "")
 		return nil, fmt.Errorf("prepare socks5 UDP client failed: %v", err)
 	} else if socks5UDPClient != nil {
-		relayConn = &easyp2p.RelayPacketConn{
+		relayConn = &p2p.RelayPacketConn{
 			PacketConn: socks5UDPClient,
 		}
 		if opts.FallbackRelay {
@@ -452,12 +452,12 @@ func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt str
 	}
 
 	// sessionKey+topicSalt 组成仅与对端共享的 MQTT topic。
-	p2pOptions := easyp2p.EasyP2PMPOptions{}
+	p2pOptions := p2p.EasyP2PMPOptions{}
 	p2pOptions.Bind = opts.LocalBind
 	p2pOptions.RelayConn = relayConn
 	p2pOptions.LogWriter = opts.LogWriter
 	p2pOptions.Signal = signal
-	connInfo, err := easyp2p.Easy_P2P_MPWithOptions(
+	connInfo, err := p2p.Easy_P2P_MPWithOptions(
 		ctx,
 		opts.Network,
 		opts.SessionKey+topicSalt,
@@ -509,7 +509,7 @@ func dialP2PFromSalt(ctx context.Context, opts *P2PSessionOptions, topicSalt str
 // p2pSecureNegotiation 按决策好的密码套件在穿透连接上叠加安全协商层：
 // 套件意图在此组装、经 secure.NegotiationIntent.ApplyTo 落地（矩阵唯一
 // 来源在 secure 侧）；ss/tls 套件在 UDP 上恒叠 KCP，plain 沿用构造期决策。
-func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *easyp2p.P2PConnInfo, cipherSuite string) (*secure.NegotiatedConn, error) {
+func p2pSecureNegotiation(opts *P2PSessionOptions, connInfo *p2p.P2PConnInfo, cipherSuite string) (*secure.NegotiatedConn, error) {
 	conn := connInfo.Conns[0]
 	config := *opts.NegotiationCfg
 	isUDP := strings.HasPrefix(conn.LocalAddr().Network(), "udp")

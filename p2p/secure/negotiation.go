@@ -186,7 +186,7 @@ func (nconn *NegotiatedConn) SetWriteDeadline(t time.Time) error {
 // 时底层传输的 PacketConnWrapper/BoundUDPConn/保活包装不重复叠加，新层
 // 直接栈在其上。
 //
-// 上游: easyp2p.p2pSecureNegotiation（P2P 协商）与独立监听/拨号形态
+// 上游: p2p.p2pSecureNegotiation（P2P 协商）与独立监听/拨号形态
 // 下游: doTLS / doDTLS / newSecureStreamConn·NewSecurePacketConn（ss/dss）→
 //
 //	doKCP / netx.BoundUDPConn / netx.FramedConn

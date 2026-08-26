@@ -12,7 +12,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/threatexpert/gonc/v3/internal/easyp2p"
+	"github.com/threatexpert/gonc/v3/p2p"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
@@ -31,8 +31,8 @@ func newSessionConfig(logWriter io.Writer) *AppNetcatConfig {
 		ctx:              context.Background(),
 		runtime:          &sessionRuntime{},
 		tlsECCertEnabled: true,
-		stunSrv:          strings.Join(easyp2p.DefaultSessionSettings().STUNServers, ","),
-		mqttServers:      strings.Join(easyp2p.DefaultSessionSettings().MQTTBrokerServers, ","),
+		stunSrv:          strings.Join(p2p.DefaultSessionSettings().STUNServers, ","),
+		mqttServers:      strings.Join(p2p.DefaultSessionSettings().MQTTBrokerServers, ","),
 		verbose:          true,
 	}
 }
@@ -99,7 +99,7 @@ func finalizeSession(config *AppNetcatConfig) error {
 	if err != nil {
 		return err
 	}
-	config.ctx = easyp2p.WithSessionSettings(config.ctx, config.p2pSettings())
+	config.ctx = p2p.WithSessionSettings(config.ctx, config.p2pSettings())
 	return nil
 }
 
