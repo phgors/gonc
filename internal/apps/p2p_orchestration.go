@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/p2p/secure"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 

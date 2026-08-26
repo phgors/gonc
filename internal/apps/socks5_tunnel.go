@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/p2p/netx"
+	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
 // SOCKS5 隧道数据面：本地入口（ServeProxyOnTunnel，SOCKS5/HTTP 双协议）

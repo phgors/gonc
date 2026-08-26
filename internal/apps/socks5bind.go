@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/p2p/netx"
 )
 
 // SOCKS5 BIND 监听池：共享监听器（SharedListener）与全局管理器——同一

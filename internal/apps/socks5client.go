@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
-	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/p2p/netx"
+	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
 // SOCKS5 客户端：完整客户端协议（DialTimeout/BIND 反向/UDP ASSOCIATE

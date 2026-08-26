@@ -21,7 +21,7 @@ import (
 
 	"github.com/threatexpert/gonc/v3/internal/acl"
 	"github.com/threatexpert/gonc/v3/internal/easyp2p"
-	"github.com/threatexpert/gonc/v3/internal/secure"
+	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
 // writeAppsTempACL 写入临时 ACL 配置文件并加载。

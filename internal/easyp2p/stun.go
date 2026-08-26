@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/pion/stun/v3"
-	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/p2p/netx"
 	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 

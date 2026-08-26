@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/threatexpert/gonc/v3/internal/netx"
+	"github.com/threatexpert/gonc/v3/p2p/netx"
 )
 
 // ── SOCKS5 UDP 编解码单一来源的方言钉死测试 ─────────────────────────
