@@ -26,9 +26,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threatexpert/gonc/v3/internal/termout"
 	"github.com/threatexpert/gonc/v3/p2p/netx"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 // defaultPunchingShortTTL 是 UDP 打洞短 TTL 探测包的默认跳数上限
@@ -2255,11 +2255,19 @@ func HelloPayloadFromString(topicSalt string) HelloPayload {
 // MQTT 会话，失败即关、成功随返回值移交调用方；非 nil 时归调用方所有，
 // 本函数无论成败都不关闭。
 //
-// 上游: apps/p2p_orchestration.go · ensureSignalingReady（会合编排）
+// 上游: apps/p2p_orchestration.go · ensureSignalingReady（会合编排）·
+//
+//	p2p.Dial（拨号门面）
+//
+// salt 是会合主题派生输入（空串取 DefaultSalt，两侧一致才会合）。
+//
 // 下游: mQTT_SecureExchangeWithSession
 // 不变量: 返回的信令会话保持打开；自建会话在任一失败路径必须关闭
-func MQTTHelloSession(ctx context.Context, sessionUid, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer, signal SignalingSession) (string, SignalingSession, error) {
-	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", sessionUid)
+func MQTTHelloSession(ctx context.Context, sessionUid, salt, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer, signal SignalingSession) (string, SignalingSession, error) {
+	if salt == "" {
+		salt = DefaultSalt
+	}
+	uid := deriveKeyForTopic(salt, sessionUid)
 	topicSalt := "nat-exchange-wait/" + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
 	logger := termout.NewLog(logWriter, "[MQTT] ")

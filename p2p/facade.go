@@ -5,11 +5,24 @@ package p2p
 // 接纳对端，拨号方（p2p.Dial）主动发起会合与穿透。两侧返回前均已完成
 // 安全协商，连接对象（Conn）内嵌 net.Conn 并携带对端标识（tid）元数据。
 // 术语与裁决见 CONTEXT.md（监听/拨号）与 docs/adr/0014。
+//
+// # 派生算法（固定，不随配置变化）
+//
+// 会话密钥与 salt 只作输入，派生算法固定如下：
+//
+//   - 会合主题 id：SHA256(salt || MD5(会话密钥)) 前 16 位 hex
+//     （deriveKeyForTopic），前缀 "nat-exchange-wait/"，等待主题与地址
+//     交换主题均由它派生；
+//   - 打洞载荷指纹：SHA256("gonc-p2p-payload" || MD5(会话密钥)) 前 8 字节
+//     （deriveKeyForPayload），打洞包识别依据；
+//   - 信令信道加密钥：SHA256("nc-p2p-tool" || salt || 会话密钥) 32 字节
+//     （deriveKey），非密钥协商用途。
+//
+// 两侧使用相同（密钥, salt）输入即得相同派生结果；不开放自定义派生函数。
 
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,31 +32,41 @@ import (
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
-// errEmptySessionKey 会话密钥为空（密钥是身份凭证与主题派生原料，必填）。
-var errEmptySessionKey = errors.New("p2p: session key is required")
+// DefaultSessionKey 零配置时的默认会话密钥：公开约定值，仅保证零值
+// Options 可用（体验/测试形态）；生产部署必须以 Options.SessionKey
+// 覆盖——公开密钥意味着任何知道它的人都能加入会话。
+const DefaultSessionKey = "gonc"
 
-// errUnsupportedCipherSuite 不认识的密码套件意向（拼错必须报错而非静默
-// 落入默认套件）。
-func errUnsupportedCipherSuite(suite string) error {
-	return fmt.Errorf("p2p: unsupported cipher suite: %s", suite)
-}
+// DefaultSalt 会合主题派生的默认 salt 输入（派生算法固定，见包文档）。
+const DefaultSalt = "mqtt-topic-gonc-wait"
 
-// Config 门面配置（Listen 与 Dial 共用）。零值即可用：网络默认 tcp、
-// 密码套件默认 tls；SessionKey 为必填的会话密钥（空串时 Listen/Dial
-// 直接报错——密钥是身份凭证与信令主题派生的原料）。
-type Config struct {
+// defaultMaxInFlight 默认并发接纳上限（宁少勿多，超限丢弃由呼叫端重试
+// 兜底；裁决见 ADR 0013/0014）。
+const defaultMaxInFlight = 16
+
+// Options 门面配置（Listen 与 Dial 共用）。零值即可用：网络默认 tcp、
+// 密钥/salt/套件/并发上限各有默认（见各字段与 TestOptionsDefaults）；
+// 特殊场景逐项覆盖。
+type Options struct {
 	// Network 传输网络："tcp" 或 "udp"。空串取 "tcp"。
 	Network string
-	// SessionKey 会话密钥：双方共知的口令，兼作 PSK 与信令主题派生原料。
+	// SessionKey 会话密钥：双方共知的口令，兼作 PSK 与派生输入。空串取
+	// DefaultSessionKey（公开值，生产必须覆盖）。
 	SessionKey string
+	// Salt 会合主题派生的 salt 输入（非加密盐）。空串取 DefaultSalt；
+	// 派生算法固定并文档化（见包文档），两侧须一致才能会合。
+	Salt string
 	// LocalBind 本地绑定地址（host:port，可空）。空串由执行器自选。
 	LocalBind string
 	// LocalIP 连信令 broker 的源地址（ip-only，可空）。
 	LocalIP string
-	// CipherSuite 密码套件意向："tls"（默认）或 "ss"；经会合载荷的控制段
-	// 送达等待侧，两侧协商同一套件。拨号侧空串取 "tls"。
+	// CipherSuite 密码套件意向："tls"（默认）、"ss" 或 "plain"；经会合
+	// 载荷的控制段（cs=<suite>）送达等待侧，两侧协商同一套件。
 	CipherSuite string
-	// MaxInFlight 等待侧同时接纳的对端数上限（<=0 取 16）。仅 Listen 消费。
+	// NegotiationCfg 协商配置快照（TLS/DTLS/KCP 等旋钮，tls/plain 套件
+	// 消费其证书与构造期决策）。nil 取 secure.NewNegotiationConfig。
+	NegotiationCfg *secure.NegotiationConfig
+	// MaxInFlight 等待侧同时接纳的对端数上限。<=0 取 16。仅 Listen 消费。
 	MaxInFlight int
 	// LogWriter 接收诊断日志。nil 归一为 io.Discard。
 	LogWriter io.Writer
@@ -51,28 +74,53 @@ type Config struct {
 	// 测试注入回环 hub 的 NewSession 即可进程内驱动全链。两侧各自按需
 	// 调用（等待侧接纳器初次与断线重建，拨号侧每次拨号一次）。
 	NewSignal func(ctx context.Context, logWriter io.Writer) (SignalingSession, error)
+
+	// OnListenReady 监听就绪（接纳器建好会合信令会话、进入常驻等待）。
+	// 仅 Listen 触发；nil 不触发。
+	OnListenReady func()
+	// OnAdmit 等待侧认领一个对端、接纳流水线开跑。仅 Listen 触发。
+	OnAdmit func(tid string)
+	// OnAdmitDone 等待侧一条接纳流水线收尾（err 为该对端建连结果）。
+	// 仅 Listen 触发；nil 不触发。
+	OnAdmitDone func(tid string, err error)
+	// OnPeerConnected 一条连接协商完毕、即将交付（Listen 在 Accept
+	// 交付前、Dial 在返回前触发）。nil 不触发。
+	OnPeerConnected func(conn *Conn)
 }
 
-// normalized 补齐零值默认（网络、套件、日志）并校验会话密钥非空。
-func (cfg Config) normalized() (Config, error) {
-	if cfg.SessionKey == "" {
-		return cfg, errEmptySessionKey
+// normalized 补齐零值默认（网络、密钥、salt、套件、并发上限、日志）并
+// 校验套件名合法。
+func (opts Options) normalized() (Options, error) {
+	if opts.SessionKey == "" {
+		opts.SessionKey = DefaultSessionKey
 	}
-	if cfg.Network == "" {
-		cfg.Network = "tcp"
+	if opts.Salt == "" {
+		opts.Salt = DefaultSalt
 	}
-	if cfg.CipherSuite == "" {
-		cfg.CipherSuite = "tls"
+	if opts.Network == "" {
+		opts.Network = "tcp"
 	}
-	switch cfg.CipherSuite {
-	case "tls", "ss":
+	if opts.CipherSuite == "" {
+		opts.CipherSuite = "tls"
+	}
+	switch opts.CipherSuite {
+	case "tls", "ss", "plain":
 	default:
-		return cfg, errUnsupportedCipherSuite(cfg.CipherSuite)
+		return opts, errUnsupportedCipherSuite(opts.CipherSuite)
 	}
-	if cfg.LogWriter == nil {
-		cfg.LogWriter = io.Discard
+	if opts.MaxInFlight <= 0 {
+		opts.MaxInFlight = defaultMaxInFlight
 	}
-	return cfg, nil
+	if opts.LogWriter == nil {
+		opts.LogWriter = io.Discard
+	}
+	return opts, nil
+}
+
+// errUnsupportedCipherSuite 返回携不认识的密码套件意向的错误（拼错必须
+// 报错而非静默落入默认套件）。
+func errUnsupportedCipherSuite(suite string) error {
+	return fmt.Errorf("p2p: unsupported cipher suite: %s", suite)
 }
 
 // Conn 协商完毕的 P2P 会话连接：内嵌 net.Conn（可直接读写），并携带
@@ -87,6 +135,9 @@ type Conn struct {
 // 标识）。监听侧与拨号侧同一条会话返回相同 tid。
 func (c *Conn) Tid() string { return c.tid }
 
+// ShortTid 取 tid 可读短形（前 6 字符）供日志与进度前缀使用。
+func (c *Conn) ShortTid() string { return ShortTid(c.tid) }
+
 // cleanTid 从会合 tid（随机 salt + hello 载荷串）剥离载荷段，取纯随机
 // 标识：截断到首个 ";"（控制段）或 "|"（应用段）之前——随机串本身由
 // 字母数字构成，不含这两个分隔符。
@@ -99,16 +150,13 @@ func cleanTid(tid string) string {
 	return tid
 }
 
-// ShortTid 取 tid 可读短形（前 6 字符）供日志与进度前缀使用。
-func (c *Conn) ShortTid() string { return ShortTid(c.tid) }
-
 // dialRendezvousTimeout 会合（SYN@/ACK@ 交换）的单轮超时。
 const dialRendezvousTimeout = 15 * time.Second
 
 // establish 在已知 salt 与信令会话上完成建连尾段：套件决策（等待侧从
 // tid 携带的控制段读取对端意向）→ 打洞执行器 → 安全协商。
 //
-// 上游: Dial（拨号侧）· Listener 的 PeerDial（等待侧）
+// 上游: Dial（拨号侧）· Listener 的 admitPeer（等待侧）
 // 下游: Easy_P2P_MPWithOptions → secure.NegotiationIntent.ApplyTo →
 //
 //	secure.DoNegotiationContext
@@ -116,14 +164,14 @@ const dialRendezvousTimeout = 15 * time.Second
 // 不变量: signal 归调用方所有（拨号侧随拨号关闭/等待侧为接纳器共享会话），
 //
 //	本函数不关闭；成功返回的连接已叠加密码层
-func establish(ctx context.Context, cfg Config, topicSalt string, saltCarriesPayload bool, signal SignalingSession) (*secure.NegotiatedConn, error) {
-	cipherSuite := cfg.CipherSuite
+func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesPayload bool, signal SignalingSession) (*secure.NegotiatedConn, error) {
+	cipherSuite := opts.CipherSuite
 	if saltCarriesPayload {
 		// 等待侧/拨号侧共用：tid 兼作 hello 载荷（控制段携带 cs 意图）。
 		helloPayload := HelloPayloadFromString(topicSalt)
 		if cs, ok := helloPayload.GetControlValue("cs"); ok {
 			switch cs {
-			case "ss", "tls":
+			case "ss", "tls", "plain":
 				cipherSuite = cs
 			default:
 				return nil, errUnsupportedCipherSuite(cs)
@@ -131,21 +179,22 @@ func establish(ctx context.Context, cfg Config, topicSalt string, saltCarriesPay
 		}
 	}
 
-	connInfo, err := Easy_P2P_MPWithOptions(ctx, cfg.Network, cfg.SessionKey+topicSalt, EasyP2PMPOptions{
-		Bind:      cfg.LocalBind,
-		LogWriter: cfg.LogWriter,
+	connInfo, err := Easy_P2P_MPWithOptions(ctx, opts.Network, opts.SessionKey+topicSalt, EasyP2PMPOptions{
+		Bind:      opts.LocalBind,
+		LogWriter: opts.LogWriter,
 		Signal:    signal,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return negotiate(ctx, cfg, connInfo, cipherSuite)
+	return negotiate(ctx, opts, connInfo, cipherSuite)
 }
 
 // negotiate 按决策好的密码套件在穿透连接上叠加安全协商层：套件意图在此
 // 组装、经 secure.NegotiationIntent.ApplyTo 落地（矩阵唯一来源在 secure
 // 侧）。tls 走 PSK + 会话密钥派生的 ECDSA 证书（双端确定性派生互验），
-// ss 走 ECDHE（密钥由信令交换派生）；UDP 承载恒叠 KCP。
+// ss 走 ECDHE（密钥由信令交换派生），plain 沿用协商快照的构造期决策；
+// UDP 承载恒叠 KCP。
 //
 // 上游: establish（建连尾段）
 // 下游: secure.GenerateECDSACertificate · NegotiationIntent.ApplyTo ·
@@ -154,10 +203,13 @@ func establish(ctx context.Context, cfg Config, topicSalt string, saltCarriesPay
 //
 // 不变量: 角色以执行器的 IsClient 决策为准（非 Listen/Dial 侧位）；
 //
-//	协商完成前连接不可用
-func negotiate(ctx context.Context, cfg Config, connInfo *P2PConnInfo, cipherSuite string) (*secure.NegotiatedConn, error) {
+//	协商完成前连接不可用；协商快照逐会话拷贝、互不渗透
+func negotiate(ctx context.Context, opts Options, connInfo *P2PConnInfo, cipherSuite string) (*secure.NegotiatedConn, error) {
 	conn := connInfo.Conns[0]
 	config := secure.NewNegotiationConfig()
+	if opts.NegotiationCfg != nil {
+		*config = *opts.NegotiationCfg
+	}
 	isUDP := false
 	if conn.LocalAddr() != nil {
 		isUDP = isUDPNetwork(conn.LocalAddr().Network())
@@ -168,20 +220,29 @@ func negotiate(ctx context.Context, cfg Config, connInfo *P2PConnInfo, cipherSui
 	intent.IsUDP = isUDP
 	switch cipherSuite {
 	case "tls":
-		cert, err := secure.GenerateECDSACertificate("", cfg.SessionKey)
-		if err != nil {
-			return nil, err
+		if len(config.Certs) == 0 {
+			cert, err := secure.GenerateECDSACertificate("", opts.SessionKey)
+			if err != nil {
+				return nil, err
+			}
+			config.Certs = []tls.Certificate{*cert}
 		}
-		config.Certs = []tls.Certificate{*cert}
 		intent.UseTLS = true
 		intent.TLSLayer = "tls13"
 		intent.KCP = isUDP
 		intent.KeyType = "PSK"
-		intent.Key = cfg.SessionKey
+		intent.Key = opts.SessionKey
 	case "ss":
 		intent.KCP = isUDP
 		intent.KeyType = "ECDHE"
 		intent.Key = string(connInfo.SharedKey[:])
+	case "plain":
+		// plain 沿用协商快照的构造期决策：TLS 开关与密钥材料以快照
+		// 字段为准，KCP 取快照旗标。
+		intent.UseTLS = strings.HasPrefix(config.SecureLayer, "tls")
+		intent.KCP = config.KcpWithUDP
+		intent.KeyType = config.KeyType
+		intent.Key = config.Key
 	default:
 		return nil, errUnsupportedCipherSuite(cipherSuite)
 	}

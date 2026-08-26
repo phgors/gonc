@@ -85,7 +85,7 @@ func startFakeSTUNResponder(t *testing.T) (tcpAddr, udpAddr string) {
 }
 
 // newLoopbackFacadeCfg 组装一份回环驱动的门面配置（假 STUN + 回环信令）。
-func newLoopbackFacadeCfg(t *testing.T, sessionKey string) (context.Context, p2p.Config) {
+func newLoopbackFacadeCfg(t *testing.T, sessionKey string) (context.Context, p2p.Options) {
 	t.Helper()
 	stunTCP, stunUDP := startFakeSTUNResponder(t)
 	settings := p2p.DefaultSessionSettings()
@@ -98,7 +98,7 @@ func newLoopbackFacadeCfg(t *testing.T, sessionKey string) (context.Context, p2p
 	newSignal := func(ctx context.Context, logWriter io.Writer) (p2p.SignalingSession, error) {
 		return hub.NewSession(ctx, io.Discard)
 	}
-	return ctx, p2p.Config{
+	return ctx, p2p.Options{
 		Network:    "tcp",
 		SessionKey: sessionKey,
 		LogWriter:  io.Discard,
@@ -121,8 +121,8 @@ func TestListenDialEchoOverLoopbackSignal(t *testing.T) {
 
 	// 等待侧：每条接入连接做「读一行 → 回显一行」。
 	type serverResult struct {
-		tid  string
-		err  error
+		tid string
+		err error
 	}
 	served := make(chan serverResult, 2)
 	go func() {

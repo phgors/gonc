@@ -68,7 +68,7 @@ func helloOnce(t *testing.T, hub *LoopbackSignalHub, timeout time.Duration) (tid
 		return "", serr
 	}
 	defer signal.Close()
-	tid, _, err = MQTTHelloSession(ctx, "acceptor-characterization", "", HelloPayload{}, timeout, io.Discard, signal)
+	tid, _, err = MQTTHelloSession(ctx, "acceptor-characterization", "", "", HelloPayload{}, timeout, io.Discard, signal)
 	return tid, err
 }
 
@@ -175,12 +175,14 @@ func TestWaitAcceptorSingleAdmission(t *testing.T) {
 	ctx := context.Background()
 	rec := &acRecorder{}
 	a, err := StartWaitAcceptor(ctx, WaitAcceptorConfig{
-		SessionUID:       "acceptor-characterization",
-		LogWriter:        io.Discard,
-		MaxInFlight:      2,
-		SingleAdmission:  true,
-		NewSignal:        func(ctx context.Context, w io.Writer) (SignalingSession, error) { return hub.NewSession(ctx, io.Discard) },
-		PeerDial:         rec.dial,
+		SessionUID:      "acceptor-characterization",
+		LogWriter:       io.Discard,
+		MaxInFlight:     2,
+		SingleAdmission: true,
+		NewSignal: func(ctx context.Context, w io.Writer) (SignalingSession, error) {
+			return hub.NewSession(ctx, io.Discard)
+		},
+		PeerDial: rec.dial,
 	})
 	if err != nil {
 		t.Fatalf("StartWaitAcceptor: %v", err)

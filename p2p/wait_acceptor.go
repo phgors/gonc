@@ -35,6 +35,7 @@ const (
 // WaitAcceptorConfig 接纳器的全部输入。
 type WaitAcceptorConfig struct {
 	SessionUID string // 会话密钥（wait 主题与信令加密的派生原料）
+	Salt       string // 会合主题派生的 salt 输入（空串取 DefaultSalt，与呼叫侧一致才会合）
 	LocalIP    string // 连 MQTT broker 的源地址（ip-only，可空）
 	LogWriter  io.Writer
 	// MaxInFlight 同时在飞的接纳流水线上限（<=0 取 16）；超限的 SYN 直接
@@ -69,9 +70,9 @@ type WaitAcceptor struct {
 
 	pipes sync.WaitGroup // 在飞流水线（含 ACK 重发）追踪，关停顺序的依据
 
-	mu        sync.Mutex
-	seen      map[string]time.Time // tid → 最近认领时刻（TTL 去重，含已完成）
-	inFlight  int                  // 在飞流水线计数（<= MaxInFlight）
+	mu       sync.Mutex
+	seen     map[string]time.Time // tid → 最近认领时刻（TTL 去重，含已完成）
+	inFlight int                  // 在飞流水线计数（<= MaxInFlight）
 }
 
 // StartWaitAcceptor 构造并启动接纳器：建首份信令会话后 accept 循环入飞。
@@ -83,6 +84,9 @@ func StartWaitAcceptor(ctx context.Context, cfg WaitAcceptorConfig) (*WaitAccept
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
+	if cfg.Salt == "" {
+		cfg.Salt = DefaultSalt
+	}
 	actx, cancel := context.WithCancel(ctx)
 	a := &WaitAcceptor{
 		cfg:    cfg,
@@ -93,7 +97,7 @@ func StartWaitAcceptor(ctx context.Context, cfg WaitAcceptorConfig) (*WaitAccept
 		seen:   make(map[string]time.Time),
 	}
 
-	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", cfg.SessionUID)
+	uid := deriveKeyForTopic(cfg.Salt, cfg.SessionUID)
 	a.topicSalt = "nat-exchange-wait/" + uid
 
 	signal, err := a.newSignalSession()

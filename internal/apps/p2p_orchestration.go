@@ -365,7 +365,7 @@ func ensureSignalingReady(opts *P2PSessionOptions, reportSessionID string) (stri
 
 	if opts.SendHello {
 		opts.reportStatus(reportSessionID, "wait", opts.Network, "", "")
-		salt, signal, err = p2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter, signal)
+		salt, signal, err = p2p.MQTTHelloSession(opts.Ctx, opts.SessionKey, p2p.DefaultSalt, opts.LocalBindIP, opts.HelloPayload, 15*time.Second, opts.LogWriter, signal)
 		if err != nil {
 			return "", nil, fmt.Errorf("mqtt-hello: %v", err)
 		}
