@@ -60,4 +60,5 @@ nav:
       - p2p（含链路隧道）: guide/p2p.md
       - socks5 server/client: guide/socks5.md
       - nat-check: guide/nat-check.md
+  - p2p 库开发文档: p2p-library.md
   - v3 迁移指南: migrate-v3.md
