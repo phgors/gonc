@@ -10,22 +10,23 @@ import (
 )
 
 // Dial 发起一次 P2P 会话拨号：ctx 携带取消与超时；opts 的会话密钥与
-// salt 必须与等待侧一致（零值默认亦一致）。套件意向经会合载荷控制段
-// （cs=<suite>）送达等待侧，两侧协商同一套件。返回的连接已协商完毕，
-// tid 为本次会话的对端标识；连接事件触发 Options.OnPeerConnected
-// （nil 不触发）后返回。
+// salt 必填（缺失即 ErrMissingSessionKey/ErrMissingSalt）、WaitTopicPrefix
+// 须与等待侧一致才会合。套件意向经会合载荷控制段（cs=<suite>）送达
+// 等待侧，两侧协商同一套件。返回的连接已协商完毕，tid 为本次会话的
+// 对端标识；连接事件触发 Options.OnPeerConnected（nil 不触发）后返回。
 func Dial(ctx context.Context, opts Options) (*Conn, error) {
 	opts, err := opts.normalized()
 	if err != nil {
 		return nil, err
 	}
+	logWriter := opts.Logger.Writer()
 
 	// 注入的信令源供给本次拨号全程（会合入口与穿透主循环共用）；
 	// nil 时由会合函数自建真 MQTT 会话并随返回值移交所有权。
 	var signal SignalingSession
 	ownsSignal := false
 	if opts.NewSignal != nil {
-		signal, err = opts.NewSignal(ctx, opts.LogWriter)
+		signal, err = opts.NewSignal(ctx, logWriter)
 		if err != nil {
 			return nil, fmt.Errorf("p2p dial: signal source: %w", err)
 		}
@@ -33,7 +34,7 @@ func Dial(ctx context.Context, opts Options) (*Conn, error) {
 	}
 
 	helloPayload := HelloPayload{Control: []string{"cs=" + opts.CipherSuite}}
-	tid, session, err := MQTTHelloSession(ctx, opts.SessionKey, opts.Salt, opts.LocalIP, helloPayload, dialRendezvousTimeout, opts.LogWriter, signal)
+	tid, session, err := mqttHelloSession(ctx, opts.SessionKey, opts.Salt, opts.WaitTopicPrefix, opts.LocalIP, helloPayload, dialRendezvousTimeout, logWriter, signal)
 	if err != nil {
 		if ownsSignal {
 			signal.Close()

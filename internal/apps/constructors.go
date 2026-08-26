@@ -31,8 +31,8 @@ func newSessionConfig(logWriter io.Writer) *AppNetcatConfig {
 		ctx:              context.Background(),
 		runtime:          &sessionRuntime{},
 		tlsECCertEnabled: true,
-		stunSrv:          strings.Join(p2p.DefaultSessionSettings().STUNServers, ","),
-		mqttServers:      strings.Join(p2p.DefaultSessionSettings().MQTTBrokerServers, ","),
+		stunSrv:          strings.Join(GoncDefaultSessionSettings().STUNServers, ","),
+		mqttServers:      strings.Join(GoncDefaultSessionSettings().MQTTBrokerServers, ","),
 		verbose:          true,
 	}
 }

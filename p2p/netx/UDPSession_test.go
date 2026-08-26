@@ -7,8 +7,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 func TestUDP1toN(t *testing.T) {
@@ -21,7 +19,7 @@ func TestUDP1toN(t *testing.T) {
 	}
 	log.Printf("Shared UDPConn listening on %s", sharedUDPConn.LocalAddr().String())
 
-	logToStderr := termout.NewLog(os.Stderr, "[UDPSession] ")
+	logToStderr := log.New(os.Stderr, "[UDPSession] ", log.Lmsgprefix)
 	// 2. 使用这个共享的 UDPConn 初始化你的 UDPSessionDialer
 	dialer, err := NewUDPSessionDialer(sharedUDPConn, false, 1500, logToStderr)
 	if err != nil {

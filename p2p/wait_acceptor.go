@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 const (
@@ -35,9 +33,12 @@ const (
 // waitAcceptorConfig 接纳器的全部输入。
 type waitAcceptorConfig struct {
 	SessionUID string // 会话密钥（wait 主题与信令加密的派生原料）
-	Salt       string // 会合主题派生的 salt 输入（空串取 DefaultSalt，与呼叫侧一致才会合）
-	LocalIP    string // 连 MQTT broker 的源地址（ip-only，可空）
-	LogWriter  io.Writer
+	Salt       string // 会合主题派生的 salt 输入（无默认，与呼叫侧一致才会合）
+	// WaitTopicPrefix 会合（wait）主题前缀（原样拼接，无默认；与呼叫侧
+	// 一致才会合，gonc 侧约定值 "nat-exchange-wait/"）。
+	WaitTopicPrefix string
+	LocalIP         string // 连 MQTT broker 的源地址（ip-only，可空）
+	LogWriter       io.Writer
 	// MaxInFlight 同时在飞的接纳流水线上限（<=0 取 16）；超限的 SYN 直接
 	// 丢弃且不记去重缓存——呼叫端 15 秒窗口内的同 tid 重发可在空位后补上。
 	MaxInFlight int
@@ -84,13 +85,10 @@ func startWaitAcceptor(ctx context.Context, cfg waitAcceptorConfig) (*waitAccept
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
-	if cfg.Salt == "" {
-		cfg.Salt = DefaultSalt
-	}
 	actx, cancel := context.WithCancel(ctx)
 	a := &waitAcceptor{
 		cfg:    cfg,
-		logger: termout.NewLog(logWriter, "[MQTT] "),
+		logger: newTaggedLog(logWriter, "[MQTT] "),
 		ctx:    actx,
 		cancel: cancel,
 		done:   make(chan struct{}),
@@ -98,7 +96,7 @@ func startWaitAcceptor(ctx context.Context, cfg waitAcceptorConfig) (*waitAccept
 	}
 
 	uid := deriveKeyForTopic(cfg.Salt, cfg.SessionUID)
-	a.topicSalt = "nat-exchange-wait/" + uid
+	a.topicSalt = cfg.WaitTopicPrefix + uid
 
 	signal, err := a.newSignalSession()
 	if err != nil {

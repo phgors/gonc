@@ -3,12 +3,26 @@
 顶级包 `github.com/threatexpert/gonc/v3/p2p` 把 NAT 穿透能力收拢为仿 `net`
 包的监听/拨号门面：等待侧 `p2p.Listen` 得到常驻 `Listener`、循环 `Accept()`
 接纳对端；呼叫侧 `p2p.Dial` 一步拿到协商完毕的连接。术语（监听/拨号、接纳
-器、中继拨号器）见 `CONTEXT.md`；裁决见 `docs/adr/0014`。
+器、中继拨号器）见 `CONTEXT.md`；裁决见 `docs/adr/0014` 与 `docs/adr/0015`。
+
+库是独立 Go module（`p2p/go.mod`，ADR-0015）：目录自持依赖、可单独
+`go test ./...`，将来整体迁出为独立仓库只改 module 路径；gonc 经根模块
+的 `replace` 消费，导入路径不变。
+
+库不裁决密钥材料与部署设施：`SessionKey` 与 `Salt` 必填（缺失即
+`ErrMissingSessionKey` / `ErrMissingSalt`）、会合主题前缀
+（`WaitTopicPrefix`）与诊断日志器（`Logger`）均由调用方决定；默认服务器
+清单只含中立公共设施（公共 broker 与 STUN），品牌自有服务器由调用方经
+`WithSessionSettings` 追加；库零 `internal/` 依赖（`termout` 永不进库）。
 
 本页四部分：使用指南（最小示例，与库内测试同构）、API 参考、Options
 默认值表、事件时序与错误语义。
 
 ## 使用指南
+
+可运行示例随库分发：`example_test.go`（godoc 示例，与本页同构）与
+`examples/echo`（双端回显 demo：等待侧 `go run ./examples/echo -listen
+-key <key>`，呼叫侧 `go run ./examples/echo -key <key>`）。
 
 ### Dial 侧最小示例（呼叫方）
 
@@ -16,6 +30,7 @@
 conn, err := p2p.Dial(ctx, p2p.Options{
     Network:    "tcp",
     SessionKey: "双方约定的会话密钥",
+    Salt:       "双方约定的会合 salt",
 })
 if err != nil {
     return err
@@ -30,6 +45,7 @@ conn.Write([]byte("hello\n")) // 返回前已完成安全协商，可直接读�
 ln, err := p2p.Listen(ctx, p2p.Options{
     Network:    "tcp",
     SessionKey: "双方约定的会话密钥",
+    Salt:       "双方约定的会合 salt",
 })
 if err != nil {
     return err
@@ -71,6 +87,7 @@ defer conn.Close()       // 已交付连接不随 Listener 关闭，生命周期
 ```go
 conn, err := p2p.Dial(ctx, p2p.Options{
     SessionKey:  key,
+    Salt:        salt,
     RelayDialer: myRelayAdapter{}, // 库不感知具体中继协议
     RelayFallback: true,           // --relay-fallback 同款语义
 })
@@ -89,33 +106,37 @@ deadline 打断共享通道的阻塞读循环），且未被最终连接承载�
 | `(*Listener).Close()` | 停止等待并回收接纳器；在飞流水线随 ctx 取消终止，尚未 Accept 的已建连接被丢弃关闭 |
 | `Dial(ctx, Options) (*Conn, error)` | 发起一次 P2P 会话拨号：会合（SYN/ACK 交换取 salt）→ 穿透 → 协商，一步返回就绪连接 |
 | `Conn` | 内嵌 `net.Conn`（可直接读写）；`Tid()` 对端标识、`ShortTid()` 日志短形、`Negotiated()` 协商层（`IsUDP`/`AddOnClose` 等宿主接线面）、`Info()` 建连元数据（对端地址、是否中继承载、实际网络协议、协商前连接） |
-| `Options` | 全部配置输入（见默认值表）；零值可用 |
+| `Options` | 全部配置输入；`SessionKey`/`Salt` 必填（库不持默认密钥材料），其余见默认值表 |
+| `ErrMissingSessionKey` / `ErrMissingSalt` | 必填输入缺失的哨兵错误（`Listen`/`Dial` 入口即返回，不静默落入默认） |
 | `RelayDialer` | 中继缝接口：`DialPacketConn(ctx) (net.PacketConn, error)`；命名不带协议字样，为 TURN/ICE 方向预留同一道缝 |
 | `NewLoopbackSignalHub()` / `DefaultSessionSettings()` / `WithSessionSettings()` | 进程内回环信令与每会话设置（STUN/broker 清单），测试与特殊部署注入面 |
 
 派生算法（固定，不随配置变化）：
 
-- 会合主题 id：`SHA256(salt ‖ MD5(会话密钥))` 前 16 位 hex，前缀
-  `nat-exchange-wait/`；
+- 会合主题 id：`SHA256(salt ‖ MD5(会话密钥))` 前 16 位 hex，前缀由
+  `Options.WaitTopicPrefix` 提供（调用方决定，gonc 侧约定值
+  `nat-exchange-wait/`；空串为无前缀）；
 - 打洞载荷指纹：`SHA256("gonc-p2p-payload" ‖ MD5(会话密钥))` 前 8 字节
   （TCP 侧取 8 位 hex 形态）；
 - 信令信道加密钥：`SHA256("nc-p2p-tool" ‖ salt ‖ 会话密钥)` 32 字节。
 
-两侧使用相同（密钥， salt）输入即得相同派生结果；不开放自定义派生函数。
+两侧使用相同（密钥、salt、主题前缀）输入即得相同派生结果；不开放自定义派生函数。
 
 ## Options 默认值表
+
+`SessionKey` 与 `Salt` **必填**（库不持默认：公开默认密钥意味着任何知道它
+的人都能加入会话，密钥材料归调用方裁决；缺失即哨兵错误）。其余字段默认：
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `Network` | `"tcp"` | 传输网络，`"tcp"` 或 `"udp"` |
-| `SessionKey` | `"gonc"`（`DefaultSessionKey`） | 公开约定值，仅保证零配置可用；生产必须覆盖——公开密钥意味着任何知道它的人都能加入会话 |
-| `Salt` | `"mqtt-topic-gonc-wait"`（`DefaultSalt`） | 会合主题派生输入；两侧一致才会合 |
+| `WaitTopicPrefix` | `""`（无前缀） | 会合主题前缀，原样拼在派生 id 前；两侧一致才会合（gonc 侧约定 `"nat-exchange-wait/"`） |
 | `LocalBind` | `""` | 本地绑定地址，空由执行器自选 |
 | `LocalIP` | `""` | 连信令 broker 的源地址（ip-only） |
 | `CipherSuite` | `"tls"` | `tls`（PSK + 会话密钥派生 ECDSA 证书互验）/ `ss`（ECDHE）/ `plain`（沿用协商快照的构造期决策）；经会合控制段送达等待侧 |
 | `NegotiationCfg` | `secure.NewNegotiationConfig()` | 协商旋钮快照（TLS/DTLS/KCP 等），逐会话拷贝互不渗透 |
 | `MaxInFlight` | `16` | 等待侧并发接纳上限（仅 Listen 消费）；超限丢弃由呼叫端 15 秒会合超时 + 重试兜底 |
-| `LogWriter` | `io.Discard` | 诊断日志 |
+| `Logger` | 静默（`io.Discard`） | 诊断日志器：库经其 writer 输出带子系统标签（`[P2P]`/`[MQTT]` 等）的日志行，时间戳等行装饰请在 writer 层提供（库不依赖 `internal/termout`） |
 | `NewSignal` | `nil`（生产自建真 MQTT） | 信令源工厂；测试注入回环 hub 即可进程内驱动全链 |
 | `RelayDialer` | `nil`（无中继） | 中继拨号器 |
 | `RelayFallback` | `false` | 中继仅回退形态 |
@@ -147,8 +168,9 @@ Accept 交付 ← conns 通道                  │
 
 ## 错误语义
 
-- **配置错误前置**：套件名拼错在 `Listen`/`Dial` 入口即报错
-  （`unsupported cipher suite: …`），不会静默落入默认套件。
+- **配置错误前置**：必填输入缺失（`ErrMissingSessionKey`/`ErrMissingSalt`）
+  与套件名拼错（`unsupported cipher suite: …`）都在 `Listen`/`Dial` 入口
+  即报错，不会静默落入任何默认。
 - **会合超时**：呼叫侧 15 秒窗口内未收到 ACK 报
   `timeout waiting for remote data exchange…`（Dial 侧包装为
   `p2p dial: rendezvous: …`）。

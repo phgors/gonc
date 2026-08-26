@@ -11,20 +11,23 @@ package p2p
 // 会话密钥与 salt 只作输入，派生算法固定如下：
 //
 //   - 会合主题 id：SHA256(salt || MD5(会话密钥)) 前 16 位 hex
-//     （deriveKeyForTopic），前缀 "nat-exchange-wait/"，等待主题与地址
-//     交换主题均由它派生；
+//     （deriveKeyForTopic）；前缀由 Options.WaitTopicPrefix 提供（调用方
+//     决定，gonc 侧约定值 "nat-exchange-wait/"），等待主题与地址交换
+//     主题均由它派生；
 //   - 打洞载荷指纹：SHA256("gonc-p2p-payload" || MD5(会话密钥)) 前 8 字节
 //     （deriveKeyForPayload），打洞包识别依据；
 //   - 信令信道加密钥：SHA256("nc-p2p-tool" || salt || 会话密钥) 32 字节
 //     （deriveKey），非密钥协商用途。
 //
-// 两侧使用相同（密钥, salt）输入即得相同派生结果；不开放自定义派生函数。
+// 两侧使用相同（密钥, salt, 主题前缀）输入即得相同派生结果；不开放自定义派生函数。
 
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"strings"
 	"time"
@@ -32,30 +35,36 @@ import (
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
-// DefaultSessionKey 零配置时的默认会话密钥：公开约定值，仅保证零值
-// Options 可用（体验/测试形态）；生产部署必须以 Options.SessionKey
-// 覆盖——公开密钥意味着任何知道它的人都能加入会话。
-const DefaultSessionKey = "gonc"
+// ErrMissingSessionKey 表示 Options.SessionKey 为空：会话密钥由调用方
+// 决定，库不提供默认（密钥材料不属库的裁决面）。
+var ErrMissingSessionKey = errors.New("p2p: session key is required")
 
-// DefaultSalt 会合主题派生的默认 salt 输入（派生算法固定，见包文档）。
-const DefaultSalt = "mqtt-topic-gonc-wait"
+// ErrMissingSalt 表示 Options.Salt 为空：会合 salt 由调用方决定，库不
+// 提供默认。
+var ErrMissingSalt = errors.New("p2p: salt is required")
 
 // defaultMaxInFlight 默认并发接纳上限（宁少勿多，超限丢弃由呼叫端重试
 // 兜底；裁决见 ADR 0013/0014）。
 const defaultMaxInFlight = 16
 
-// Options 门面配置（Listen 与 Dial 共用）。零值即可用：网络默认 tcp、
-// 密钥/salt/套件/并发上限各有默认（见各字段与 TestOptionsDefaults）；
-// 特殊场景逐项覆盖。
+// Options 门面配置（Listen 与 Dial 共用）。SessionKey 与 Salt 必填（库不
+// 持默认值，缺失即 ErrMissingSessionKey/ErrMissingSalt）；其余字段零值
+// 即可用：网络默认 tcp、套件/并发上限/日志各有默认（见各字段与
+// TestOptionsDefaults），特殊场景逐项覆盖。
 type Options struct {
 	// Network 传输网络："tcp" 或 "udp"。空串取 "tcp"。
 	Network string
-	// SessionKey 会话密钥：双方共知的口令，兼作 PSK 与派生输入。空串取
-	// DefaultSessionKey（公开值，生产必须覆盖）。
+	// SessionKey 会话密钥（必填）：双方共知的口令，兼作 PSK 与派生输入。
+	// 库不提供默认——公开默认密钥意味着任何知道它的人都能加入会话，
+	// 密钥归属调用方裁决（空串即 ErrMissingSessionKey）。
 	SessionKey string
-	// Salt 会合主题派生的 salt 输入（非加密盐）。空串取 DefaultSalt；
-	// 派生算法固定并文档化（见包文档），两侧须一致才能会合。
+	// Salt 会合主题派生的 salt 输入（必填，非加密盐）。库不提供默认，
+	// 由调用方决定（空串即 ErrMissingSalt）；派生算法固定并文档化
+	// （见包文档），两侧须一致才能会合。
 	Salt string
+	// WaitTopicPrefix 会合（wait）主题前缀，原样拼在派生 id 之前；空串
+	// 为无前缀。两侧须一致才会合（gonc 侧约定值 "nat-exchange-wait/"）。
+	WaitTopicPrefix string
 	// LocalBind 本地绑定地址（host:port，可空）。空串由执行器自选。
 	LocalBind string
 	// LocalIP 连信令 broker 的源地址（ip-only，可空）。
@@ -68,8 +77,11 @@ type Options struct {
 	NegotiationCfg *secure.NegotiationConfig
 	// MaxInFlight 等待侧同时接纳的对端数上限。<=0 取 16。仅 Listen 消费。
 	MaxInFlight int
-	// LogWriter 接收诊断日志。nil 归一为 io.Discard。
-	LogWriter io.Writer
+	// Logger 诊断日志器：库经其 Writer() 输出带子系统标签（[P2P]/[MQTT]
+	// 等）的日志行，Logger 自身的 prefix/flags 不参与——时间戳等行装饰
+	// 请在 writer 层提供（termout 永不进库，ADR 0014）。nil 取静默默认
+	// （io.Discard）。
+	Logger *log.Logger
 	// NewSignal 信令源工厂（信令 seam）：nil 时生产自建真 MQTT 会话；
 	// 测试注入回环 hub 的 NewSession 即可进程内驱动全链。两侧各自按需
 	// 调用（等待侧接纳器初次与断线重建，拨号侧每次拨号一次）。
@@ -95,14 +107,14 @@ type Options struct {
 	OnPeerConnected func(conn *Conn)
 }
 
-// normalized 补齐零值默认（网络、密钥、salt、套件、并发上限、日志）并
-// 校验套件名合法。
+// normalized 校验必填输入（会话密钥与 salt，缺失即哨兵错误）并补齐零值
+// 默认（网络、套件、并发上限、日志）。
 func (opts Options) normalized() (Options, error) {
 	if opts.SessionKey == "" {
-		opts.SessionKey = DefaultSessionKey
+		return opts, ErrMissingSessionKey
 	}
 	if opts.Salt == "" {
-		opts.Salt = DefaultSalt
+		return opts, ErrMissingSalt
 	}
 	if opts.Network == "" {
 		opts.Network = "tcp"
@@ -118,8 +130,8 @@ func (opts Options) normalized() (Options, error) {
 	if opts.MaxInFlight <= 0 {
 		opts.MaxInFlight = defaultMaxInFlight
 	}
-	if opts.LogWriter == nil {
-		opts.LogWriter = io.Discard
+	if opts.Logger == nil {
+		opts.Logger = log.New(io.Discard, "", 0)
 	}
 	return opts, nil
 }
@@ -209,7 +221,7 @@ func establish(ctx context.Context, opts Options, topicSalt string, saltCarriesP
 
 	connInfo, err := Easy_P2P_MPWithOptions(ctx, opts.Network, opts.SessionKey+topicSalt, EasyP2PMPOptions{
 		Bind:      opts.LocalBind,
-		LogWriter: opts.LogWriter,
+		LogWriter: opts.Logger.Writer(),
 		Signal:    signal,
 		RelayConn: relayConn,
 	})

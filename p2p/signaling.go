@@ -13,8 +13,6 @@ import (
 	"log"
 	"sync"
 	"time"
-
-	"github.com/threatexpert/gonc/v3/internal/termout"
 )
 
 const (
@@ -92,7 +90,7 @@ func newSignalCore(ctx context.Context, transport signalTransport, logWriter io.
 	return &signalCore{
 		ctx:       ctx,
 		transport: transport,
-		logger:    termout.NewLog(logWriter, prefix),
+		logger:    newTaggedLog(logWriter, prefix),
 		waiters:   make(map[string]map[*signalWaiter]struct{}),
 		pending:   make(map[string]signalRecvPayload),
 	}

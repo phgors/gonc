@@ -1,11 +1,13 @@
 package p2p
 
-// Options 默认值的白盒钉住测试：零值 Options 必须可用（网络/密钥/salt/
-// 套件/并发上限各有默认），默认值本身是库契约的一部分——变更默认值必须
-// 连同文档与测试一起改。
+// Options 归一化的白盒钉住测试：必填输入（会话密钥/salt）缺失即哨兵
+// 错误——库不持默认密钥材料，归调用方决定；其余默认值本身是库契约的
+// 一部分——变更默认值必须连同文档与测试一起改。
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -13,20 +15,14 @@ import (
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
 
-// TestOptionsDefaults 钉住零值 Options 归一化后的全部默认值。
+// TestOptionsDefaults 钉住 Options 归一化后的全部默认值。
 func TestOptionsDefaults(t *testing.T) {
-	got, err := Options{}.normalized()
+	got, err := Options{SessionKey: "key", Salt: "salt"}.normalized()
 	if err != nil {
-		t.Fatalf("zero Options must be usable: %v", err)
+		t.Fatalf("Options with required fields must normalize: %v", err)
 	}
 	if got.Network != "tcp" {
 		t.Fatalf("default Network = %q, want tcp", got.Network)
-	}
-	if got.SessionKey != "gonc" {
-		t.Fatalf("default SessionKey = %q, want gonc (DefaultSessionKey)", got.SessionKey)
-	}
-	if got.Salt != "mqtt-topic-gonc-wait" {
-		t.Fatalf("default Salt = %q, want mqtt-topic-gonc-wait (DefaultSalt)", got.Salt)
 	}
 	if got.CipherSuite != "tls" {
 		t.Fatalf("default CipherSuite = %q, want tls", got.CipherSuite)
@@ -34,14 +30,29 @@ func TestOptionsDefaults(t *testing.T) {
 	if got.MaxInFlight != 16 {
 		t.Fatalf("default MaxInFlight = %d, want 16", got.MaxInFlight)
 	}
-	if got.LogWriter == nil {
-		t.Fatalf("default LogWriter must be io.Discard, got nil")
+	if got.WaitTopicPrefix != "" {
+		t.Fatalf("default WaitTopicPrefix = %q, want empty (no prefix)", got.WaitTopicPrefix)
+	}
+	if got.Logger == nil || got.Logger.Writer() != io.Discard {
+		t.Fatalf("default Logger must be silent (io.Discard)")
+	}
+}
+
+// TestOptionsRequiresSessionKeyAndSalt 会话密钥与 salt 必填：缺失即哨兵
+// 错误，不静默落入任何默认值。
+func TestOptionsRequiresSessionKeyAndSalt(t *testing.T) {
+	if _, err := (Options{}).normalized(); !errors.Is(err, ErrMissingSessionKey) {
+		t.Fatalf("empty SessionKey must yield ErrMissingSessionKey, got %v", err)
+	}
+	if _, err := (Options{SessionKey: "key"}).normalized(); !errors.Is(err, ErrMissingSalt) {
+		t.Fatalf("empty Salt must yield ErrMissingSalt, got %v", err)
 	}
 }
 
 // TestOptionsRejectsUnknownSuite 套件名拼错必须显式报错而非静默落入默认。
 func TestOptionsRejectsUnknownSuite(t *testing.T) {
-	if _, err := (Options{CipherSuite: "tlz"}).normalized(); err == nil {
+	opts := Options{SessionKey: "key", Salt: "salt", CipherSuite: "tlz"}
+	if _, err := opts.normalized(); err == nil {
 		t.Fatalf("unknown cipher suite must be rejected")
 	}
 }

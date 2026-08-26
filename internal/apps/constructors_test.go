@@ -30,7 +30,7 @@ func stunSet(servers []string) map[string]bool {
 }
 
 func TestNewNatCheckConfigDerivations(t *testing.T) {
-	defaultStun := stunSet(p2p.DefaultSessionSettings().STUNServers)
+	defaultStun := stunSet(GoncDefaultSessionSettings().STUNServers)
 	tests := []struct {
 		name  string
 		opts  NatCheckOptions

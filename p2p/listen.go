@@ -23,9 +23,10 @@ type Listener struct {
 	conns    chan *Conn
 }
 
-// Listen 启动等待侧端点：建会合信令会话后常驻等待接入。opts 零值即可
-// 用（默认值见 Options）；非法输入（套件名拼错等）在启动前即报错。
-// 就绪时触发 Options.OnListenReady（nil 不触发）。
+// Listen 启动等待侧端点：建会合信令会话后常驻等待接入。opts 的
+// SessionKey 与 Salt 必填（缺失即哨兵错误），其余默认值见 Options；
+// 非法输入（套件名拼错等）在启动前即报错。就绪时触发
+// Options.OnListenReady（nil 不触发）。
 func Listen(ctx context.Context, opts Options) (*Listener, error) {
 	opts, err := opts.normalized()
 	if err != nil {
@@ -40,13 +41,14 @@ func Listen(ctx context.Context, opts Options) (*Listener, error) {
 	}
 
 	l.acceptor, err = startWaitAcceptor(lctx, waitAcceptorConfig{
-		SessionUID:  opts.SessionKey,
-		Salt:        opts.Salt,
-		LocalIP:     opts.LocalIP,
-		LogWriter:   opts.LogWriter,
-		MaxInFlight: opts.MaxInFlight,
-		NewSignal:   opts.NewSignal,
-		PeerDial:    l.admitPeer,
+		SessionUID:      opts.SessionKey,
+		Salt:            opts.Salt,
+		WaitTopicPrefix: opts.WaitTopicPrefix,
+		LocalIP:         opts.LocalIP,
+		LogWriter:       opts.Logger.Writer(),
+		MaxInFlight:     opts.MaxInFlight,
+		NewSignal:       opts.NewSignal,
+		PeerDial:        l.admitPeer,
 	})
 	if err != nil {
 		cancel()

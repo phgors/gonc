@@ -24,20 +24,20 @@ type SessionSettings struct {
 	DebugSuppressPunchSend bool
 }
 
-// DefaultSessionSettings 返回默认设置（原包级全局量的默认值）。
+// DefaultSessionSettings 返回默认设置（原包级全局量的默认值）。库默认
+// 只含中立公共设施（公共 broker 与 STUN）——品牌自有服务器属调用方的
+// 部署决策，经 WithSessionSettings 追加（库零品牌依赖）。
 func DefaultSessionSettings() *SessionSettings {
 	return &SessionSettings{
 		MQTTBrokerServers: []string{
 			"tcp://broker.hivemq.com:1883",
 			"tcp://broker.emqx.io:1883",
 			"tcp://test.mosquitto.org:1883",
-			"tcp://guest:guest@mqtt.gonc.cc:1883",
 		},
 		STUNServers: []string{
 			"tcp://turn.cloudflare.com:80",
 			"udp://turn.cloudflare.com:53?3478",
 			"udp://stun.l.google.com:19302",
-			"stun.gonc.cc:3478",
 			"stun.miwifi.com:3478",
 			"global.turn.twilio.com:3478",
 			"stun.nextcloud.com:443",

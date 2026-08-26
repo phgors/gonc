@@ -84,6 +84,13 @@ func startFakeSTUNResponder(t *testing.T) (tcpAddr, udpAddr string) {
 	return ln.Addr().String(), pc.LocalAddr().String()
 }
 
+// 会合派生输入的测试约定值：显式经 Options 传入——库不持默认
+//（SessionKey/Salt 必填、前缀归调用方决定），与生产 gonc 约定同形。
+const (
+	facadeTestSalt   = "facade-loop-salt"
+	facadeTestPrefix = "nat-exchange-wait/"
+)
+
 // newLoopbackFacadeCfg 组装一份回环驱动的门面配置（假 STUN + 回环信令）。
 func newLoopbackFacadeCfg(t *testing.T, sessionKey string) (context.Context, p2p.Options) {
 	t.Helper()
@@ -99,10 +106,11 @@ func newLoopbackFacadeCfg(t *testing.T, sessionKey string) (context.Context, p2p
 		return hub.NewSession(ctx, io.Discard)
 	}
 	return ctx, p2p.Options{
-		Network:    "tcp",
-		SessionKey: sessionKey,
-		LogWriter:  io.Discard,
-		NewSignal:  newSignal,
+		Network:         "tcp",
+		SessionKey:      sessionKey,
+		Salt:            facadeTestSalt,
+		WaitTopicPrefix: facadeTestPrefix,
+		NewSignal:       newSignal,
 	}
 }
 

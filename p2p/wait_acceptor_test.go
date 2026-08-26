@@ -1,7 +1,7 @@
 package p2p
 
 // 接纳器（acceptor）的进程内特征化测试：信令走回环 hub，呼叫端用
-// MQTTHelloSession 原样驱动（SYN@/ACK@ 协议零改动是本改造的不变量）。
+// mqttHelloSession 原样驱动（SYN@/ACK@ 协议零改动是本改造的不变量）。
 // 钉死三条接纳语义：认领与 ACK 交付、重复 SYN 幂等（不建双流水线）、
 // 超限丢弃且不记去重（空位后呼叫端重发可补上）。
 
@@ -12,6 +12,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+)
+
+// 会合派生输入的测试约定值：显式经配置传入——库不持默认（salt 必填、
+// wait 主题前缀归调用方决定），与生产 gonc 约定同形。
+const (
+	acceptorTestSalt   = "mqtt-topic-gonc-wait"
+	acceptorTestPrefix = "nat-exchange-wait/"
 )
 
 // startTestAcceptor 起一个挂在回环 hub 上的接纳器；PeerDial 记录 tid 并
@@ -44,9 +51,11 @@ func startTestAcceptor(t *testing.T, hub *LoopbackSignalHub, maxInFlight int, re
 	t.Helper()
 	ctx := context.Background()
 	a, err := startWaitAcceptor(ctx, waitAcceptorConfig{
-		SessionUID:  "acceptor-characterization",
-		LogWriter:   io.Discard,
-		MaxInFlight: maxInFlight,
+		SessionUID:      "acceptor-characterization",
+		Salt:            acceptorTestSalt,
+		WaitTopicPrefix: acceptorTestPrefix,
+		LogWriter:       io.Discard,
+		MaxInFlight:     maxInFlight,
 		NewSignal: func(ctx context.Context, w io.Writer) (SignalingSession, error) {
 			return hub.NewSession(ctx, io.Discard)
 		},
@@ -59,7 +68,7 @@ func startTestAcceptor(t *testing.T, hub *LoopbackSignalHub, maxInFlight int, re
 	return a
 }
 
-// helloOnce 起一个新回环会话跑一次完整 MQTTHelloSession（真 SYN@/ACK@）。
+// helloOnce 起一个新回环会话跑一次完整 mqttHelloSession（真 SYN@/ACK@）。
 func helloOnce(t *testing.T, hub *LoopbackSignalHub, timeout time.Duration) (tid string, err error) {
 	t.Helper()
 	ctx := context.Background()
@@ -68,7 +77,7 @@ func helloOnce(t *testing.T, hub *LoopbackSignalHub, timeout time.Duration) (tid
 		return "", serr
 	}
 	defer signal.Close()
-	tid, _, err = MQTTHelloSession(ctx, "acceptor-characterization", "", "", HelloPayload{}, timeout, io.Discard, signal)
+	tid, _, err = mqttHelloSession(ctx, "acceptor-characterization", acceptorTestSalt, acceptorTestPrefix, "", HelloPayload{}, timeout, io.Discard, signal)
 	return tid, err
 }
 
@@ -120,8 +129,8 @@ func TestWaitAcceptorDuplicateSynIdempotent(t *testing.T) {
 		t.Fatalf("loopback session: %v", serr)
 	}
 	defer signal.Close()
-	uid := deriveKeyForTopic("mqtt-topic-gonc-wait", "acceptor-characterization")
-	topicSalt := "nat-exchange-wait/" + uid
+	uid := deriveKeyForTopic(acceptorTestSalt, "acceptor-characterization")
+	topicSalt := acceptorTestPrefix + uid
 	if _, err := mqttSecurePublishWithSession(ctx, signal, "SYN@"+tid, topicSalt, "acceptor-characterization", 5*time.Second, -1); err != nil {
 		t.Fatalf("replay SYN: %v", err)
 	}
@@ -176,6 +185,8 @@ func TestWaitAcceptorSingleAdmission(t *testing.T) {
 	rec := &acRecorder{}
 	a, err := startWaitAcceptor(ctx, waitAcceptorConfig{
 		SessionUID:      "acceptor-characterization",
+		Salt:            acceptorTestSalt,
+		WaitTopicPrefix: acceptorTestPrefix,
 		LogWriter:       io.Discard,
 		MaxInFlight:     2,
 		SingleAdmission: true,

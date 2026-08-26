@@ -460,10 +460,18 @@ func legacyDialErrorText(err error) error {
 	return err
 }
 
-// buildFacadeOptions 从编排选项组装门面 Options（密钥/salt/套件/协商
-// 快照/信令源；等待侧另接并发上限与事件回调，呼叫侧由 dialP2PViaFacade
-// 自取）。中继回退：SOCKS5 配置可用才注入适配器（与旧管线的空配置等
-// 无中继判定一致）；--relay-fallback 语义透传。
+// goncRendezvousSalt 会合 salt 的 gonc 公开约定值（库不持默认——密钥
+// 材料归调用方决定；原 p2p.DefaultSalt 抬升到 gonc 侧）。
+const goncRendezvousSalt = "mqtt-topic-gonc-wait"
+
+// goncWaitTopicPrefix 会合（wait）主题前缀的 gonc 公开约定值（原库内
+// 硬编码 "nat-exchange-wait/"，抬升到调用方决定）。
+const goncWaitTopicPrefix = "nat-exchange-wait/"
+
+// buildFacadeOptions 从编排选项组装门面 Options（密钥/salt/会合主题前缀/
+// 套件/协商快照/信令源/日志器；等待侧另接并发上限与事件回调，呼叫侧由
+// dialP2PViaFacade 自取）。中继回退：SOCKS5 配置可用才注入适配器（与旧
+// 管线的空配置等无中继判定一致）；--relay-fallback 语义透传。
 func buildFacadeOptions(opts *P2PSessionOptions) p2p.Options {
 	cipherSuite := "tls"
 	if opts.PlainTransport {
@@ -473,15 +481,16 @@ func buildFacadeOptions(opts *P2PSessionOptions) p2p.Options {
 	}
 
 	p2pOpts := p2p.Options{
-		Network:        opts.Network,
-		SessionKey:     opts.SessionKey,
-		Salt:           p2p.DefaultSalt,
-		LocalBind:      opts.LocalBind,
-		LocalIP:        opts.LocalBindIP,
-		CipherSuite:    cipherSuite,
-		NegotiationCfg: opts.NegotiationCfg,
-		LogWriter:      opts.LogWriter,
-		NewSignal:      opts.NewSignal,
+		Network:         opts.Network,
+		SessionKey:      opts.SessionKey,
+		Salt:            goncRendezvousSalt,
+		WaitTopicPrefix: goncWaitTopicPrefix,
+		LocalBind:       opts.LocalBind,
+		LocalIP:         opts.LocalBindIP,
+		CipherSuite:     cipherSuite,
+		NegotiationCfg:  opts.NegotiationCfg,
+		Logger:          opts.Logger,
+		NewSignal:       opts.NewSignal,
 	}
 	if opts.RelayConfig != nil && opts.RelayConfig.Prot != "" && opts.RelayConfig.ServerHost != "" {
 		p2pOpts.RelayDialer = &socks5RelayDialer{cfg: opts.RelayConfig}

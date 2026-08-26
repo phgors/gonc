@@ -229,10 +229,22 @@ func firstInit(ncconfig *AppNetcatConfig) error {
 	return nil
 }
 
+// GoncDefaultSessionSettings 返回 gonc 侧的每会话服务器清单：p2p 库的
+// 中立公共默认 + gonc 自有公共设施（mqtt.gonc.cc / stun.gonc.cc）。库
+// 独立成 module 后不持品牌默认（零 gonc 依赖），品牌设施归 gonc 应用层
+// 决定——CLI 旗标默认值与会话设置均以此为准，行为与库内默认时代一致。
+func GoncDefaultSessionSettings() *p2p.SessionSettings {
+	settings := p2p.DefaultSessionSettings()
+	settings.MQTTBrokerServers = append(settings.MQTTBrokerServers,
+		"tcp://guest:guest@mqtt.gonc.cc:1883")
+	settings.STUNServers = append(settings.STUNServers, "stun.gonc.cc:3478")
+	return settings
+}
+
 // p2pSettings 把每会话的服务器列表打包为 P2P 库的会话设置；
 // 其余旋钮继承库默认值，避免部分构造把默认值零化。
 func (ncconfig *AppNetcatConfig) p2pSettings() *p2p.SessionSettings {
-	settings := p2p.DefaultSessionSettings()
+	settings := GoncDefaultSessionSettings()
 	settings.MQTTBrokerServers = ncconfig.mqttBrokerServers
 	settings.STUNServers = ncconfig.stunServers
 	return settings

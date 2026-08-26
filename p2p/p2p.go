@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	mathrand "math/rand"
 	"net"
 	"net/url"
@@ -26,7 +27,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threatexpert/gonc/v3/internal/termout"
 	"github.com/threatexpert/gonc/v3/p2p/netx"
 	"github.com/threatexpert/gonc/v3/p2p/secure"
 )
@@ -99,12 +99,19 @@ func isUnRetryable(err error) bool {
 	return err != nil && errors.As(err, &target)
 }
 
-// p2pLogf 以 [P2P] 前缀打一行日志（nil writer 归一为 io.Discard）。
-func p2pLogf(logWriter io.Writer, format string, args ...any) {
+// newTaggedLog 在 logWriter 上建带 tag 前缀的子日志器（Lmsgprefix）。
+// 库内诊断日志统一经它构造：时间戳等行装饰归调用方注入的 Logger 的
+// writer 层，库不自带格式（termout 永不进库，ADR 0014）。
+func newTaggedLog(logWriter io.Writer, tag string) *log.Logger {
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
-	termout.NewLog(logWriter, "[P2P] ").Printf(format, args...)
+	return log.New(logWriter, tag, log.Lmsgprefix)
+}
+
+// p2pLogf 以 [P2P] 前缀打一行日志（nil writer 归一为 io.Discard）。
+func p2pLogf(logWriter io.Writer, format string, args ...any) {
+	newTaggedLog(logWriter, "[P2P] ").Printf(format, args...)
 }
 
 // encryptAES 以 AES-GCM 加密并封包为 base64 的 securePayload
@@ -2248,30 +2255,25 @@ func HelloPayloadFromString(topicSalt string) HelloPayload {
 	return hp
 }
 
-// MQTTHelloSession 会合发起形态：生成随机 salt 附带 hello 载荷，在 wait
+// mqttHelloSession 会合发起形态：生成随机 salt 附带 hello 载荷，在 wait
 // 主题发布 SYN@salt 并等待 ACK@salt；返回 salt 与保持打开的信令会话。
 // （会合等待侧的对应物是常驻接纳器（waitAcceptor，经 Listen 门面），不再有单发等待函数。）
 //
 // signal 是信令 seam 的注入点：nil 时自建真 MQTT 会话，失败即关、成功随
-// MQTT 会话，失败即关、成功随返回值移交调用方；非 nil 时归调用方所有，
-// 本函数无论成败都不关闭。
+// 返回值移交调用方；非 nil 时归调用方所有，本函数无论成败都不关闭。
 //
-// 上游: apps/p2p_orchestration.go · ensureSignalingReady（会合编排）·
+// 上游: Dial（拨号门面）· 接纳器特征化测试（wait_acceptor_test）
 //
-//	p2p.Dial（拨号门面）
-//
-// salt 是会合主题派生输入（空串取 DefaultSalt，两侧一致才会合）。
+// salt 是会合主题派生输入（库不持默认，两侧一致才会合）；topicPrefix 是
+// 会合（wait）主题前缀（原样拼接，库不持默认，两侧须一致）。
 //
 // 下游: mQTT_SecureExchangeWithSession
 // 不变量: 返回的信令会话保持打开；自建会话在任一失败路径必须关闭
-func MQTTHelloSession(ctx context.Context, sessionUid, salt, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer, signal SignalingSession) (string, SignalingSession, error) {
-	if salt == "" {
-		salt = DefaultSalt
-	}
+func mqttHelloSession(ctx context.Context, sessionUid, salt, topicPrefix, localIP string, helloPayload HelloPayload, timeout time.Duration, logWriter io.Writer, signal SignalingSession) (string, SignalingSession, error) {
 	uid := deriveKeyForTopic(salt, sessionUid)
-	topicSalt := "nat-exchange-wait/" + uid
+	topicSalt := topicPrefix + uid
 	topic := topicFromSaltAndSessionUid(ctx, topicSalt, sessionUid)
-	logger := termout.NewLog(logWriter, "[MQTT] ")
+	logger := newTaggedLog(logWriter, "[MQTT] ")
 	settings := SessionSettingsFromContext(ctx)
 	logger.Printf("Pushing Hello to topic %s across %d servers\n", topic, len(settings.MQTTBrokerServers))
 
